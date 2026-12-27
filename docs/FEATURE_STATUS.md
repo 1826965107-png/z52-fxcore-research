@@ -21,6 +21,7 @@
 | `false_color` | ARRI IRE / SmallHD IRE 实时取景伪色（60 FPS） | 通过 | 通过 | 通过 | [ISP](reference/ISP_COLOR.md#伪色与-jpeg) |
 | `shutter_sound` | 16 槽电子快门音（3 内置 + 机内 `.wav` 转 `.ZSM`，静音模式与 `AUDIOAPL` 录音态自动旁路防 `SHTSND` 死锁） | 通过 | — | 通过（含 500 ms 机内 WAV 导入、静音旁路与实况录音态防 `SHTSND` 死锁/自动恢复） | [PITFALLS](PITFALLS.md#p-aud-01-电子快门无声) |
 | `nraw_opengate` | FX 4K/6K 16:9 与 3:2 OpenGate N-RAW、4 档码率、兼容保存与 MP4 代理 SAR | 通过 | 通过 | 通过 | [传感器](reference/SENSOR_VIDEO.md) |
+| `h265_opengate` (`debug`) | **（`debug` 档）** FX H.265 8/10-bit `3840×2560` 3:2 OpenGate（24/25/30p，Pool 0x50 4 槽环 + NCTG 0x101 + 槽 18 6K 过采样待机 3:2 预览 + 0 新增槽机内 MoviePlay 3:2 回放桥） | 通过 | — | 部分通过（FX 10-bit 30p `3840×2560` 实录、无闪屏 3:2 待机预览与机内 3:2 回放已实机验证；Slot 77 回放精准门控、8-bit / 24p / 25p / DX 自动拦截与 `live_photo` 切换共存待实机复核） | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
 | `raw_precapture` | C15/C30 零重压缩 HE RAW 预拍，联动原生画质、释放模式与 d3 | 通过 | 通过（无写卡） | 通过 | [静照](reference/STILL_CAPTURE.md) |
 | LiveView HUD | OpenGate 原生图标与槽 43 公共 PNG 服务（曲线名、`(FC)`/`(LUT)`、`[PC] LUT`） | 通过 | 通过 | 通过 | [菜单](reference/UI_MENU.md#liveview-hud-与原生菜单解锁隐藏开发指南可复用接口) |
 | `ptp_debug` (`debug`) | FXP2 USB/PTP 调试、`VBAR_EL1` 兜底/黑匣子、日志流、3 核 HW WP/BP、2×256 KiB 异步 SD I/O、`shell` 与 GDB RSP | 通过 | 通过 | 通过（FXCore 重构后 `--wpd` `shell`/GDB/8 MiB 吞吐实机全通；热拔卡与录像写保护未在实机触发） | [调试工具链](DEBUG_TOOLING.md) |
@@ -37,7 +38,7 @@
 
 | 候选方向 | 域 | 难度 | 已知线索与主要待解问题 | 依据 |
 | --- | --- | --- | --- | --- |
-| H.265 3:2 OpenGate | `video` | 中（高优先） | `3840×2560`/`4800×3200` 24–30p，待解缩放器、帧面步长、HEVC 描述符与回放尺寸 | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
+| H.265 4.8K 3:2 OpenGate | `video` | 中 | `4800×3200` 24–30p（`3840×2560` 已在 `--profile debug` 落地），待解更高分辨率 Pool 0x49/0x50 预算与 Wave5 码率上限 | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
 | 原生 3:2 方形像素 MP4 代理 | `video` | 中 | 需先比对实机 NEV/MP4 同帧裁剪，再追 ISP 缩放与编码输入 | [代理限制](reference/SENSOR_VIDEO.md#mp4-代理的限制与验证方法) |
 | H.265 自定义码率 | `video` | 低–中 | 码率表 `0x428D03C8`；待解录制预算、分段与回放标记 | [传感器](reference/SENSOR_VIDEO.md#h265-自定义码率) |
 | 变形宽银幕反挤压监看 | `display` | 中 | 1.33×–2.0× DISP Direct Input 窗口投影；待解 LCD/EVF/回放一致性 | [传感器](reference/SENSOR_VIDEO.md#变形宽银幕反挤压与高速视频) |
@@ -62,14 +63,14 @@
 
 | 资源 | 容量 | 当前占用 | 余量 | 说明 |
 | --- | ---: | ---: | ---: | --- |
-| Loader 逻辑槽 | 128 槽 | `release`: 62 槽（109+9 点）；`debug`: 68 槽（121+9 点） | 60–66 槽 | `sd_mount_state` 6 点为 0 槽被动服务 |
-| Loader 代码洞（`0x408D4000..0x408FFFFF`） | 180,224 B | `release`: 33,124 B；`debug`: 33,732 B | 146,492–147,100 B | 门控、FS、持久化、版本页、跳板（新增槽 10/15/18/21/22/23，须一次性重刷 `.bi`） |
+| Loader 逻辑槽 | 128 槽 | `release`: 62 槽（109+9 点）；`debug`: 76 槽（144+9 点） | 52–66 槽 | `sd_mount_state` 6 点为 0 槽被动服务；`debug` 新增槽 `70..77`（`h265_opengate`） |
+| Loader 代码洞（`0x408D4000..0x408FFFFF`） | 180,224 B | `release`: 33,124 B；`debug`: 34,740 B | 145,484–147,100 B | `release` 常驻逐字节零漂移；`debug` 需重刷 `0xdd844dcc` `.bi` |
 | Loader 状态页（`+0xF000`） | 4,096 B | 2,480 B | 1,616 B | `st`/`ticks`/`hooks[128][2]`/`api`/`mount_gen` |
-| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | 46,464 B | 6,528 B | 禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
+| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 46,464 B；`debug`: 46,928 B | 6,064–6,528 B | 禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
 | 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | 114,688 B | 0 B | `shutter_sound` 96 KiB + `live_photo` 16 KiB（后续新增模块自动落入 `patch_ext`）；顶 16 KiB（`0x0A1659C000`）为 UI 共享区与 ViewStack |
 | 补丁扩容 RAM（`0x0A164C0000..0x0A1657FFFF`） | 768 KiB | `release`: 0 B；`debug`: `ptp_debug` 37 KiB + `observer` 64 KiB + SD 512 KiB | 功能区 155–256 KiB | 有效代码上限 `1.75 MiB`，零常驻 Loader 修改 |
 | 共享 LUT 池（`0x0A165A0000..0x0A165DFFFF`） | 256 KiB | 192 KiB | 64 KiB | 照片 16 槽 + 拟合区 + 视频当前槽/暂存 + 临时区 |
-| SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | 38 bit | 14 bit | 均为 u8 宿主项，见[持久化](ARCHITECTURE.md#断电持久化) |
+| SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 38 bit；`debug`: 39 bit | 13–14 bit | 均为 u8 宿主项，见[持久化](ARCHITECTURE.md#断电持久化) |
 
 | 模块 | `ram_bytes` | 逻辑槽 | SNOR 位 | 菜单入口 |
 | --- | ---: | --- | --- | --- |
@@ -83,4 +84,5 @@
 | `photo_fx` | 256 | 0、1、17、53 | W3 0–5 | 照片 `0x01A → 0x0BC` |
 | `live_photo` | 16,384 | 10、14、15、21、22、23、34、43（经 `png_service`）、46、48、53 | W4 10–12；W2 0–1 | 照片 `0x01A` 子面板 |
 | `nraw_opengate` | 32,592 | 24 槽（含共享槽 37） | W1 6–7/10–11；W2 8–12 | 原生 `0x111`、`0x113` |
+| `h265_opengate` (`debug`) | 512 | 70–77（`debug` 专属）+ 共享槽 5/16/18/20/25/26/28/45/47/54–56/59/60 | W2 2 | 视频 `0x105` 首屏 |
 | `raw_precapture` | 5,888 | 30–42（含共享槽 37） | — | 原生 `0x01A`、`0x02D` |
