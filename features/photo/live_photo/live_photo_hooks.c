@@ -60,7 +60,10 @@ void z52_live_photo_imb_layout_before(uint64_t *regs) {
     uint32_t cur_layout = *(const volatile uint32_t *)(uintptr_t)FW_STILL_IMB_LAYOUT_SEL_VA;
     if (req_layout == cur_layout) return;
     z52_live_photo_state_t *st = z52_lp_init_if_needed();
-    z52_lp_preempt_all(st);
+    /* Still IMB layout switches (e.g. cold-boot half-press) settle in ~100-200 ms and
+     * cap_task still gates on z52_imb_photo_pool_ready(), so 500 ms cooldown preserves
+     * full safety without starving pre-roll for 2 full seconds. */
+    z52_lp_preempt_with_cooldown(st, 500000ULL);
 }
 
 void z52_live_photo_exposure_before(uint64_t *regs) {
@@ -239,7 +242,8 @@ void z52_lp_update_badge(z52_live_photo_state_t *st) {
         !z52_lp_pb_is_in_playback_or_mp() &&
         !z52_cam_is_hsfc_active()) {
         uint32_t cstate = __atomic_load_n(&st->capture_state, __ATOMIC_ACQUIRE);
-        badge = (cstate != Z52_LIVE_CAP_IDLE) ? 2u : 1u;
+        uint32_t mstate = __atomic_load_n(&st->mux_state, __ATOMIC_ACQUIRE);
+        badge = (cstate != Z52_LIVE_CAP_IDLE || mstate != Z52_LIVE_MUX_IDLE) ? 2u : 1u;
     }
 
     static const z52_osd_badge_spec_t k_lp_badge_spec = {

@@ -33,6 +33,7 @@ LP_SOURCES = (
     LP_DIR / "live_photo_hooks.c",
     LP_DIR / "live_photo_menu.c",
     LP_DIR / "live_photo_pb.c",
+    LP_DIR / "live_photo_pb_sync.c",
 )
 
 
@@ -274,15 +275,17 @@ int main(void) {
     fs.files[0].used = 1;
     fs.files[0].size = make_stock_jpeg(fs.files[0].data);
 
-    /* Synthetic HEVC Annex-B AUs: AU0 has VPS(32)+SPS(33)+PPS(34)+IDR(19), AU1..2 have TRAIL(1) */
+    /* Synthetic HEVC Annex-B AUs: AU0 has VPS(32)+SPS(33)+PPS(34)+IDR(19),
+     * AU1..2 have TRAIL_R(1) P-slices (0xD0), au_i has TRAIL_R I-slice (0xD8). */
     static const uint8_t au0[] = {
         0,0,0,1, 0x40,0x01, 0x0C,0x01,0xFF,0xFF, /* VPS type 32 */
         0,0,0,1, 0x42,0x01, 0x01,0x01,0x60,0x00, /* SPS type 33 */
         0,0,0,1, 0x44,0x01, 0xC1,0x73,           /* PPS type 34 */
-        0,0,0,1, 0x26,0x01, 0xAA,0xBB,0xCC,0xDD  /* IDR_W_RADL type 19 */
+        0,0,0,1, 0x26,0x01, 0xAC,0xF8,0x68,0x93  /* IDR_W_RADL type 19 */
     };
-    static const uint8_t au1[] = { 0,0,0,1, 0x02,0x01, 0x11,0x22,0x33 };
-    static const uint8_t au2[] = { 0,0,0,1, 0x02,0x01, 0x44,0x55,0x66 };
+    static const uint8_t au1[] = { 0,0,0,1, 0x02,0x01, 0xD0,0x0D,0x10 };
+    static const uint8_t au2[] = { 0,0,0,1, 0x02,0x01, 0xD0,0x15,0x10 };
+    static const uint8_t au_i[] = { 0,0,0,1, 0x02,0x01, 0xD8,0x65,0x09,0xE0 }; /* TRAIL_R slice_type=2 (I) */
     z52_live_au_t aus[3] = {
         { au0, sizeof(au0), 1000000ULL, 1u },
         { au1, sizeof(au1), 1033333ULL, 0u },
@@ -395,6 +398,65 @@ int main(void) {
     mem_file_t *andf_vo = find_file(&fs, "A:\\DCIM\\100LIVE_\\LVP_0043.JPG");
     assert(andf_vo != NULL && !contains_bytes(andf_vo->data, andf_vo->size, "mp4a", 4));
     assert(contains_bytes(andf_vo->data, andf_vo->size, "NCDT", 4));
+    m_remove(&fs, "A:\\DCIM\\100LIVE_\\LVP_0043.JPG");
+
+    /* 2b. Native Nikon mvhd/tkhd/mdhd exact timescale=30000, CFR count%3==1 -> -1 frame guard
+     * (prevents EXPEED 7 MoviePlay EOF deadlock verified 22/22 on real Z5 II C1.20), and
+     * audio duration <= floor(video duration) cap */
+    static int16_t long_pcm_buf[16384 * 2];
+    memset(long_pcm_buf, 0, sizeof(long_pcm_buf));
+    z52_live_pcm_t long_pcm = { long_pcm_buf, 16384u, 1000000ULL }; /* 341 ms > 100.1 ms video */
+    {
+        /* 4 frames (4 % 3 == 1) -> trimmed by 1 frame to 3 frames (3 % 3 == 0):
+         * mvhd has timescale=30000, duration=3003 (0x0BBB), stts=3, AAC capped to floor(100.1ms*48k/1024)=4. */
+        z52_live_au_t aus_mod1[5] = {
+            { au0,  sizeof(au0),  1000000ULL, 1u },
+            { au1,  sizeof(au1),  1033367ULL, 0u },
+            { au2,  sizeof(au2),  1066734ULL, 0u },
+            { au_i, sizeof(au_i), 1100101ULL, 0u },
+            { au1,  sizeof(au1),  1133468ULL, 0u },
+        };
+        assert(z52_live_mux_android_jpeg(&io, "A:\\DCIM\\100NCZ52\\DSC_0042.JPG",
+                                         "A:\\DCIM\\100LIVE_\\LVP_0044.JPG",
+                                         aus_mod1, 4, 1280, 852, 1033367ULL, &long_pcm, &preview,
+                                         work, sizeof(work), iobuf, sizeof(iobuf)) == 0);
+        mem_file_t *m4 = find_file(&fs, "A:\\DCIM\\100LIVE_\\LVP_0044.JPG");
+        assert(m4 != NULL);
+        static const uint8_t mvhd_30k_3f[24] = {
+            'm','v','h','d', 0,0,0,0, 0,0,0,0, 0,0,0,0,
+            0x00,0x00,0x75,0x30, 0x00,0x00,0x0B,0xBB
+        };
+        static const uint8_t stts_3f[16] = { 's','t','t','s', 0,0,0,0, 0,0,0,1, 0,0,0,3 };
+        static const uint8_t aac_stts_4[16] = { 's','t','t','s', 0,0,0,0, 0,0,0,1, 0,0,0,4 };
+        assert(contains_bytes(m4->data, m4->size, mvhd_30k_3f, 24));
+        assert(contains_bytes(m4->data, m4->size, stts_3f, 16));
+        assert(contains_bytes(m4->data, m4->size, aac_stts_4, 16));
+        m_remove(&fs, "A:\\DCIM\\100LIVE_\\LVP_0044.JPG");
+
+        /* 5 frames (5 % 3 == 2) -> preserved untouched as 5 frames (mvhd=30000/5005=0x138D) */
+        assert(z52_live_mux_android_jpeg(&io, "A:\\DCIM\\100NCZ52\\DSC_0042.JPG",
+                                         "A:\\DCIM\\100LIVE_\\LVP_0045.JPG",
+                                         aus_mod1, 5, 1280, 852, 1033367ULL, NULL, NULL,
+                                         work, sizeof(work), iobuf, sizeof(iobuf)) == 0);
+        mem_file_t *m5 = find_file(&fs, "A:\\DCIM\\100LIVE_\\LVP_0045.JPG");
+        assert(m5 != NULL);
+        static const uint8_t mvhd_30k_5f[24] = {
+            'm','v','h','d', 0,0,0,0, 0,0,0,0, 0,0,0,0,
+            0x00,0x00,0x75,0x30, 0x00,0x00,0x13,0x8D
+        };
+        static const uint8_t stts_5f[16] = { 's','t','t','s', 0,0,0,0, 0,0,0,1, 0,0,0,5 };
+        assert(contains_bytes(m5->data, m5->size, mvhd_30k_5f, 24));
+        assert(contains_bytes(m5->data, m5->size, stts_5f, 16));
+        m_remove(&fs, "A:\\DCIM\\100LIVE_\\LVP_0045.JPG");
+
+        /* Apple MOV also trims 4 -> 3 frames with native Nikon mvhd=30000/3003 */
+        assert(z52_live_mux_apple_mov(&io, "A:\\DCIM\\100LIVE_\\LIVE0044.MOV",
+                                      aus_mod1, 4, 1280, 852, orient, 1033367ULL, uuid, &long_pcm, &preview,
+                                      work, sizeof(work), iobuf, sizeof(iobuf)) == 0);
+        mem_file_t *am4 = find_file(&fs, "A:\\DCIM\\100LIVE_\\LIVE0044.MOV");
+        assert(am4 != NULL && contains_bytes(am4->data, am4->size, mvhd_30k_3f, 24));
+        m_remove(&fs, "A:\\DCIM\\100LIVE_\\LIVE0044.MOV");
+    }
 
     /* 3. Write failure cleans up incomplete file */
     fs.fail_write_after = 1;
@@ -551,6 +613,7 @@ int      z52_lp_pb_parse_seft_tail(const uint8_t tail32[32], uint32_t file_size,
                                    uint32_t *out_mp_base, uint32_t *out_mp_len);
 int      z52_lp_pb_tail_seek_calc(uint32_t cur_pos, uint32_t mp_len, int64_t off,
                                   uint32_t whence, uint32_t *out_new_pos);
+int      z52_lp_pb_parse_live_filename(const char *name, uint32_t *out_file_num);
 
 int main(void) {
     /* 1. media_fid construction sets ext_type=5 (MOV) or 7 (MP4) while preserving slot/dir/file */
@@ -709,6 +772,18 @@ int main(void) {
     assert(z52_lp_pb_tail_seek_calc(0u, 50000u, -1, 0u, &npos) == 0);
     assert(z52_lp_pb_tail_seek_calc(0u, 50000u, 50001, 0u, &npos) == 0);
     assert(z52_lp_pb_tail_seek_calc(0u, 50000u, 0, 3u, &npos) == 0);
+
+    /* 8. Strict managed DCIM/100LIVE_/ filename parser (for safe Playback delete sync) */
+    uint32_t fnum = 0u;
+    assert(z52_lp_pb_parse_live_filename("LIVE0001.JPG", &fnum) == 1 && fnum == 1u);
+    assert(z52_lp_pb_parse_live_filename("live9999.mov", &fnum) == 1 && fnum == 9999u);
+    assert(z52_lp_pb_parse_live_filename("LVP_6018.JPG", &fnum) == 1 && fnum == 6018u);
+    assert(z52_lp_pb_parse_live_filename("lvp_0042.jpg", &fnum) == 1 && fnum == 42u);
+    assert(z52_lp_pb_parse_live_filename("LIVE0000.MOV", &fnum) == 0);
+    assert(z52_lp_pb_parse_live_filename("LVP_6018.MOV", &fnum) == 0);
+    assert(z52_lp_pb_parse_live_filename("DSC_6018.JPG", &fnum) == 0);
+    assert(z52_lp_pb_parse_live_filename("LIVE123.MOV", &fnum) == 0);
+    assert(z52_lp_pb_parse_live_filename("README.TXT", &fnum) == 0);
 
     printf("LIVE_PHOTO_PB_HELPERS_OK\n");
     return 0;

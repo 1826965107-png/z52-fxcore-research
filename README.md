@@ -40,12 +40,15 @@
 | **视频拍摄** | **N-RAW OpenGate (`nraw_opengate`)** | 解锁 FX `6K`/`4K` 的 `3:2` OpenGate 与 `16:9` N-RAW（`24p`/`25p`/`30p`），提供 4 档码率（`Normal`/`Basic`/`Low`/`Fine`）、兼容保存及 MP4 代理 SAR 修正（`27:32`） |
 | **照片调色** | **16 槽照片 3D LUT (`photo_lut`)** | 槽 `01–16` 机内直接从 `SD:/IMPORT/PHOTO/` 导入 `.cube`（OKLab 拟合 4 档 MIPU 2A 参数为 `.ZPL` 存入 `Z52/LIB/PHOTO/`）；支持滚动选择、覆盖和删除；`MIPU_LV` 取景与静照 `MIPU 2A` 硬件调色，支持 `25%`/`50%`/`75%`/`100%` 强度、原生 Neutral (`0x03C2`) Stage-0 底色注入隔离与 HUD `[PC] LUT` 图标 |
 | **照片效果** | **柔光与胶片颗粒 (`photo_fx`)** | 白柔/黑柔（`1/4`、`1/2`、`1`）与胶片颗粒（Fuji 400 / HP5，`Low`/`Med`/`High`）；槽 53/17 保留帧实时取景预览、16 像素 NEON 内核与单拍 JPEG 预编码；Assist 下方 OSD 徽标 `(MIST)`/`(GRN)`/`(M+G)`；HSFC+ C15/C30 自动旁路取景预览、徽标与 JPEG，切回其他释放模式后恢复 |
-| **实况照片** | **连续实况照片 (`live_photo`)** | EXPEED 7 Wave5 硬件 HEVC（`1280×852 @ 20 Mbps`）3 秒前后卷滚环 + 48 kHz 立体声录音（Apple `lpcm` `.MOV` / Android `mp4a` AAC-LC 内嵌 `LVP_####.JPG` 双格式或独立模式）+ 快门静音；统一归口 `DCIM/100LIVE_/` 冷启隐藏，回放显示 `◎ LIVE` 徽标，按 `REC` 键调用原厂 MoviePlay 机内有声回放 |
+| **实况照片** | **连续实况照片 (`live_photo`，测试性功能)** | EXPEED 7 Wave5 硬件 HEVC（`1280×852 @ 20 Mbps`）3 秒前后卷滚环 + 48 kHz 立体声录音（Apple `lpcm` `.MOV` / Android `mp4a` AAC-LC 内嵌 `LVP_####.JPG` 双格式或独立模式）+ 快门静音；统一归口 `DCIM/100LIVE_/` 冷启隐藏，回放显示 `◎ LIVE` 徽标，按 `REC` 键调用原厂 MoviePlay 机内有声回放 |
 | **静照连拍** | **零重压缩 RAW 预拍 (`raw_precapture`)** | 在 `C15`/`C30` 下解锁零重压缩 HE `RAW+NORMAL` / `RAW` 预拍，联动原生图像品质、释放模式与 `d3` 预拍时长 |
 | **取景辅助** | **实时取景伪色 (`false_color`)** | 支持 `ARRI IRE` / `SmallHD IRE`，60 FPS 实时渲染（开启时自动暂停视频监看 LUT） |
 | **音频定制** | **16 槽电子快门音 (`shutter_sound`)** | 48 kHz 16-bit 立体声，内置 `01–03`（`Leica M`、`Mech DSLR`、`Film Click`）+ 槽 `04–16` 机内直接从 `SD:/IMPORT/SOUND/` 导入 `.wav`（转为 `.ZSM` 存入 `Z52/LIB/SOUND/`）；静音模式自动灰显 |
 | **界面增强** | **中文界面与 LiveView HUD (`ui_zh` / HUD)** | 简体中文界面与英文 ASCII 字库修正（`ui_zh` 仅静态构建）；HUD 显示 `6K`/`4K` OpenGate 图标、`S·LOG3`/`LOG3G10` 曲线名、`(FC)`/`(LUT)` 徽标与 `[PC] LUT` 优化校准图标 |
 | **开发调试** | **USB/PTP 调试与观测 (`--profile debug`)** | 仅 `debug` 档包含（`release` 零代码零漂移）：`WL.DBG` 门控、交互终端 `z52_ptp.py`、标准 AArch64 GDB RSP、3 核硬件断点/观察点、EventTrace / 热探针与 2×256 KiB 异步 SD 读写，详见[调试工具链](docs/DEBUG_TOOLING.md) |
+
+> [!CAUTION]
+> **实况照片（`live_photo`）为测试性功能**：该功能涉及硬件编码、录音与原厂 MoviePlay 回放桥接，目前仍在持续打磨中，请**谨慎使用**；如遇机身异常卡顿或死机，请**拔出并重新装入电池**恢复（或放入 `Z52/WL.SKIP` 透传原厂）。
 
 > [!NOTE]
 > **已知限制**：MP4 代理仅修正 H.264 SPS 的 SAR（编码分辨率仍为 `1920×1080`）；RAW 预拍仅支持 HE 压缩，长时间 C30 RAW+JPEG 连拍可能受 SD 写速限制而积压；照片柔光/颗粒在 HSFC+ C15/C30 下暂停取景预览与徽标（JPEG 同样旁路），切回其他释放模式自动恢复。硬件限制（如 FX 6K60/4K60 不支持）与待开发路线见[功能清单](docs/FEATURE_STATUS.md)。

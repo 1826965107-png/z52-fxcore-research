@@ -16,7 +16,9 @@
 #define Z52_LIVE_MODE_BOTH         3u
 
 #define Z52_LIVE_PRE_US            1500000ULL  /* 1.5 s pre-roll */
-#define Z52_LIVE_POST_US           1500000ULL  /* 1.5 s post-roll */
+#define Z52_LIVE_POST_US           1500000ULL  /* 1.5 s nominal post-roll */
+#define Z52_LIVE_POST_EXT_US       2200000ULL  /* Up to 2.2 s post-roll when pre-roll was short */
+#define Z52_LIVE_TARGET_FRAMES     75u         /* ~2.5 s minimum target before freezing early */
 #define Z52_LIVE_JPG_WAIT_US       5000000ULL  /* 5.0 s max wait after exposure (catches RAW-only) */
 #define Z52_LIVE_IDR_PERIOD_US     500000ULL   /* IDR every 0.5 s */
 #define Z52_LIVE_MIN_FRAMES        12u
@@ -54,6 +56,7 @@
 #define Z52_LP_PB_PATH_CAP         32u
 #define Z52_LP_PB_REAL_PATH_CAP    40u
 #define Z52_LP_PB_REC_BYTES        36u
+#define Z52_LP_PB_RECON_BATCH      32u
 
 /* 3-state atomic lifecycle for MoviePlay redirect (prevents launch/restore overlap) */
 #define Z52_LP_PB_REDIR_IDLE       0u
@@ -125,6 +128,22 @@ typedef struct z52_lp_pb_state {
     uint32_t w5_dec_patches;
     uint32_t mebx_trims;
     uint32_t last_pb_err;
+    uint32_t orphans_deleted;
+
+    /* Playback delete synchronization (instant single-delete + batch orphan sweep) */
+    uint32_t track_fid;
+    uint32_t track_mgen;
+    uint32_t track_file_num;
+    uint32_t dcf_last_mgen[2];
+    uint32_t dcf_last_total[2];
+    uint32_t recon_count;
+    uint32_t recon_skip;
+    uint32_t recon_seen;
+    uint8_t  recon_more;
+    uint8_t  reconcile_needed[2];
+    char     track_drive;
+    char     track_orig_path[Z52_LP_PB_PATH_CAP];
+    char     recon_names[Z52_LP_PB_RECON_BATCH][16];
 } z52_lp_pb_state_t;
 
 typedef struct z52_lp_au_meta {

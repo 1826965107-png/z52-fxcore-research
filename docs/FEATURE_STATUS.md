@@ -17,7 +17,7 @@
 | `log_lut` | 16 槽视频监看 LUT（`01: Rec.709` 硬件 DISP；`02..16` 机内 `.cube` 烘焙 `.ZVL` v3 17³ NEON 3D LUT，仅 Log 生效） | 通过 | — | 通过（H.265/N-RAW/回放/SDR 跳过） | [ISP](reference/ISP_COLOR.md#视频监看) |
 | `photo_lut` | 16 槽照片 2A LUT（机内 `.cube` 拟合 4 档 `.ZPL`，原生 Neutral Stage-0 注入 + HUD `[PC] LUT`） | 通过 | 通过 | 通过 | [ISP](reference/ISP_COLOR.md#照片预览) |
 | `photo_fx` | 白/黑柔光与 Fuji 400 / HP5 颗粒（实时取景 + 单拍 JPEG，HSFC+ C15/C30 自动旁路） | 通过 | 通过 | 通过（含 C15/C30 旁路） | [ISP](reference/ISP_COLOR.md#伪色与-jpeg) |
-| `live_photo` | 连续实况照片（EXPEED 7 Wave5 1280×852 @ 20 Mbps 硬件 HEVC 滚环 + 48 kHz 立体声录音/热唤醒自愈 + Nikon 兼容容器 Apple `lpcm` / Android `mp4a` AAC-LC 双格式混流 + 真实 4:2:2 预览图 `udta/NCDT` + CAS 零 UAF 双线程采集/写卡解耦 + 快门静音 + 原厂 4 态开关子面板 + `DCIM/100LIVE_/` 冷启剔除/隐藏 + Stage 3B 单图回放 `◎ LIVE` 独立槽 2 徽标 + Stage 3C `REC` 键借壳原厂 MoviePlay `0x05CD` 有声回放，支持 Apple `LIVE####.MOV` 与纯 Android `LVP_####.JPG` Tail-View） | 通过 | 部分通过（PB `.data` 挂点、`REC` 位 `0x0A0341E9ED`、原厂 4 态开关与灰显跳过/防误触退出均已验，无真卡写盘/成片） | Stage 1/2 与 Stage 3A/3B/3C（Apple + 纯 Android 机内有声满幅回放、退播防卡死与删图重号首张修复，`debug` `0xd90aa21a`）已实机通过；双格式快取消抢占（`256 KiB` 突发 + `4.0 s` 排空）、原厂 4 态 RGBA 开关、父菜单短标与禁用行跳过/拦截（`debug` `0x5edd6842`）宿主与 QEMU 已验，待实机复验 | [架构](ARCHITECTURE.md#模块入口) |
+| `live_photo` | **（测试性功能，谨慎使用，正在优化）** 连续实况照片（EXPEED 7 Wave5 1280×852 @ 20 Mbps 硬件 HEVC 滚环 + 48 kHz 立体声录音/热唤醒自愈 + Nikon 兼容容器 Apple `lpcm` / Android `mp4a` AAC-LC 双格式混流、原厂 `mvhd.timescale=30000` + CFR `count%3==1` 裁 1 帧护栏与音频截齐 `<= 视频时长` + 真实 4:2:2 预览图 `udta/NCDT` + 流水线双线程采集/写卡解耦 + 槽 46 `500 ms` 冷却/短预录弹性后录 + 快门静音 + 原厂 4 态开关子面板 + `DCIM/100LIVE_/` 冷启剔除/隐藏与多轮游标回放删图实时同步 + Stage 3B 单图回放 `◎ LIVE` 独立槽 2 徽标 + Stage 3C `REC` 键借壳原厂 MoviePlay `0x05CD` 有声回放，支持 Apple `LIVE####.MOV` 与纯 Android `LVP_####.JPG` Tail-View `+0x10/+0x18` 全路径） | 通过 | 部分通过（PB `.data` 挂点、`REC` 位 `0x0A0341E9ED`、原厂 4 态开关与灰显跳过/防误触退出均已验，无真卡写盘/成片） | 通过（Nikon Z5 II C1.20 `debug` `0x1c44d3e9` 实机验证：冷启半按不花屏、首张时长正常、8/8 连续成片零错、11/11 Apple+Android 有声满幅回放零 EOF 卡死 `P-PB-02`、回放删图多轮清理 27 个孤儿至 `DCIM/100LIVE_/` 零残留） | [架构](ARCHITECTURE.md#模块入口) |
 | `false_color` | ARRI IRE / SmallHD IRE 实时取景伪色（60 FPS） | 通过 | 通过 | 通过 | [ISP](reference/ISP_COLOR.md#伪色与-jpeg) |
 | `shutter_sound` | 16 槽电子快门音（3 内置 + 机内 `.wav` 转 `.ZSM`，静音模式自动旁路） | 通过 | — | 通过（含 500 ms 机内 WAV 导入与静音旁路） | [PITFALLS](PITFALLS.md#p-aud-01-电子快门无声) |
 | `nraw_opengate` | FX 4K/6K 16:9 与 3:2 OpenGate N-RAW、4 档码率、兼容保存与 MP4 代理 SAR | 通过 | 通过 | 通过 | [传感器](reference/SENSOR_VIDEO.md) |
@@ -29,7 +29,7 @@
 已知限制：
 - MP4 代理仅修正 SPS SAR（`27:32`），编码仍为 `1920×1080`，见[代理限制](reference/SENSOR_VIDEO.md#mp4-代理的限制与验证方法)。
 - RAW 预拍仅支持 HE 压缩，C30 RAW+JPEG 长连拍受 SD 写速限制，见[带宽估算](reference/STILL_CAPTURE.md#内存池与带宽)。
-- 连续实况照片已知局限：单飞门控下每张需约 `1.5 s` 后卷 + `~1.1–1.8 s` 后台合流（开机首秒缓冲未满 `12 帧` 前按快门不触发实况）；Apple `trak(mebx)` 内存裁剪依赖 `moov` 8 字节头未跨块读边界；纯 Android `LVP_####.JPG` 机内回放 `pb_fs_stat` 仍返回整文件长度（依赖 `MOVFS_P` 经虚表 `SEEK_END`/`read` 截断）；手机端 iOS/Android 相册导入兼容性尚未在实机导入手机验证。
+- 连续实况照片（`live_photo`）**测试性功能警告与已知局限**：实况照片目前仍在持续优化中，实际使用请留意异常表现；如遇机身卡死，请**直接拔出并重新装入电池**恢复。此外，流水线双线程下每张仍需约 `1.5 s` 后卷窗口（开机首秒缓冲未满 `12 帧` 前或 `1.5 s` 间隔内快连拍仍会跳过）；Apple `trak(mebx)` 内存裁剪依赖 `moov` 8 字节头未跨块读边界；纯 Android `LVP_####.JPG` 机内回放 `pb_fs_stat` 仍返回整文件长度（依赖 `MOVFS_P` 经虚表 `SEEK_END`/`+0x10`/`+0x18` 截断）；手机端 iOS/Android 相册导入兼容性尚未在实机导入手机验证。
 
 ## 二、待开发功能
 

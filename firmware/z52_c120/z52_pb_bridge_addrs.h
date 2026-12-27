@@ -24,6 +24,10 @@
 #define FW_DCF_VOL_DIRTBL_OFF         0x1B7840u     /* Offset of dir_table inside vol */
 #define FW_DCF_DIRTBL_MUTEX_OFF       0x4B9DCu      /* Offset of dir_table mutex (passed to LOCK/UNLOCK) */
 #define FW_DCF_DIRTBL_ENTRY100_OFF    0x78u         /* dir_num=100: 100 * 0x158 - 0x85E8 = 0x78 */
+#define FW_DCF_DIRTBL_ENTRY_STRIDE    0x158u        /* Stride per dir entry (dir_num 100..999) */
+#define FW_DCF_DIRTBL_MIN_DIR         100u
+#define FW_DCF_DIRTBL_MAX_DIR         999u
+#define FW_DCF_DIRTBL_BITMAP_BASE     99u           /* Verified 0x4088E534: bit = dir_num - 0x63 */
 #define FW_DCF_DIRENT_COUNT_OFF       0x20u         /* uint16_t file count inside dir entry */
 #define FW_DCF_DIRENT_SUFFIX_OFF      0x148u        /* 5-char ASCII dir suffix (e.g. "LIVE_") */
 #define FW_DCF_DIRENT_FLAGS_OFF       0x14Du        /* bit0=valid, bit1=visible, bit2=scanned, bit3=init, bit4=mtx */
@@ -58,6 +62,7 @@
 #define FW_DCF_REF_REC_OFF            0x50u         /* 36-byte DCF record returned by 0x406C4B84 */
 #define FW_DCF_EXT_MOV                5u            /* 0=JPG,1=HIF,2=NEF,3=TIF,4=NDF,5=MOV,6=NEV,7=MP4 */
 #define FW_DCF_EXT_MP4                7u
+#define FW_DCF_EXT_ANY                0xEu          /* Wildcard ext in 0x40887778 (matches any member) */
 
 /* Playback view / page / UI setting helpers (C1.20) */
 #define FW_CURRENT_PAGE_VA            0x403E6FCCULL /* void *(*)(void) -> {u16 kind, u16 page_id} */
@@ -130,15 +135,18 @@
 #define FW_NCTG_VTABLE_OPEN_ORIG_VA   0x406C73B0ULL
 #define FW_NCTG_VTABLE_CLOSE_ORIG_VA  0x406C7434ULL
 #define FW_NCTG_VTABLE_READ_ORIG_VA   0x406C7498ULL
+#define FW_NCTG_VTABLE_READ2_ORIG_VA  0x406C7530ULL
 #define FW_NCTG_VTABLE_SEEK_ORIG_VA   0x406C75C8ULL
 #define FW_MP_VTABLE_VA               0x0A047C0A40ULL
 #define FW_MP_VTABLE_OPEN_ORIG_VA     0x4071D96CULL
 #define FW_MP_VTABLE_CLOSE_ORIG_VA    0x4071DA48ULL
 #define FW_MP_VTABLE_READ_ORIG_VA     0x4071DB34ULL
+#define FW_MP_VTABLE_READ2_ORIG_VA    0x4071DBF4ULL
 #define FW_MP_VTABLE_SEEK_ORIG_VA     0x4071DCB4ULL
 #define FW_MOVFS_VTABLE_VA            0x0A032D9BB0ULL
 #define FW_MOVFS_VTABLE_OPEN_OFF      0x00u         /* int32_t (*)(uint64_t a0, uint32_t mode) */
 #define FW_MOVFS_VTABLE_READ_OFF      0x10u         /* int32_t (*)(int32_t fd, void *buf, uint32_t len, uint32_t *got) */
+#define FW_MOVFS_VTABLE_READ2_OFF     0x18u         /* int32_t (*)(int32_t fd, void *buf, uint32_t len, uint32_t *got) */
 #define FW_MOVFS_VTABLE_SEEK_OFF      0x20u         /* int32_t (*)(int32_t fd, int64_t off, uint32_t whence) */
 
 #endif /* Z52_PB_BRIDGE_ADDRS_H */

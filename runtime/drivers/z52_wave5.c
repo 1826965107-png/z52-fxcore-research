@@ -80,10 +80,10 @@ int z52_w5_open(z52_w5_ctx_t *w) {
     if (!w) return -1;
     if (z52_w5_is_alive(w)) return 0;
     uint32_t expected = 0u;
-    if (!__atomic_compare_exchange_n(&w->busy, &expected, 1u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    if (!__atomic_compare_exchange_n(&w->busy, &expected, 1u, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
         return -2;
     }
-    if (__atomic_load_n(&w->release_req, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&w->release_req, __ATOMIC_SEQ_CST)) {
         __atomic_store_n(&w->busy, 0u, __ATOMIC_RELEASE);
         return -2;
     }
@@ -149,6 +149,10 @@ int z52_w5_open(z52_w5_ctx_t *w) {
     int fail_rc = -5;
 
     /* 1. Bring up Wave5 hardware for client 4 (rate=8000; stock returns 1 on success) */
+    if (__atomic_load_n(&w->release_req, __ATOMIC_ACQUIRE)) {
+        fail_rc = -5;
+        goto fail_free;
+    }
     if (fw_w5_bringup(FW_W5_LIVE_CLIENT, 8000u, w->arena_pa, FW_W5_LIVE_ARENA_BYTES) != 1u) {
         fail_rc = -5;
         goto fail_free;
@@ -686,8 +690,12 @@ void z52_w5_close(z52_w5_ctx_t *w) {
 
 void z52_w5_preempt(z52_w5_ctx_t *w) {
     if (!w) return;
-    if (!w->magic && !w->arena_buf.desc && !w->block_buf.desc) return;
-    __atomic_store_n(&w->release_req, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&w->release_req, 1u, __ATOMIC_SEQ_CST);
+    if (!w->magic && !w->arena_buf.desc && !w->block_buf.desc &&
+        !__atomic_load_n(&w->busy, __ATOMIC_SEQ_CST)) {
+        __atomic_store_n(&w->release_req, 0u, __ATOMIC_RELEASE);
+        return;
+    }
     w->preempts++;
     Z52_RTOS_WAIT_UNTIL_US(
         __atomic_load_n(&w->busy, __ATOMIC_ACQUIRE) == 0u, W5_PREEMPT_WAIT_US, 1u);

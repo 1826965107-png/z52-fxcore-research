@@ -57,7 +57,7 @@ void z52_live_mux_write_nal_stream(mux_out_t *o, const mux_parsed_t *m) {
         }
         uint8_t aud[7] = {
             0u, 0u, 0u, 3u,
-            0x46u, 0x01u, m->samples[i].is_idr ? 0x10u : 0x30u
+            0x46u, 0x01u, (m->samples[i].is_idr & 1u) ? 0x10u : 0x30u
         };
         z52_live_mux_out_write(o, aud, 7u);
         for (uint32_t k = 0u; k < m->samples[i].nal_count && o->ok; k++) {
@@ -202,23 +202,35 @@ int z52_live_mux_parse_hevc_aus(const z52_live_au_t *aus, uint32_t count,
         z52_mem_copy64(m->hevc_config, k_hvcc_fallback, 23u);
     }
 
-    /* Detect nominal 29.97/30 fps capture to emit native Nikon 30000/1001 CFR mdhd/stts */
+    /* Detect nominal 29.97/30 fps capture and emit native Nikon mvhd/tkhd/mdhd timescale=30000,
+     * duration=count*1001. Real-camera EXPEED 7 MoviePlay deadlocks permanently at EOF whenever
+     * a 30000/1001 CFR clip has (count % 3 == 1) (verified 22/22 on real Z5 II C1.20 even with
+     * exact mvhd.timescale=30000). Trimming 1 trailing frame (33 ms) aligns count % 3 == 0 cleanly. */
     uint64_t avg_dt = (count > 1u) ? ((aus[count - 1u].pts_us - base_pts) / (uint64_t)(count - 1u)) : 33367ULL;
     if (avg_dt >= 25000ULL && avg_dt <= 42000ULL) {
-        m->is_cfr_30000 = 1u;
-        uint32_t total = (uint32_t)(((uint64_t)count * 1001000ULL + 15ULL) / 30ULL);
+        if (count > 1u && (count % 3u) == 1u) {
+            count--;
+            m->video_payload -= samp_buf[count].bytes;
+            used_nals = samp_buf[count].first_nal;
+        }
+        m->is_cfr_30000   = 1u;
+        m->mvhd_timescale = 30000u;
+        m->mvhd_duration  = count * 1001u;
+        uint32_t total_us = (uint32_t)(((uint64_t)count * 1001000ULL) / 30ULL); /* floor */
         uint32_t press_idx = 0u;
         for (uint32_t i = 0u; i < count; i++) {
-            samp_buf[i].dur_ticks = 33367u;
+            samp_buf[i].dur_ticks = 1001u;
             if (aus[i].pts_us <= press_pts_us) press_idx = i;
         }
-        uint32_t press_rel = (uint32_t)(((uint64_t)press_idx * 1001000ULL + 15ULL) / 30ULL);
-        if (press_rel >= total) press_rel = (total > 33367u) ? (total - 33367u) : 0u;
-        m->total_ticks = total;
-        m->press_ticks = press_rel;
-        m->press_dur   = 33367u;
+        uint32_t press_us = (uint32_t)(((uint64_t)press_idx * 1001000ULL) / 30ULL);
+        if (press_us >= total_us) press_us = (total_us > 33367u) ? (total_us - 33367u) : 0u;
+        m->total_us       = total_us;
+        m->press_us       = press_us;
+        m->press_mvhd     = press_idx * 1001u;
+        m->press_dur_mvhd = 1001u;
     } else {
-        m->is_cfr_30000 = 0u;
+        m->is_cfr_30000   = 0u;
+        m->mvhd_timescale = 1000000u;
         uint32_t last_dur = 33333u;
         uint32_t total = 0u;
         uint32_t press_idx = 0u;
@@ -236,9 +248,11 @@ int z52_live_mux_parse_hevc_aus(const z52_live_au_t *aus, uint32_t count,
         }
         uint64_t press_rel = (press_pts_us > base_pts) ? (press_pts_us - base_pts) : 0ULL;
         if (press_rel >= total) press_rel = (total > last_dur) ? (total - last_dur) : 0ULL;
-        m->total_ticks = total;
-        m->press_ticks = (uint32_t)press_rel;
-        m->press_dur   = samp_buf[press_idx].dur_ticks;
+        m->mvhd_duration  = total;
+        m->total_us       = total;
+        m->press_us       = (uint32_t)press_rel;
+        m->press_mvhd     = (uint32_t)press_rel;
+        m->press_dur_mvhd = samp_buf[press_idx].dur_ticks;
     }
 
     m->nal_count = used_nals;
@@ -253,7 +267,7 @@ void z52_live_mux_write_video_trak(mux_box_t *o, const mux_parsed_t *m,
     uint32_t tr = z52_live_mux_bopen(o, MUX_TAG('t', 'r', 'a', 'k'));
     uint32_t t = z52_live_mux_bopen(o, MUX_TAG('t', 'k', 'h', 'd'));
     z52_live_mux_bw(o, 0x00000003u, 4u); z52_live_mux_bw0(o, 8u); z52_live_mux_bw(o, 1u, 4u); z52_live_mux_bw0(o, 4u);
-    z52_live_mux_bw(o, m->total_ticks, 4u); z52_live_mux_bw0(o, 16u);
+    z52_live_mux_bw(o, m->mvhd_duration, 4u); z52_live_mux_bw0(o, 16u);
     z52_live_mux_bmatrix_o(o, turn, width, height);
     z52_live_mux_bw(o, width << 16, 4u); z52_live_mux_bw(o, height << 16, 4u);
     z52_live_mux_bclose(o, t);
@@ -261,13 +275,8 @@ void z52_live_mux_write_video_trak(mux_box_t *o, const mux_parsed_t *m,
     uint32_t md = z52_live_mux_bopen(o, MUX_TAG('m', 'd', 'i', 'a'));
     t = z52_live_mux_bopen(o, MUX_TAG('m', 'd', 'h', 'd'));
     z52_live_mux_bw0(o, 12u);
-    if (m->is_cfr_30000) {
-        z52_live_mux_bw(o, 30000u, 4u);
-        z52_live_mux_bw(o, m->sample_count * 1001u, 4u);
-    } else {
-        z52_live_mux_bw(o, 1000000u, 4u);
-        z52_live_mux_bw(o, m->total_ticks, 4u);
-    }
+    z52_live_mux_bw(o, m->mvhd_timescale, 4u);
+    z52_live_mux_bw(o, m->mvhd_duration, 4u);
     z52_live_mux_bw(o, 0x55C4u, 2u); z52_live_mux_bw0(o, 2u);
     z52_live_mux_bclose(o, t);
 

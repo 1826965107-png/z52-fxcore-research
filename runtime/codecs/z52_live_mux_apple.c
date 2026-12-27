@@ -5,8 +5,8 @@
 static void write_apple_mebx_trak(mux_box_t *o, const mux_parsed_t *m,
                                   uint32_t track_id, uint32_t mebx_off) {
     static const char key_still[] = "com.apple.quicktime.still-image-time";
-    uint32_t start = m->press_ticks;
-    uint32_t delta = m->press_dur ? m->press_dur : 33367u;
+    uint32_t start = m->press_mvhd;
+    uint32_t delta = m->press_dur_mvhd ? m->press_dur_mvhd : (m->is_cfr_30000 ? 1001u : 33367u);
     uint32_t tr = z52_live_mux_bopen(o, MUX_TAG('t', 'r', 'a', 'k'));
     uint32_t t = z52_live_mux_bopen(o, MUX_TAG('t', 'k', 'h', 'd'));
     z52_live_mux_bw(o, 0x00000003u, 4u); z52_live_mux_bw0(o, 8u); z52_live_mux_bw(o, track_id, 4u); z52_live_mux_bw0(o, 4u);
@@ -36,7 +36,7 @@ static void write_apple_mebx_trak(mux_box_t *o, const mux_parsed_t *m,
 
     uint32_t md = z52_live_mux_bopen(o, MUX_TAG('m', 'd', 'i', 'a'));
     t = z52_live_mux_bopen(o, MUX_TAG('m', 'd', 'h', 'd'));
-    z52_live_mux_bw0(o, 12u); z52_live_mux_bw(o, 1000000u, 4u); z52_live_mux_bw(o, delta, 4u);
+    z52_live_mux_bw0(o, 12u); z52_live_mux_bw(o, m->mvhd_timescale, 4u); z52_live_mux_bw(o, delta, 4u);
     z52_live_mux_bw(o, 0x55C4u, 2u); z52_live_mux_bw0(o, 2u);
     z52_live_mux_bclose(o, t);
 
@@ -129,30 +129,36 @@ static void write_apple_meta(mux_box_t *o, const char *uuid_36) {
 }
 
 static void write_apple_lpcm_trak(mux_box_t *o,
+                                  const mux_parsed_t *m,
                                   const z52_live_pcm_t *pcm,
                                   uint64_t video_first_us,
                                   uint32_t pcm_offset) {
     uint32_t frames = pcm->frames;
     uint64_t delay_us = (pcm->first_us > video_first_us) ? (pcm->first_us - video_first_us) : 0ULL;
     if (delay_us > 1000000ULL) delay_us = 0ULL;
-    uint32_t dur_us = (uint32_t)(((uint64_t)frames * 1000000ULL + 47999ULL) / 48000ULL);
-    uint32_t total_us = dur_us + (uint32_t)delay_us;
+    uint32_t delay_mv = (uint32_t)((delay_us * (uint64_t)m->mvhd_timescale) / 1000000ULL);
+    uint32_t dur_mv = (uint32_t)(((uint64_t)frames * (uint64_t)m->mvhd_timescale) / 48000ULL);
+    uint32_t total_mv = dur_mv + delay_mv;
+    if (total_mv > m->mvhd_duration) {
+        total_mv = m->mvhd_duration;
+        dur_mv = (total_mv > delay_mv) ? (total_mv - delay_mv) : 0u;
+    }
 
     uint32_t tr = z52_live_mux_bopen(o, MUX_TAG('t', 'r', 'a', 'k'));
     uint32_t t  = z52_live_mux_bopen(o, MUX_TAG('t', 'k', 'h', 'd'));
     z52_live_mux_bw(o, 7u, 4u); z52_live_mux_bw0(o, 8u); z52_live_mux_bw(o, 2u, 4u);
-    z52_live_mux_bw0(o, 4u); z52_live_mux_bw(o, total_us, 4u);
+    z52_live_mux_bw0(o, 4u); z52_live_mux_bw(o, total_mv, 4u);
     z52_live_mux_bw0(o, 8u); z52_live_mux_bw0(o, 4u); z52_live_mux_bw(o, 0x0100u, 2u); z52_live_mux_bw0(o, 2u);
     z52_live_mux_bmatrix(o, 1u); z52_live_mux_bw0(o, 8u);
     z52_live_mux_bclose(o, t);
 
-    if (delay_us > 0ULL) {
+    if (delay_mv > 0u) {
         uint32_t ed = z52_live_mux_bopen(o, MUX_TAG('e', 'd', 't', 's'));
         uint32_t el = z52_live_mux_bopen(o, MUX_TAG('e', 'l', 's', 't'));
         z52_live_mux_bw(o, 0u, 4u); z52_live_mux_bw(o, 2u, 4u);
-        z52_live_mux_bw(o, (uint32_t)delay_us, 4u); z52_live_mux_bw(o, 0xFFFFFFFFu, 4u);
+        z52_live_mux_bw(o, delay_mv, 4u); z52_live_mux_bw(o, 0xFFFFFFFFu, 4u);
         z52_live_mux_bw(o, 1u, 2u); z52_live_mux_bw(o, 0u, 2u);
-        z52_live_mux_bw(o, dur_us, 4u); z52_live_mux_bw(o, 0u, 4u);
+        z52_live_mux_bw(o, dur_mv, 4u); z52_live_mux_bw(o, 0u, 4u);
         z52_live_mux_bw(o, 1u, 2u); z52_live_mux_bw(o, 0u, 2u);
         z52_live_mux_bclose(o, el); z52_live_mux_bclose(o, ed);
     }
@@ -259,8 +265,23 @@ int z52_live_mux_apple_mov(const z52_live_io_ops_t *io,
                                           sps_crop_buf, MUX_SPS_BUF_BYTES, nikon_scr);
     if (prc != 0) return prc;
 
-    int has_audio = (pcm && pcm->samples && pcm->frames > 0u && pcm->frames <= 240000u) ? 1 : 0;
-    uint32_t audio_bytes = has_audio ? (pcm->frames * 6u) : 0u;
+    z52_live_pcm_t pcm_capped;
+    const z52_live_pcm_t *pcm_use = NULL;
+    if (pcm && pcm->samples && pcm->frames > 0u && pcm->frames <= 240000u) {
+        uint64_t delay_us = (pcm->first_us > aus[0].pts_us) ? (pcm->first_us - aus[0].pts_us) : 0ULL;
+        if (delay_us > 1000000ULL) delay_us = 0ULL;
+        uint32_t avail_us = (m.total_us > (uint32_t)delay_us) ? (m.total_us - (uint32_t)delay_us) : 0u;
+        uint32_t max_frames = (uint32_t)(((uint64_t)avail_us * 48ULL) / 1000ULL);
+        uint32_t use_frames = (pcm->frames > max_frames) ? max_frames : pcm->frames;
+        if (use_frames > 0u) {
+            pcm_capped.samples = pcm->samples;
+            pcm_capped.frames = use_frames;
+            pcm_capped.first_us = pcm->first_us;
+            pcm_use = &pcm_capped;
+        }
+    }
+    int has_audio = (pcm_use != NULL) ? 1 : 0;
+    uint32_t audio_bytes = has_audio ? (pcm_use->frames * 6u) : 0u;
     uint32_t turn = (orientation >= 1u && orientation <= 8u) ? orientation : 1u;
 
     /* Nikon MOV layout:
@@ -277,14 +298,14 @@ int z52_live_mux_apple_mov(const z52_live_io_ops_t *io,
     mux_box_t b = { work_buf + moov_off_in_work, 0u, work_bytes - moov_off_in_work };
     uint32_t mv = z52_live_mux_bopen(&b, MUX_TAG('m', 'o', 'o', 'v'));
     uint32_t mh = z52_live_mux_bopen(&b, MUX_TAG('m', 'v', 'h', 'd'));
-    z52_live_mux_bw0(&b, 12u); z52_live_mux_bw(&b, 1000000u, 4u); z52_live_mux_bw(&b, m.total_ticks, 4u);
+    z52_live_mux_bw0(&b, 12u); z52_live_mux_bw(&b, m.mvhd_timescale, 4u); z52_live_mux_bw(&b, m.mvhd_duration, 4u);
     z52_live_mux_bw(&b, 0x00010000u, 4u); z52_live_mux_bw(&b, 0x0100u, 2u); z52_live_mux_bw0(&b, 10u);
     z52_live_mux_bmatrix(&b, 1u); z52_live_mux_bw0(&b, 24u); z52_live_mux_bw(&b, has_audio ? 4u : 3u, 4u);
     z52_live_mux_bclose(&b, mh);
 
     z52_live_mux_write_video_trak(&b, &m, width, height, turn, mdat_data_off, 1);
     if (has_audio) {
-        write_apple_lpcm_trak(&b, pcm, aus[0].pts_us, audio_off);
+        write_apple_lpcm_trak(&b, &m, pcm_use, aus[0].pts_us, audio_off);
     }
     if (z52_live_nikon_write_udta(&b, width, height, m.sample_count, turn,
                                   has_audio ? MUX_NIKON_AUD_LPCM : MUX_NIKON_AUD_NONE,
@@ -318,9 +339,9 @@ int z52_live_mux_apple_mov(const z52_live_io_ops_t *io,
     if (has_audio && o.ok) {
         /* Losslessly pack s16le stereo -> signed LE24 (6 bytes/frame, 192 B stack) */
         uint8_t pk[32u * 6u];
-        uint32_t rem = pcm->frames;
+        uint32_t rem = pcm_use->frames;
         uint32_t iter = 0u;
-        const int16_t *sp = pcm->samples;
+        const int16_t *sp = pcm_use->samples;
         while (rem > 0u && o.ok) {
             if (io->cancelled && io->cancelled(io->ctx)) { o.ok = 0; break; }
             uint32_t n = (rem > 32u) ? 32u : rem;

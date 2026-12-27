@@ -81,6 +81,7 @@ class LivePhotoFeature(Feature):
         FEAT_DIR / "live_photo_hooks.c",
         FEAT_DIR / "live_photo_menu.c",
         FEAT_DIR / "live_photo_pb.c",
+        FEAT_DIR / "live_photo_pb_sync.c",
     )
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_live_photo_tick"
