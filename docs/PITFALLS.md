@@ -193,8 +193,8 @@
 
 ### P-AUD-01 电子快门无声
 
-- **根因**：`0x220A`（`0x0A03EB4EF0`）默认 0、`0x02001BBA`（`0x0A03EA8E90`）须为 0 才能命中 `sound_id 6`（槽 7）；快门音量 `0x0A03A586A4` 随蜂鸣音归零；槽 8/9 为蜂鸣音缓冲不可覆写。
-- **修法**：在 `Z52_RAM_SHUTTER_SOUND_VA`（96 KiB 槽）开 64 B 对齐 WB 缓冲 `custom_pcm[96000]`（`dc cvac`），仅重定向动态槽 `0..7`（`0x0A03A587B0`）；非静音置 `0x220A = 1`、`0x02001BBA = 0`、默认音量 `5`，切回 Stock 还原。
+- **根因**：1）`0x220A`（`0x0A03EB4EF0`）默认 0、`0x02001BBA`（`0x0A03EA8E90`）须为 0 才能命中 `sound_id 6`（槽 7）；快门音量 `0x0A03A586A4` 随蜂鸣音归零；槽 8/9 为蜂鸣音缓冲不可覆写；2）当实况录音使 `AUDIOAPL`（`0x0A02E68938`）处于状态 `0 / 4 / 5` 时，原厂音频管理器 `0x40E31188`（掩码 `0x31`）拒绝播电子快门声并回调错误事件 `0x04102004`；而 `CaptureShutterSound` 回调 `0x40F6FFA0` 只处理 `0x04102005`（播完），导致 `0x0A03D200D8` 永久卡在 `1`，下一次快门触发时 `SHTSND`（TID 163）在 `0x40F6FA98` 无限死等 `CapSsEf`，关掉实况也无法恢复快门声直到冷重启。
+- **修法**：在 `Z52_RAM_SHUTTER_SOUND_VA`（96 KiB 槽）开 64 B 对齐 WB 缓冲 `custom_pcm[96000]`（`dc cvac`），仅重定向动态槽 `0..7`（`0x0A03A587B0`）；[z52_cam_state.h](../runtime/services/z52_cam_state.h) 提供只读 `z52_cam_is_audio_busy()`，[shutter_sound.c](../features/audio/shutter_sound/shutter_sound.c) 在静音或 `audio_busy` 期间立即将 `0x220A` 置 `0` 且不覆写音量/不提前锁存，待音频回空闲 `1` 自动恢复；[live_photo.c](../features/photo/live_photo/live_photo.c) 在 `z52_audio_rec_start()` 前先置 `FW_SHUTTER_VOL_VA = 0`（使原厂 `0x40E2E148` 短路返回 `0x04102005`）并在 `lp_stop_audio_wait()` 完成后再还原音量，同步移除无效的「快门静音」菜单行。
 
 ## 设置持久化
 

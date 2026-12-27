@@ -14,7 +14,6 @@ z52_live_photo_state_t *z52_lp_init_if_needed(void) {
         st->mode = z52_setting_get_live_photo_mode();
         if (st->mode > Z52_LIVE_MODE_BOTH) st->mode = Z52_LIVE_MODE_OFF;
         st->audio_off = z52_setting_get_live_photo_audio_off() ? 1u : 0u;
-        st->shutter_mute_off = z52_setting_get_live_photo_shutter_mute_off() ? 1u : 0u;
     }
     return st;
 }
@@ -75,6 +74,7 @@ static int lp_ring_acquire(z52_live_photo_state_t *st) {
     st->frozen_ready = 0u;
     st->lv_mbox.worker_reading_slot = 0xFFFFFFFFu;
     st->lv_mbox.last_tap_us = 0ULL;
+    st->lv_warmup_skip = 2u;
     return 0;
 }
 
@@ -448,10 +448,12 @@ static void lp_stop_all_worker(z52_live_photo_state_t *st) {
     /* Hold worker_busy=1 across teardown so z52_lp_preempt_all waits for full close
      * instead of racing z52_audio_rec_stop / z52_w5_close / lp_ring_release. */
     __atomic_store_n(&st->worker_busy, 1u, __ATOMIC_RELEASE);
-    lp_shutter_mute_apply(st, 0);
     /* Strictly drain mux_task before ever releasing PID 0x29 ring_desc (zero UAF) */
     int mux_idle = lp_mux_cancel_and_drain(st, 3000000ULL);
     lp_stop_audio_wait(st, 400000ULL);
+    if (st->aud.phase == Z52_AUD_PHASE_IDLE) {
+        lp_shutter_mute_apply(st, 0);
+    }
     if (mux_idle && (__atomic_load_n(&st->active, __ATOMIC_ACQUIRE) || st->ring_buf.desc || st->w5.magic)) {
         z52_w5_close(&st->w5);
         lp_ring_release(st);
@@ -520,10 +522,14 @@ static void lp_worker_entry(uintptr_t exinf) {
             }
         }
 
-        /* 0. Manage 48 kHz stereo audio capture & shutter mute */
+        /* 0. Manage 48 kHz stereo audio capture (auto-mutes shutter vol before AUDIOAPL
+         * enters state 5 and restores only after AUDIOAPL returns idle to prevent SHTSND deadlock) */
         if (!st->audio_off) {
             if (st->aud.phase == Z52_AUD_PHASE_IDLE) {
-                (void)z52_audio_rec_start(&st->aud);
+                lp_shutter_mute_apply(st, 1);
+                if (z52_audio_rec_start(&st->aud) != 0) {
+                    lp_shutter_mute_apply(st, 0);
+                }
             }
             z52_audio_rec_poll(&st->aud);
             /* If WM8962/I2S was powered down across standby/warm-wake, R21/R22 alone
@@ -534,11 +540,15 @@ static void lp_worker_entry(uintptr_t exinf) {
                 lp_stop_audio_wait(st, 400000ULL);
                 st->aud.zero_blocks = 0u;
             }
-            lp_shutter_mute_apply(st, (!st->shutter_mute_off && st->aud.phase == Z52_AUD_PHASE_RUNNING) ? 1 : 0);
+            if (st->aud.phase == Z52_AUD_PHASE_IDLE) {
+                lp_shutter_mute_apply(st, 0);
+            }
         } else {
-            lp_shutter_mute_apply(st, 0);
             if (st->aud.phase != Z52_AUD_PHASE_IDLE) {
                 (void)z52_audio_rec_stop(&st->aud);
+            }
+            if (st->aud.phase == Z52_AUD_PHASE_IDLE) {
+                lp_shutter_mute_apply(st, 0);
             }
         }
 
@@ -653,15 +663,17 @@ void z52_lp_preempt_with_cooldown(z52_live_photo_state_t *st, uint64_t cooldown_
     __atomic_store_n(&st->release_req, 1u, __ATOMIC_SEQ_CST);
     __atomic_store_n(&st->mux_cancel, 1u, __ATOMIC_RELEASE);
     z52_audio_rec_abort_irq(&st->aud);
-    lp_shutter_mute_apply(st, 0);
     st->preempt_count++;
     z52_w5_preempt(&st->w5);
     int mux_idle = lp_mux_cancel_and_drain(st, 4000000ULL);
     Z52_RTOS_WAIT_UNTIL_US(
         __atomic_load_n(&st->worker_busy, __ATOMIC_ACQUIRE) == 0u, 4000000ULL, 2u);
-    /* Must send FW_AUDIO_MSG_STOP and wait for AUDIOAPL idle BEFORE releasing PID 0x29 DMA ring
-     * and BEFORE MoviePlay / Movie mode opens WM8962 audio! */
+    /* Must send FW_AUDIO_MSG_STOP and wait for AUDIOAPL idle BEFORE releasing PID 0x29 DMA ring,
+     * restoring shutter volume, and BEFORE MoviePlay / Movie mode opens WM8962 audio! */
     lp_stop_audio_wait(st, 600000ULL);
+    if (st->aud.phase == Z52_AUD_PHASE_IDLE) {
+        lp_shutter_mute_apply(st, 0);
+    }
     /* Re-close Wave5 AFTER worker_busy == 0 so a cold-boot z52_w5_open racing with the
      * initial z52_w5_preempt can never leak Wave5 / PID 0x29 across imb_layout_check. */
     if (mux_idle && __atomic_load_n(&st->worker_busy, __ATOMIC_ACQUIRE) == 0u) {

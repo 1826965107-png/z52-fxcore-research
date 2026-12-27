@@ -177,6 +177,18 @@ static void z52_shutter_sync_fw_controls(volatile z52_shutter_sound_ram_t *ram) 
     volatile uint32_t *p_type = (volatile uint32_t *)(uintptr_t)Z52_SHUTTER_SND_TYPE_VA;
     volatile uint32_t *p_vol  = (volatile uint32_t *)(uintptr_t)Z52_SHUTTER_VOL_VA;
 
+    if (z52_cam_is_audio_busy()) {
+        /* While AUDIOAPL is capturing/busy (state 0/4/5, e.g. Live Photo audio rec),
+         * stock Audio Manager (0x40E31188) rejects shutter playback with 0x04102004
+         * and permanently deadlocks SHTSND (0x0A03D200D8=1). Suppress 0x220A without
+         * clobbering shutter_vol or latching muted stock controls until idle. */
+        if (*p_en != 0u) {
+            *p_en = 0u;
+            z52_mem_wmb();
+        }
+        return;
+    }
+
     if (!ram->saved_ctrl.valid) {
         ram->saved_ctrl.shutter_en   = *p_en;
         ram->saved_ctrl.shutter_type = *p_type;
@@ -339,6 +351,14 @@ void z52_shutter_sound_tick(void) {
         st->verify_div = 0u;
         z52_mem_wmb();
     } else if (target != Z52_SHUTTER_MODE_STOCK) {
+        /* React immediately to silent-mode or AUDIOAPL busy transitions so 0x220A
+         * drops before any shutter press can deadlock SHTSND and restores promptly. */
+        int suppress = (z52_cam_is_silent_mode() || z52_cam_is_audio_busy()) ? 1 : 0;
+        uint32_t cur_en = *(volatile const uint32_t *)(uintptr_t)Z52_SHUTTER_SND_EN_VA;
+        if ((suppress && cur_en != 0u) || (!suppress && cur_en == 0u)) {
+            z52_shutter_sync_fw_controls(ram);
+        }
+
         /* Periodically check whether Audio Manager / mode switches reverted slots or controls */
         uint32_t div = st->verify_div + 1u;
         if (div >= Z52_SHUTTER_VERIFY_DIV) {

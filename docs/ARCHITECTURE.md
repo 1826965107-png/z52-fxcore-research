@@ -225,7 +225,7 @@ LUT 池 `0x0A165A0000..0x0A165DFFFF`：照片槽 `01–16` 位于 `0x0A165A0000.
 | 载荷位域 | 宏前缀 | 归属功能 | 取值说明 |
 | --- | --- | --- | --- |
 | `0` | `live_photo.audio_off` | `live_photo` | `0=实况录音开（默认）, 1=关` |
-| `1` | `live_photo.shutter_mute_off` | `live_photo` | `0=快门静音开（默认）, 1=关` |
+| `1` | *（空闲）* | — | 空闲 1 bit（已退役 `live_photo.shutter_mute_off`，`0x0803`） |
 | `2` | *（预留，PR #3）* | `h265_opengate` | 预留 1 bit（`h265_opengate.mode`） |
 | `3..4` | *（预留，PR #3）* | `pcnnp_af` | 预留 2 bit（`pcnnp_af.mode`） |
 | `5..7` | *（空闲）* | — | 空闲 3 bit |

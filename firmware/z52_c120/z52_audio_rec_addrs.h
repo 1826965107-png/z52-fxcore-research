@@ -24,7 +24,9 @@
 /* Audio driver native entry points & globals (C1.20) */
 #define FW_AUDIO_POST_VA              0x40C80BE4ULL /* int (*)(void *msg_0x38) -> bit0=queued */
 #define FW_AUDIO_GET_STATE_VA         0x40C80D08ULL /* int (*)(uint32_t *out_state) */
+#ifndef FW_AUDIO_SERVICE_STATE_VA
 #define FW_AUDIO_SERVICE_STATE_VA     0x0A02E68938ULL /* u32: 1=idle, 3/5=capturing/busy */
+#endif
 #define FW_AUDIO_RING_DESC_VA         0x0A03352BF0ULL /* [0]=dma_ring_va, [+8]=cap, [+12]=blk, [+16]=count */
 
 /* WM8962 audio codec 16-bit register I/O (C1.20) */

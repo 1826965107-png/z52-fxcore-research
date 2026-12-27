@@ -171,8 +171,7 @@ typedef struct z52_live_photo_state {
     uint32_t magic;
     uint32_t mode;              /* 0=OFF, 1=Apple, 2=Android, 3=Both */
     uint32_t audio_off;         /* 0=Audio ON (default), 1=Audio OFF */
-    uint32_t shutter_mute_off;  /* 0=Mute Shutter ON (default), 1=OFF */
-    uint32_t shutter_muted;     /* 1 while we hold FW_SHUTTER_VOL_VA muted */
+    uint32_t shutter_muted;     /* 1 while we hold FW_SHUTTER_VOL_VA muted during audio capture */
     uint32_t saved_shutter_vol; /* Saved stock FW_SHUTTER_VOL_VA value */
     z52_rtos_task_t cap_task;   /* Independent 3-state realtime Wave5 + audio capture task */
     z52_rtos_task_t mux_task;   /* Independent 3-state async AAC-LC + SD mux task */
@@ -216,6 +215,8 @@ typedef struct z52_live_photo_state {
     uint32_t burst_skipped;
     uint32_t raw_only_expired;
     uint32_t dcf_filtered;
+    uint32_t lv_warmup_skip;    /* Remaining transition LV frames to drop after cold start / menu exit */
+    uint32_t lv_green_dropped;  /* Diagnostic count of uninitialized zero-UV warmup frames dropped */
 
     /* LiveView OSD LIVE badge state (Slot 1 via z52_osd_badge) */
     z52_osd_badge_state_t badge;
@@ -247,8 +248,6 @@ uint32_t z52_live_photo_menu_get(void);
 void z52_live_photo_menu_pick(uint32_t idx);
 uint32_t z52_live_photo_audio_get(void);
 void z52_live_photo_audio_set(uint32_t idx);
-uint32_t z52_live_photo_mute_get(void);
-void z52_live_photo_mute_set(uint32_t idx);
 uint8_t z52_live_photo_is_off(void);
 
 void z52_live_photo_audio_post_before(uint64_t *regs);

@@ -137,6 +137,18 @@ int z52_w5_open(z52_w5_ctx_t *w) {
     }
     for (uint32_t i = 0u; i < Z52_W5_SLOTS; i++) {
         w->slot[i] = cur;
+        /* Initialize borrowed NV12 slots to neutral black (Y=0x00, UV=0x80) so stale
+         * PID 0x29 memory can never leave green (U=0,V=0) borders in any encoder slot. */
+        uint64_t slot_wb = z52_mem_to_cacheable(cur, slot_sz);
+        uint8_t *sva = (uint8_t *)(uintptr_t)(slot_wb ? slot_wb : cur);
+        uint32_t luma_bytes = Z52_W5_STRIDE * slot_h;
+        uint32_t uv_bytes = (slot_sz > luma_bytes) ? (slot_sz - luma_bytes) : 0u;
+        z52_mem_zero(sva, luma_bytes);
+        uint64_t *uv64 = (uint64_t *)(void *)(sva + luma_bytes);
+        uint32_t n64 = uv_bytes >> 3;
+        for (uint32_t k = 0u; k < n64; k++) uv64[k] = 0x8080808080808080ULL;
+        for (uint32_t k = n64 << 3; k < uv_bytes; k++) sva[luma_bytes + k] = 0x80u;
+        if (slot_wb) fw_dcache_clean(sva, slot_sz);
         cur += slot_sz;
     }
     w->width = Z52_W5_WIDTH;

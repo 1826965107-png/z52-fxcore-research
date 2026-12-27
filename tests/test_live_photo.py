@@ -46,7 +46,7 @@ class TestLivePhotoFeature(unittest.TestCase):
         keys = {s.spec.key for s in plan.settings}
         self.assertIn("live_photo.mode", keys)
         self.assertIn("live_photo.audio_off", keys)
-        self.assertIn("live_photo.shutter_mute_off", keys)
+        self.assertNotIn("live_photo.shutter_mute_off", keys)
         lv_feats = {r.feature: (r.stage, r.access) for r in plan.lv_pipeline}
         self.assertEqual(lv_feats["live_photo"], ("read_only_analysis", "read_only"))
         hooks = LivePhotoFeature().hooks(Z52_C120_PROFILE)
@@ -72,8 +72,6 @@ class TestLivePhotoFeature(unittest.TestCase):
                 "static inline void z52_setting_set_live_photo_mode(uint8_t v) { (void)v; }\n"
                 "static inline uint8_t z52_setting_get_live_photo_audio_off(void) { return 0; }\n"
                 "static inline void z52_setting_set_live_photo_audio_off(uint8_t v) { (void)v; }\n"
-                "static inline uint8_t z52_setting_get_live_photo_shutter_mute_off(void) { return 0; }\n"
-                "static inline void z52_setting_set_live_photo_shutter_mute_off(uint8_t v) { (void)v; }\n"
                 "#endif\n",
                 encoding="utf-8",
             )

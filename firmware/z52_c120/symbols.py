@@ -660,6 +660,7 @@ FW_DATA = SimpleNamespace(
     SHUTTER_SND_EN_VA=0x0A03EB4EF0,      # setting 0x220A (CaptureService.c)
     SHUTTER_SND_TYPE_VA=0x0A03EA8E90,    # setting 0x02001BBA (CaptureShutterSound.c)
     SILENT_MODE_VA=0x0A03EA8E70,         # setting 0x06001BB2 (Silent mode 0=OFF, 1=ON)
+    AUDIO_SERVICE_STATE_VA=0x0A02E68938, # AUDIOAPL state: 1=idle, 0/4/5=busy (blocks 0x40E31188)
 
     # Hardware JPEG Encoder (Still Capture Pre-Encode 3D LUT Hook)
     JPEG0_OBJ_VA=0x0A02808638,

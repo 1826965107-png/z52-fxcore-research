@@ -44,17 +44,6 @@ void z52_live_photo_audio_set(uint32_t on) {
     z52_setting_set_live_photo_audio_off((uint8_t)off);
 }
 
-uint32_t z52_live_photo_mute_get(void) {
-    return z52_lp_init_if_needed()->shutter_mute_off ? 0u : 1u;
-}
-
-void z52_live_photo_mute_set(uint32_t on) {
-    z52_live_photo_state_t *st = z52_lp_init_if_needed();
-    uint32_t off = on ? 0u : 1u;
-    st->shutter_mute_off = off;
-    z52_setting_set_live_photo_shutter_mute_off((uint8_t)off);
-}
-
 uint8_t z52_live_photo_is_off(void) {
     return (z52_lp_init_if_needed()->mode == Z52_LIVE_MODE_OFF) ? 1u : 0u;
 }

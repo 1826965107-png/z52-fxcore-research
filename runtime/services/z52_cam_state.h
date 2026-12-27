@@ -22,6 +22,7 @@ extern int      z52_cam_host_is_recording(void);
 extern int      z52_cam_host_is_hsfc_active(void);
 extern int      z52_cam_host_is_hdr_disp(void);
 extern int      z52_cam_host_is_silent_mode(void);
+extern int      z52_cam_host_is_audio_busy(void);
 #endif
 
 static inline uint32_t z52_cam_shoot_mode(void) {
@@ -96,6 +97,20 @@ static inline int z52_cam_is_silent_mode(void) {
     return z52_cam_host_is_silent_mode();
 #elif defined(FW_SILENT_MODE_VA)
     return (*(const volatile uint32_t *)(uintptr_t)FW_SILENT_MODE_VA == 1u) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+/* Return 1 iff stock AUDIOAPL service is in states {0, 4, 5} (capturing/busy).
+ * Matches Audio Manager 0x40E31188 bitmask 0x31 which rejects electronic shutter
+ * playback with event 0x04102004 (deadlocking SHTSND if triggered while busy). */
+static inline int z52_cam_is_audio_busy(void) {
+#ifdef Z52_CAM_STATE_HOST_HOOKS
+    return z52_cam_host_is_audio_busy();
+#elif defined(FW_AUDIO_SERVICE_STATE_VA)
+    uint32_t s = *(const volatile uint32_t *)(uintptr_t)FW_AUDIO_SERVICE_STATE_VA;
+    return (s <= 5u && (((1u << s) & 0x31u) != 0u)) ? 1 : 0;
 #else
     return 0;
 #endif
