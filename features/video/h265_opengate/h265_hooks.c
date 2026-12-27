@@ -152,13 +152,13 @@ void z52_hv_resv_before(uint64_t *regs) {
     z52_mem_wmb();
 
     uint32_t count = (uint32_t)regs[1];
-    uint32_t cfg_ok = hv_dram_ok(cfg, 0x390ULL);
+    uint32_t cfg_ok = hv_dram_ok(cfg, FW_HV_CFG_SPAN_BYTES);
 
     if (!z52_hv_is_eligible(st)) {
         if (st->mode == Z52_H265_OG_3840_2560 &&
             z52_feature_enabled(Z52_FEAT_OPENGATE_H265) &&
             (st->dx_blocked != 0u ||
-             hv_rd32(FW_HV_IMG_AREA_VA) != FW_HV_IMG_AREA_FX ||
+             hv_rd32(FW_HV_EFF_IMG_AREA_VA) != FW_HV_EFF_AREA_VIDEO_FX ||
              hv_rd32(FW_HV_EVR_VA) != 0u ||
              hv_rd32(FW_HV_HIRES_ZOOM_VA) != 0u)) {
             hv_guard_skip(st);
@@ -171,7 +171,7 @@ void z52_hv_resv_before(uint64_t *regs) {
         goto release;
     }
 
-    uint32_t cfg_vft = hv_rd32(cfg + 0x38CULL);
+    uint32_t cfg_vft = hv_rd32(cfg + FW_HV_CFG_VFT_OFF);
 
     if (!hv_is_h265_vft(cfg_vft) ||
         (st->force_apply == 0u &&
@@ -284,9 +284,13 @@ void z52_hv_resv_after(uint64_t *regs) {
 
         /*
          * The preceding LiveView apply may have retained stock geometry.
-         * Synchronize REC6, NCTG and the monitor window with the new pool.
+         * Synchronize geometry tables, NCTG and the monitor window with
+         * the new pool. Do not key on rec6_swapped here: during plan-6
+         * warm-up before og_plan populates REC6, applied_og==1 with
+         * rec6_swapped==0 is valid, and triggering a replan on
+         * rec6_swapped==0 causes a LiveView teardown/re-reserve loop.
          */
-        if (st->applied_og == 0u || st->rec6_swapped == 0u) {
+        if (st->applied_og == 0u) {
             hv_request_replan(st);
         }
     }
@@ -547,6 +551,34 @@ void z52_hv_eb14_after(uint64_t *regs) {
 
 /* ---- Slot 77: H.265 rate-row selector ---- */
 
+/*
+ * Distinguish MoviePlay w5_dec_init (hv_rate_1 @ 0x402FDCA8) from the other
+ * three shared Slot 77 sites (notably hv_rate_3 @ 0x40300A58, remaining-time
+ * bitrate queries). Right before 0x402FDCA8, w5_dec_init stores {k0..k3} into
+ * W5_DEC_CTX+0x14..+0x20 while Wave5 is closed/idle (state 0 or 5, vdi_base 0)
+ * in Playback mode (LV_MODE == 11).
+ */
+static inline uint32_t hv_is_w5_dec_init_call(
+    uint32_t k0, uint32_t k1, uint32_t k2, uint32_t k3) {
+    if (!hv_dram_ok(FW_W5_DEC_CTX_VA, FW_W5_DEC_CTX_KEY_OFF + 16ULL) ||
+        !hv_dram_ok(FW_W5_VDI_BASE_VA, 8ULL)) {
+        return 0u;
+    }
+
+    uint32_t w5_st = hv_rd32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_STATE_OFF);
+    if ((w5_st != 0u && w5_st != 5u) ||
+        hv_rd64(FW_W5_VDI_BASE_VA) != 0ULL) {
+        return 0u;
+    }
+
+    return (hv_rd32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_KEY_OFF + 0ULL)  == k0 &&
+            hv_rd32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_KEY_OFF + 4ULL)  == k1 &&
+            hv_rd32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_KEY_OFF + 8ULL)  == k2 &&
+            hv_rd32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_KEY_OFF + 12ULL) == k3)
+               ? 1u
+               : 0u;
+}
+
 void z52_hv_rate_before(uint64_t *regs) {
     volatile z52_h265_og_state_t *st = z52_h265_og_state();
 
@@ -568,10 +600,14 @@ void z52_hv_rate_before(uint64_t *regs) {
 
         if (k0 == 1u &&
             k1 <= 1u &&
-            k2 == FW_HV_SIZE_UHD &&
-            k3 >= 6u &&
-            k3 <= 8u) {
-            ok = 1u;
+            k2 == FW_HV_SIZE_UHD) {
+            if (hv_rd32(FW_OG_LV_MODE_VA) == FW_HV_LV_MODE_PLAYBACK &&
+                k3 >= 2u && k3 <= 8u &&
+                hv_is_w5_dec_init_call(k0, k1, k2, k3)) {
+                ok = 2u; /* MoviePlay w5_dec_init (hv_rate_1) */
+            } else if (k3 >= 6u && k3 <= 8u) {
+                ok = 1u; /* Recording (24/25/30p) */
+            }
         }
     }
 
@@ -595,10 +631,38 @@ void z52_hv_rate_after(uint64_t *regs) {
     st->rate_match[cpu] = 0u;
     st->saved_rate_dst[cpu] = 0ULL;
 
-    if (ok &&
-        z52_hv_session_active(st) &&
-        hv_dram_ok(dst, 36ULL) &&
-        hv_rd32(dst + 8ULL) == 0x0870u) {
+    if (ok == 0u ||
+        !hv_dram_ok(dst, 36ULL) ||
+        hv_rd32(dst + 8ULL) != 0x0870u) {
+        return;
+    }
+
+    /*
+     * MoviePlay playback path (Playback is LV_MODE == 11):
+     * DCF/movie_info classifies 3840x2560 H.265 clips as UHD (3840x2160), so
+     * w5_dec_init (0x402FDCA8) queries UHD H.265 here before MOVFS_P demuxes
+     * the real MOV dimensions into FW_MOVFS_DEMUX_VA. Pre-size Wave5 pools
+     * to 3840x2560 and wrap FW_W5_DEC_CB_SLOT_VA; when Wave5 opens (flags & 1),
+     * the wrapper inspects FW_MOVFS_DEMUX_VA to either set 3840x2560 IMPRSZ
+     * crop (true 3:2 clip) or restore height=2160 (normal 16:9 UHD clip).
+     */
+    if (ok == 2u) {
+        if (z52_feature_enabled(Z52_FEAT_OPENGATE_H265) &&
+            hv_rd16(dst + 6ULL) == 3840u &&
+            hv_dram_ok(FW_PB_CUR_FID_VA, 4ULL)) {
+            uint32_t cur_fid = hv_rd32(FW_PB_CUR_FID_VA);
+            uint32_t ext = cur_fid & 0xFu;
+            if (cur_fid != 0u &&
+                (ext == FW_DCF_EXT_MOV || ext == FW_DCF_EXT_MP4)) {
+                hv_wr32(dst + 8ULL, 0x0A00u);
+                z52_hv_pb_install_w5_cb(st);
+                st->pb_rate_fixes++;
+            }
+        }
+        return;
+    }
+
+    if (z52_hv_session_active(st)) {
         hv_wr32(dst + 8ULL, 0x0A00u);
         st->rate_fixes++;
     }
@@ -627,7 +691,7 @@ void z52_hv_plan_before(uint64_t *regs) {
     }
 
     st->saved_plan_spec[z52_rtos_cpu_id() & 3u] =
-        z52_hv_frontend_active(st) ? regs[2] : 0ULL;
+        z52_hv_session_active(st) ? regs[2] : 0ULL;
 }
 
 void z52_hv_plan_after(uint64_t *regs) {
@@ -650,7 +714,7 @@ void z52_hv_plan_after(uint64_t *regs) {
 
     if ((vft != FW_HV_VFT_H265_8BIT &&
          vft != FW_HV_VFT_H265_10BIT) ||
-        !z52_hv_frontend_active(st) ||
+        !z52_hv_session_active(st) ||
         regs[0] != FW_OG_REC6_VA) {
         return;
     }
@@ -662,6 +726,14 @@ void z52_hv_plan_after(uint64_t *regs) {
             st->rec6_swapped != 0u) {
             st->sensor_fixes++;
         }
+    } else {
+        /*
+         * Stock og_plan populated REC6 with a non-6K plan (e.g. standby
+         * plan 3 6064x1138): clear rec6_swapped and applied_og so lv_window
+         * immediately returns to undistorted 16:9.
+         */
+        st->rec6_swapped = 0u;
+        st->applied_og = 0u;
     }
 }
 
@@ -674,7 +746,7 @@ void z52_hv_dims_before(uint64_t *regs) {
 
     uint32_t cpu = (z52_rtos_cpu_id() & 3u);
 
-    if (z52_hv_frontend_active(st)) {
+    if (z52_hv_session_active(st)) {
         st->saved_dims_spec[cpu] = regs[0];
         st->saved_dims_out[cpu] = regs[1];
     } else {
@@ -698,7 +770,7 @@ void z52_hv_dims_after(uint64_t *regs) {
     st->saved_dims_out[cpu] = 0ULL;
 
     if ((uint32_t)regs[0] == 0u ||
-        !z52_hv_frontend_active(st) ||
+        !z52_hv_session_active(st) ||
         !hv_dram_ok(out, 4ULL)) {
         return;
     }
@@ -720,7 +792,7 @@ void z52_hv_sens_copy_before(uint64_t *regs) {
 
     uint32_t cpu = (z52_rtos_cpu_id() & 3u);
 
-    if (z52_hv_frontend_active(st)) {
+    if (z52_hv_session_active(st)) {
         st->saved_sens_dst[cpu] = regs[0];
         st->saved_sens_src[cpu] = regs[1];
         st->saved_sens_len[cpu] = (uint32_t)regs[2];
@@ -749,14 +821,16 @@ void z52_hv_sens_copy_after(uint64_t *regs) {
     st->saved_sens_src[cpu] = 0ULL;
     st->saved_sens_len[cpu] = 0u;
 
-    if (!z52_hv_frontend_active(st) ||
+    if (!z52_hv_session_active(st) ||
         dst != FW_OG_SENS_COPY2_VA ||
         len != FW_OG_SENS_COPY2_LEN ||
         src != FW_OG_REC6_VA + 0x19CULL) {
         return;
     }
 
-    if (hv_rd16(FW_OG_SENS_COPY1_VA + 6ULL) == 6064u) {
+    uint16_t h1 = hv_rd16(FW_OG_SENS_COPY1_VA + 2ULL);
+    if (hv_rd16(FW_OG_SENS_COPY1_VA + 6ULL) == 6064u &&
+        (h1 == 3432u || h1 == 4040u)) {
         hv_wr16(FW_OG_SENS_COPY1_VA + 2ULL, 4040u);
         hv_wr16(FW_OG_SENS_COPY2_VA + 2ULL, 4040u);
         hv_wr16(FW_OG_SENS_COPY2_VA + 0x58ULL, 4040u);
@@ -773,7 +847,7 @@ void z52_hv_sens_copy_after(uint64_t *regs) {
 void z52_hv_size_6k_tail(uint64_t *regs) {
     volatile z52_h265_og_state_t *st = z52_h265_og_state();
 
-    if (!z52_hv_frontend_active(st)) {
+    if (!z52_hv_session_active(st)) {
         return;
     }
 
@@ -800,7 +874,7 @@ void z52_hv_cls_before(uint64_t *regs) {
     }
 
     st->saved_cls_in[z52_rtos_cpu_id() & 3u] =
-        z52_hv_frontend_active(st) ? regs[0] : 0ULL;
+        z52_hv_session_active(st) ? regs[0] : 0ULL;
 }
 
 void z52_hv_cls_after(uint64_t *regs) {
@@ -815,7 +889,7 @@ void z52_hv_cls_after(uint64_t *regs) {
 
     st->saved_cls_in[cpu] = 0ULL;
 
-    if (!z52_hv_frontend_active(st) ||
+    if (!z52_hv_session_active(st) ||
         (uint32_t)regs[0] != 9u ||
         !hv_dram_ok(in, 8ULL)) {
         return;

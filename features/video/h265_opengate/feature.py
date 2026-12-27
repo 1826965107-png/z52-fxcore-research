@@ -104,11 +104,15 @@ class H265OpengateFeature(Feature):
         for i in range(17):
             add_pair(f"og_cls_{i}", "z52_hv_cls_before", "z52_hv_cls_after", priority=60)
 
-        # Shared LiveView compare / apply / 3:2 monitor window slots:
+        # Shared LiveView compare / standby oversample / apply / 3:2 monitor window slots:
+        # Slot 18 (pb_key_decode @ 0x40EA2CD0, sole caller 0x40F4D10C inside lv_build_cfg)
+        # enables full 6K oversampled standby ([lv_cfg+0xCFC]=1 -> [lv_cfg+0x0C]=0,
+        # [lv_cfg+0x08]=2, plan 6 -> 6064x4040) for true unstretched 3:2 standby preview.
         # On lv_apply, release H.265 REC6/NCTG at priority 40 (BEFORE nraw_opengate @ 50)
         # and acquire H.265 REC6/NCTG at priority 60 (AFTER nraw_opengate @ 50) so direct
         # H.265 3:2 <-> N-RAW 3:2 switches never clobber REC6 in either direction.
         add_pair("lv_compare", "z52_hv_compare_before", "z52_hv_compare_after", priority=60)
+        specs.append(t.make_hook("pb_key_decode", "z52_hv_standby_cfg_before", stage="before", priority=60, feature=self.name))
         specs.append(t.make_hook("lv_apply", "z52_hv_apply_release", stage="before", priority=40, feature=self.name))
         specs.append(t.make_hook("lv_apply", "z52_hv_apply_acquire", stage="before", priority=60, feature=self.name))
         for i in range(4):

@@ -17,15 +17,25 @@
 #define FW_HV_RATE8_VA              0x0A03EA2448ULL
 #define FW_HV_SIZE10_VA             0x0A03EA244CULL
 #define FW_HV_RATE10_VA             0x0A03EA2450ULL
-#define FW_HV_IMG_AREA_VA           0x0A03EA2358ULL
+#define FW_HV_EFF_IMG_AREA_VA       0x0A03EB4B5CULL /* prop[0x2024]: 4=Video FX, 5=Video DX */
 #define FW_HV_EVR_VA                0x0A03EA23FCULL
 #define FW_HV_HIRES_ZOOM_VA         0x0A03EA25D0ULL
 
 #define FW_HV_VFT_H265_8BIT         2u
 #define FW_HV_VFT_H265_10BIT        3u
 #define FW_HV_SIZE_UHD              2u
-#define FW_HV_IMG_AREA_FX           0u
-#define FW_HV_CFG_AREA_FX           2u
+#define FW_HV_CFG_STANDBY_OFF       0x0CULL         /* lv_cfg + 0x0C: 0=6K oversampled, 1=plan-3 standby */
+#define FW_HV_CFG_HRZ_OFF           0x368ULL        /* lv_cfg + 0x368: x1 arg to 0x40EA2CD0 @ 0x40F4D10C */
+#define FW_HV_CFG_EFF_AREA_OFF      0x378ULL        /* lv_cfg + 0x378: copied from prop[0x2024] */
+#define FW_HV_CFG_SIZE_OFF          0x37CULL        /* lv_cfg + 0x37C: movie frame size class */
+#define FW_HV_CFG_RATE_OFF          0x380ULL        /* lv_cfg + 0x380: movie frame rate code */
+#define FW_HV_CFG_VFT_OFF           0x38CULL        /* lv_cfg + 0x38C: movie video file type */
+#define FW_HV_CFG_SPAN_BYTES        0x390ULL
+#define FW_HV_CFG_OVERSAMPLE_OFF    0xCFCULL        /* lv_cfg + 0xCFC: read @ 0x40F4D160 -> [lv_cfg+0x0C]=0, [lv_cfg+0x08]=2 */
+#define FW_HV_EFF_AREA_VIDEO_FX     4u
+#define FW_HV_EFF_AREA_VIDEO_DX     5u
+#define FW_HV_LV_MODE_VIDEO         8u              /* FW_OG_LV_MODE_VA: steady-state video LiveView */
+#define FW_HV_LV_MODE_PLAYBACK      11u             /* FW_OG_LV_MODE_VA: Playback / MoviePlay */
 
 /* ---- Mode-2 Image Bank ---- */
 

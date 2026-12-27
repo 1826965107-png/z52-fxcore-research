@@ -115,11 +115,19 @@
 #define FW_W5_DEC_CB_SLOT_VA          0x0A02FC5828ULL /* void (*)(uint32_t flags) */
 #define FW_W5_DEC_CB_ORIG_VA          0x402FD08CULL
 #define FW_W5_DEC_CTX_VA              0x0A02FC5888ULL
+#define FW_W5_DEC_CTX_STATE_OFF       0x00u         /* uint32_t: 0=uninit, 1..4=active, 5=closed */
 #define FW_W5_DEC_CTX_INIT_OFF        0x10u         /* uint8_t: bit 0 = initialized by 0x402FDBA8 */
+#define FW_W5_DEC_CTX_KEY_OFF         0x14u         /* uint32_t[4]: {codec, depth, size_cls, fps} @ 0x402FDBC4 */
 #define FW_W5_DEC_CTX_WIDTH_OFF       0x8Cu         /* uint32_t: coded width passed to 0x40C3424C */
 #define FW_W5_DEC_CTX_HEIGHT_OFF      0x90u         /* uint32_t: aligned height (16B) for FB & 0x40C3424C */
 #define FW_W5_DEC_CTX_STRIDE_OFF      0xC0u         /* uint32_t: FB luma stride used at 0x402FD344 */
 #define FW_MOVCS_CROP_WH_VA           0x0A032E19F4ULL /* uint16_t[2]: {crop_w, crop_h} for IMPRSZ */
+
+/* MoviePlay active DCF file_id & MOVFS_P demuxed MOV dimensions (verified at 0x40720670 / 0x40D05610) */
+#define FW_PB_CUR_FID_VA              0x0A047C0AE0ULL /* uint32_t: last/active MoviePlay DCF file_id */
+#define FW_MOVFS_DEMUX_VA             0x0A032E5960ULL /* +0x08: u32 width, +0x0C: u32 height from MOV */
+#define FW_MOVFS_DEMUX_W_OFF          0x08u
+#define FW_MOVFS_DEMUX_H_OFF          0x0Cu
 
 /* MOVFS_P, NCTG & MoviePlay writable RAM file-ops vtables (C1.20):
  *   - FW_NCTG_VTABLE_VA (0x0A0472F560): persistent NCTG reader vtable

@@ -8,6 +8,8 @@
 #include "z52_settings.h"
 #include "z52_og_addrs.h"
 #include "z52_h265_og_addrs.h"
+#include "z52_pb_bridge_addrs.h"
+#include "z52_wave5_addrs.h"
 #include "z52_mem.h"
 #include "z52_rtos.h"
 #include "z52_cam_state.h"
@@ -86,6 +88,15 @@ typedef struct z52_h265_og_state {
     uint32_t dx_blocked;            /* +0x1C8 */
     uint32_t applied_og;            /* +0x1CC */
     uint32_t replan_needed;         /* +0x1D0 */
+    uint32_t geom_swapped;          /* +0x1D4: 6 static .data geometry words owned */
+    uint32_t standby_fixes;         /* +0x1D8: Slot 18 standby oversample overrides */
+
+    /* In-camera MoviePlay 3840x2560 playback bridge (0 new slots, 0 extra RAM). */
+    uint32_t pb_w5_hook_installed;  /* +0x1DC: atomic 1 while FW_W5_DEC_CB_SLOT_VA owned */
+    uint32_t pb_idle_ticks;         /* +0x1E0: fallback idle ticks in LiveView */
+    uint32_t pb_rate_fixes;         /* +0x1E4: Slot 77 w5_dec_init height 2160->2560 overrides */
+    uint32_t pb_crop_fixes;         /* +0x1E8: Wave5 CB IMPRSZ crop 3840x2560 updates */
+    uint32_t pb_last_demux_wh;      /* +0x1EC: last MOVFS demux (w<<16)|h seen in Wave5 CB */
 } z52_h265_og_state_t;
 
 _Static_assert(offsetof(z52_h265_og_state_t, magic) == 0x000u,
@@ -154,10 +165,12 @@ void z52_hv_cls_before(uint64_t *regs);
 void z52_hv_cls_after(uint64_t *regs);
 void z52_hv_compare_before(uint64_t *regs);
 void z52_hv_compare_after(uint64_t *regs);
+void z52_hv_standby_cfg_before(uint64_t *regs);
 void z52_hv_apply_release(uint64_t *regs);
 void z52_hv_apply_acquire(uint64_t *regs);
 void z52_hv_window_before(uint64_t *regs);
 void z52_hv_view_mask_before(uint64_t *regs);
+void z52_hv_pb_install_w5_cb(volatile z52_h265_og_state_t *st);
 
 /* Shared internal helpers. */
 
@@ -199,16 +212,17 @@ static inline uint32_t hv_is_h265_vft(uint32_t vft) {
 }
 
 /*
- * The resolved configuration includes automatic DX lens cropping.
+ * The resolved configuration carries prop[0x2024] at cfg + 0x378
+ * (4 = Video FX 16:9, 5 = Video DX 16:9, including automatic DX lens crop).
  * Preserve the last observation until another valid configuration
  * supplies the effective image area or the H.265 session is released.
  */
 static inline void hv_refresh_dx_blocked(
     volatile z52_h265_og_state_t *st,
     uint64_t cfg) {
-    if (st->force_apply == 0u && hv_dram_ok(cfg, 0x390ULL)) {
+    if (st->force_apply == 0u && hv_dram_ok(cfg, FW_HV_CFG_SPAN_BYTES)) {
         st->dx_blocked =
-            (hv_rd32(cfg + 0x008ULL) != FW_HV_CFG_AREA_FX)
+            (hv_rd32(cfg + FW_HV_CFG_EFF_AREA_OFF) != FW_HV_EFF_AREA_VIDEO_FX)
                 ? 1u
                 : 0u;
     }
@@ -230,7 +244,6 @@ static inline void hv_resv_unlock(volatile z52_h265_og_state_t *st) {
 
 uint32_t z52_hv_is_eligible(volatile const z52_h265_og_state_t *st);
 uint32_t z52_hv_session_active(volatile const z52_h265_og_state_t *st);
-uint32_t z52_hv_frontend_active(volatile const z52_h265_og_state_t *st);
 void z52_hv_sync_rec6(volatile z52_h265_og_state_t *st, uint32_t enable);
 
 #endif /* Z52_FEAT_H265_OPENGATE_H */
