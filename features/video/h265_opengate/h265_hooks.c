@@ -79,23 +79,52 @@ void z52_hv_resv_before(uint64_t *regs) {
         return;
     }
 
-    if (__atomic_exchange_n(&st->resv_in_flight,
-                            1u, __ATOMIC_ACQUIRE) != 0u) {
-        /*
-         * Preserve all outer transaction fields, including same-CPU
-         * resv_armed, the saved slot, owner, session latch and token.
-         */
-        (void)__atomic_add_fetch(
-            &st->resv_contended, 1u, __ATOMIC_ACQ_REL);
-
-        hv_guard_skip(st);
-
-        if ((uint32_t)regs[1] == FW_HV_COUNT_STOCK &&
-            hv_dram_ok(FW_HV_SLOT_WORD_VA, 4ULL) &&
-            hv_rd32(FW_HV_SLOT_WORD_VA) == FW_HV_SLOT_OPEN) {
-            regs[1] = FW_HV_COUNT_OPEN;
+    uint32_t expected = HV_RESV_TX_IDLE;
+    for (;;) {
+        if (__atomic_compare_exchange_n(
+                &st->resv_in_flight,
+                &expected,
+                HV_RESV_TX_TRANSIENT,
+                0,
+                __ATOMIC_ACQUIRE,
+                __ATOMIC_ACQUIRE)) {
+            break;
         }
 
+        if (expected == HV_RESV_TX_ARMED) {
+            /*
+             * Preserve all outer armed transaction fields, including same-CPU
+             * resv_armed, the saved slot, owner, session latch and token.
+             * Recheck after incrementing so an outer unlock racing with this
+             * add_fetch never leaves a stale resv_contended behind.
+             */
+            (void)__atomic_add_fetch(
+                &st->resv_contended, 1u, __ATOMIC_ACQ_REL);
+
+            if (__atomic_load_n(&st->resv_in_flight,
+                                __ATOMIC_ACQUIRE) != HV_RESV_TX_ARMED) {
+                (void)hv_consume_contended(st);
+                hv_guard_skip(st);
+                return;
+            }
+
+            hv_guard_skip(st);
+
+            if ((uint32_t)regs[1] == FW_HV_COUNT_STOCK &&
+                hv_dram_ok(FW_HV_SLOT_WORD_VA, 4ULL) &&
+                hv_rd32(FW_HV_SLOT_WORD_VA) == FW_HV_SLOT_OPEN) {
+                regs[1] = FW_HV_COUNT_OPEN;
+            }
+
+            return;
+        }
+
+        /*
+         * expected == HV_RESV_TX_TRANSIENT: a short-lived idle-slot recovery
+         * or eligibility probe holds the lock and will unlock before returning
+         * (with no matching armed after-hook). Never increment resv_contended.
+         */
+        hv_guard_skip(st);
         return;
     }
 
@@ -184,7 +213,7 @@ void z52_hv_resv_before(uint64_t *regs) {
 
     /*
      * Publish transaction restoration information before changing the
-     * shared descriptor. The lock remains held across the stock call.
+     * shared descriptor, then promote TRANSIENT -> ARMED across the call.
      */
     st->resv_saved_slot = FW_HV_SLOT_STOCK;
     st->resv_tx_owner = cpu;
@@ -193,6 +222,8 @@ void z52_hv_resv_before(uint64_t *regs) {
 
     hv_wr32(FW_HV_SLOT_WORD_VA, FW_HV_SLOT_OPEN);
     z52_mem_wmb();
+
+    __atomic_store_n(&st->resv_in_flight, HV_RESV_TX_ARMED, __ATOMIC_RELEASE);
 
     regs[1] = FW_HV_COUNT_OPEN;
     return;
@@ -206,7 +237,7 @@ void z52_hv_resv_after(uint64_t *regs) {
 
     if (st->magic != Z52_H265_OG_MAGIC ||
         __atomic_load_n(&st->resv_in_flight,
-                        __ATOMIC_ACQUIRE) == 0u) {
+                        __ATOMIC_ACQUIRE) != HV_RESV_TX_ARMED) {
         return;
     }
 

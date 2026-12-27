@@ -3,15 +3,13 @@
 from __future__ import annotations
 
 import shutil
-import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from features import PRESETS
 from features.video.h265_opengate.feature import H265OpengateFeature
-from firmware.z52_c120.settings_catalog import SNOR_KEY_LAYOUT
-from tests.helpers import assert_aarch64_pure_ro, compile_and_run_host_c, prepare_target_gen_dir
+from tests.helpers import assert_aarch64_pure_ro, compile_and_run_host_c
 from z52patch.builder import RUNTIME_INCLUDE_DIRS
 from z52patch.image import ROOT
 from z52patch.plan import plan_build
@@ -21,6 +19,7 @@ from z52patch.slots import (
     compute_slot_valid_mask,
     slots_for_profile,
 )
+from z52patch.target import load_target
 
 FW_DIR = ROOT / "firmware" / "z52_c120"
 FEAT_DIR = ROOT / "features" / "video" / "h265_opengate"
@@ -46,7 +45,7 @@ class TestH265OpengateFeature(unittest.TestCase):
         self.assertEqual(settings[0].key, "h265_opengate.mode")
         self.assertEqual(settings[0].key_id, 0x0901)
 
-        snor_slot = SNOR_KEY_LAYOUT["h265_opengate.mode"]
+        snor_slot = load_target().snor_key_layout["h265_opengate.mode"]
 
         self.assertEqual(
             (snor_slot["word"], snor_slot["shift"], snor_slot["mask"]),
@@ -200,95 +199,12 @@ class TestH265OpengateFeature(unittest.TestCase):
                     gen_dir,
                     *RUNTIME_INCLUDE_DIRS,
                 ],
+                extra_flags=("-std=c11", "-mno-outline-atomics"),
                 ram_slots={
                     "h265_opengate": (0x0A165F9000, 512),
                 },
+                require_text=True,
             )
-
-    @unittest.skipUnless(shutil.which("clang"), "clang required")
-    def test_strict_freestanding_compilation(self) -> None:
-        plan = plan_build(
-            ["gate", "h265_opengate"],
-            mode="dynamic",
-            profile="debug",
-        )
-
-        with tempfile.TemporaryDirectory() as td:
-            gen_dir = prepare_target_gen_dir(Path(td))
-
-            generate_settings_header(
-                plan.settings,
-                gen_dir / "z52_settings_gen.h",
-            )
-
-            (gen_dir / "z52_ram_slots.h").write_text(
-                "#ifndef Z52_RAM_SLOTS_H\n"
-                "#define Z52_RAM_SLOTS_H\n"
-                "#define Z52_RAM_H265_OPENGATE_VA "
-                "0x0A165F9000ULL\n"
-                "#define Z52_RAM_H265_OPENGATE_SIZE 512u\n"
-                "#endif\n",
-                encoding="utf-8",
-            )
-
-            include_flags = []
-
-            for directory in (
-                gen_dir,
-                FW_DIR,
-                FEAT_DIR,
-                *RUNTIME_INCLUDE_DIRS,
-            ):
-                include_flags.extend(["-I", str(directory)])
-
-            for target in ("host", "aarch64-none-elf"):
-                for source in C_SOURCES:
-                    with self.subTest(
-                        target=target,
-                        source=source.name,
-                    ):
-                        command = ["clang"]
-
-                        if target != "host":
-                            command.extend(
-                                [
-                                    f"--target={target}",
-                                    "-mno-outline-atomics",
-                                ]
-                            )
-
-                        command.extend(
-                            [
-                                "-std=c11",
-                                "-O2",
-                                "-ffreestanding",
-                                "-fno-pic",
-                                "-Wall",
-                                "-Wextra",
-                                "-Werror",
-                                *include_flags,
-                                "-c",
-                                str(source),
-                                "-o",
-                                str(
-                                    gen_dir
-                                    / f"{target}-{source.stem}.o"
-                                ),
-                            ]
-                        )
-
-                        result = subprocess.run(
-                            command,
-                            capture_output=True,
-                            text=True,
-                            check=False,
-                        )
-
-                        self.assertEqual(
-                            result.returncode,
-                            0,
-                            result.stdout + result.stderr,
-                        )
 
     @unittest.skipUnless(shutil.which("clang"), "clang required")
     def test_host_c_h265_opengate_logic(self) -> None:
@@ -1150,6 +1066,30 @@ static void test_nested_reservation(void) {
 
     z52_hv_resv_after(inner);
     finish_reservation(outer);
+
+    /*
+     * Regression: contending with a TRANSIENT lock (idle-slot recovery or
+     * unarmed probe) must NOT leak resv_contended or wedge the next armed tx.
+     */
+    reset_fixture();
+    ST->resv_in_flight = HV_RESV_TX_TRANSIENT;
+    inner[0] = VA(g_cfg);
+    inner[1] = FW_HV_COUNT_STOCK;
+    z52_hv_resv_before(inner);
+    assert(ST->resv_contended == 0u);
+    assert(ST->guard_skips == 1u);
+    assert(inner[1] == FW_HV_COUNT_STOCK);
+    ST->resv_in_flight = HV_RESV_TX_IDLE;
+    z52_hv_resv_after(inner);
+    assert(ST->resv_contended == 0u);
+
+    begin_reservation(outer);
+    assert(ST->resv_in_flight == HV_RESV_TX_ARMED);
+    assert(hv_rd32(FW_HV_SLOT_WORD_VA) == FW_HV_SLOT_OPEN);
+    finish_reservation(outer);
+    assert(ST->resv_in_flight == HV_RESV_TX_IDLE);
+    assert(hv_rd32(FW_HV_SLOT_WORD_VA) == FW_HV_SLOT_STOCK);
+    assert(ST->resv_fixes == 1u);
 }
 
 static void test_idle_slot_recovery(void) {
@@ -2524,43 +2464,11 @@ int main(void) {
                 FW_DIR,
             ]
 
-            # Check the combined host translation unit under strict
-            # diagnostics independently of the shared execution helper.
-            harness_path = mock_dir / "h265_host_strict.c"
-            harness_path.write_text(harness, encoding="utf-8")
-
-            command = [
-                "clang",
-                "-std=c11",
-                "-O2",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-fsyntax-only",
-            ]
-
-            for directory in include_dirs:
-                command.extend(["-I", str(directory)])
-
-            command.append(str(harness_path))
-
-            strict_result = subprocess.run(
-                command,
-                capture_output=True,
-                text=True,
-                check=False,
-            )
-
-            self.assertEqual(
-                strict_result.returncode,
-                0,
-                strict_result.stdout + strict_result.stderr,
-            )
-
             res = compile_and_run_host_c(
                 self,
                 harness,
                 include_dirs=include_dirs,
+                extra_flags=("-std=c11", "-Wall", "-Wextra", "-Werror"),
                 ram_slots={"h265_opengate": (0, 512)},
                 exe_name="test_h265_opengate",
             )

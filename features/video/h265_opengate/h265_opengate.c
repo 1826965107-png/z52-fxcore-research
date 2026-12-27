@@ -304,18 +304,20 @@ static void hv_set_nctg_hook(
 static void hv_recover_idle_slot(
     volatile z52_h265_og_state_t *st) {
     if (__atomic_load_n(&st->resv_in_flight,
-                        __ATOMIC_ACQUIRE) != 0u ||
+                        __ATOMIC_ACQUIRE) != HV_RESV_TX_IDLE ||
         !hv_dram_ok(FW_HV_SLOT_WORD_VA, 4ULL) ||
         hv_rd32(FW_HV_SLOT_WORD_VA) != FW_HV_SLOT_OPEN) {
         return;
     }
 
-    uint32_t expected = 0u;
+    uint32_t expected = HV_RESV_TX_IDLE;
 
+    /* Claim TRANSIENT (2) rather than ARMED (1) so concurrent hv_resv_before
+     * never increments resv_contended against a recovery that has no after-hook. */
     if (!__atomic_compare_exchange_n(
             &st->resv_in_flight,
             &expected,
-            1u,
+            HV_RESV_TX_TRANSIENT,
             0,
             __ATOMIC_ACQUIRE,
             __ATOMIC_RELAXED)) {

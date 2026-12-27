@@ -18,6 +18,11 @@
 #define Z52_H265_OG_OFF             0u
 #define Z52_H265_OG_3840_2560       1u
 
+/* Pool 0x50 transaction lock states (st->resv_in_flight). */
+#define HV_RESV_TX_IDLE             0u
+#define HV_RESV_TX_ARMED            1u  /* Slot word mutated; held across fw_hv_resv until after-hook */
+#define HV_RESV_TX_TRANSIENT        2u  /* Short-lived probe/recovery; released before returning */
+
 typedef struct z52_h265_og_state {
     /*
      * Stable z52_ctl.py ABI.
