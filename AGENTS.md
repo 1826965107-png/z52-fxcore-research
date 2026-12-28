@@ -2,7 +2,9 @@
 
 适用于整个仓库。开始前先确认目标与构建档案（`--profile release|debug`，CLI 默认 `release`，当前开发阶段未指定时默认生成 `--profile debug` 产物）。详细设计与接口查[架构](docs/ARCHITECTURE.md)、[功能状态](docs/FEATURE_STATUS.md)、[UI 开发指南](docs/UI_DEV_GUIDE.md)、[调试工具链](docs/DEBUG_TOOLING.md)、[测试指南](docs/TESTING.md)和[变更记录](docs/CHANGELOG.md)。
 
-**区分设计、实现和验证，坚持文档即事实。** 计划文档只描述目标；当前接口查源码，产物身份与资源占用查同版 manifest，实机能力查验证记录，不把未落地的计划或 QEMU 仿真结果当成实机已验证事实。结构或接口变更须同步减法更新文档对齐源码，禁仅在末尾追加冲突补丁。
+**区分设计、实现和验证。** 当前接口查源码，产物身份与资源占用查同版 manifest，实机能力查验证记录。计划和 QEMU 结果不能替代实机证据。结构或接口变更时同步修订文档，删除过时内容。
+
+**执行升级任务。** 先读[升级总览](docs/plans/FXCORE_UI_V4_UPGRADE_PLAN.md)，再按需查阶段方案。在已确认的行为、范围、资源预算和分层约束内，Agent 可自行调整实现与开发顺序。证据推翻规划假设时同步修正方案和测试，简述依据。需用户决策或授权时只暂停受影响的工作。
 
 ## 安全、兼容性与档案隔离
 
@@ -28,19 +30,23 @@
   4. 机型与平台特定偏移/魔术地址/内存假设须收敛于 `firmware/<target>/` 与极薄适配层；**非 `z52patch/target.py` 严禁直接导入 `firmware.<target>`**，`patch.py` 与 `tools/z52_ptp.py` 统一经 `--target <id>` + `load_target()` 注入 `TargetProfile`。
 - **目录稳定与常驻搬迁纪律**：公开 CLI 入口（`patch.py`、`tools/{z52_ptp,z52_patcher,selftest,check_docs}.py`）与卡上文件名契约（`WL.PATCH`/`WL.SKIP`/`WL.DBG`）保持稳定；顶层目录或包重命名须先确认。常驻源须显式按路径列举，禁引入 `__FILE__`/`__BASE_FILE__` 污染常驻只读段；常驻源码搬迁须与行为改写分开验证（非驻留代码建议分离）。
 - **单一事实源与规划生成解耦**：维持 `firmware/<target>/ → TargetProfile → emit_target_headers() / 只读 BuildPlan → RamAllocator / 生成物` 单向链路；静态目标数据与 RAM 预算只定义一次，统一生成 `gen/z52_{memory_map,fw_addrs}_gen.h`，生成器禁二次分配或重排，不手改生成物。模拟目标禁止输出可刷包。
-- **内部零旧债与克制抽象**：不触碰冻结常驻与原厂安全边界的前提下，内部演进不背历史兼容包袱——改接口/布局时直接更新调用点并物理删死代码，禁留 Compat Shim、通配 re-export、双轨解析或注释废弃代码。保持单文件高内聚精简，优先纯函数、静态表与已有服务，不引入动态分配、消息总线或运行时插件注册等过度抽象。
+- **内部迁移。** 切换行为、接口或布局时同步更新声明、生成器、调用方和测试，删除旧操作路径、废弃接口、字段及死代码。禁留兼容转发、通配 re-export、双轨解析或注释掉的旧实现。
+- **模块边界。** 按职责、依赖和资源生命周期组织代码，保留独立演进所需的接口。避免单文件混杂多项职责或按行数硬拆。优先复用现有服务、纯函数和静态表，不引入消息总线或运行时插件注册。
 
 ## ROM、内存与硬件
 
 - **ROM 核实与挂点**：反汇编用带可执行节的 ELF64 `ET_EXEC`（禁向 `llvm-objdump-21` 传 `-b binary` / `--adjust-vma`），核实调用点、原指令、寄存器/栈存活与并发上下文。128 槽按调用类型选 `bl`/`b_call`/`b_tail_regs`/`b_cond_skip`，挂点声明经 `TargetProfile.make_hook()`，before-only 禁挂 after；改出参须配对捕获并释放，激活前完成可失败检查，失败彻底回滚原厂表。
 - **非驻留公共原语**：优先复用 `runtime/` 公共原语（`z52_rtos.h`、`z52_mem.h`、`z52_cam_state.h`、`z52_imb.h`、`z52_osd_badge.h`、`z52_crc32.h`），避免重复实现与直读状态裸地址；**真硬件 ISR 中严禁调用 `wup_tsk` 或任何阻塞原语**。
-- **Pure-RO 与 RAM 分区**：`runtime/` 与 `features/` 严禁可写 `.data`/`.bss`/`.data.rel.ro`、堆分配及 libc/libm，最终补丁必须 `data=0 B, bss=0 B`。全部可变状态（含自建 RTOS 任务栈）须经 `BuildPlan` + `RamAllocator` 确定性分配并以 `_Static_assert` 校验大小与对齐；**严禁编写 RAM 回退偏移宏（缺 `z52_ram_slots.h` 必须 `#error`）**，不得侵占驱动/Loader/UI 保留区或保留未引用的历史 RAM 字段。
+- **Pure-RO 与 RAM 分区。** `runtime/` 与 `features/` 禁用可写 `.data`/`.bss`/`.data.rel.ro`、通用堆、原厂系统堆及 libc/libm，最终补丁须满足 `data=0 B, bss=0 B`。可变状态（含自建 RTOS 任务栈和专属池）由 `BuildPlan` + `RamAllocator` 确定性预留，`_Static_assert` 校验大小与对齐。缺 `z52_ram_slots.h` 必须 `#error`，禁止回退偏移宏、侵占保留区或保留废弃字段。
+- **局部动态内存。** 功能和公共模块可在构建期预留的专属 RAM 内按需使用 Arena 或定长块池。池由所属模块管理，明确并发与回收规则，禁止擅借其他模块的空间。校验容量、对齐和归属，耗尽时安全失败。原厂引用、回调、DMA 及异步访问结束后方可复用或清零。
+- **扩展 RAM。** 可通过目标布局调整补丁代码窗口与扩展 RAM 的比例。分别验证适用构建模式的代码与文件上限、分区无重叠及冷启和暖唤醒初始化，保持双档常驻零漂移。
 - **LiveView 与视频/静照边界**：经 `Feature.lv_requests()` 与驱动发布/借用/去重 API 仲裁（同阶段同缓冲至多一写者，只读不越期持有指针），DMA 经可缓存别名并做好 cache invalidate/clean。槽 53 激活时槽 17 禁重复处理像素；不新增 CPU 视频 LUT 路径，不绕过驱动直写 LUT 指针；原厂几何/缩放改写优先采用投影式只读包装，首错锁存即回退原厂。N-RAW FX OpenGate 禁止把 6K 行改指 4K，代理限制见[视频专题](docs/reference/SENSOR_VIDEO.md#mp4-代理的限制与验证方法)。
 
 ## 设置与界面
 
 - **设置与卡上配置**：经 `Feature.settings()` 声明键与存储，SNOR 宿主项保留原厂低位、掩码更新与校验，全量禁位重叠（SNOR 紧张时非高频开关优先 `storage="card"`）。卡上配置绑定补丁来源卷与挂载代次，双副本交替校验并回读确认；录制中、拔卡或换卡立即停止并作废脏态，绝不跨卡写入。
-- **声明式菜单与双语**：扩展菜单统一走 `PageSpec` + 声明式控件 + ViewStack（见[UI 开发指南](docs/UI_DEV_GUIDE.md)），原生适配器独占视口、事件与重绘。简中/英文随语言切换、其余回退英文，仅在 UI 任务更新字库缓存；输入只向栈顶分发并校验代次，暖唤醒或换卡作废过期事件。
+- **声明式菜单与双语。** 扩展菜单统一走 `PageSpec` + 声明式控件 + ViewStack（见[UI 开发指南](docs/UI_DEV_GUIDE.md)）。原生适配器独占视口、事件与重绘。输入只向栈顶分发并校验代次，暖唤醒或换卡作废过期事件。简中和英文随语言切换，其余回退英文，仅 UI 任务更新字库缓存。
+- **自定义控件。** UI 层负责交互与布局，驱动封装原厂 GUI 对象和 OpenVG 绘制，不反向依赖 UI。每次绘制结束时恢复原厂状态，卸载对象时撤销回调并确认移除。
 
 ## 调试、PTP 与观测红线（仅 `--profile debug`）
 

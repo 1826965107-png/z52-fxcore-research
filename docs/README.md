@@ -9,6 +9,7 @@
 | [调试工具链](DEBUG_TOOLING.md) | `--profile debug` FXP2 USB/PTP 架构、内存布局、安全红线、`z52_ptp` 全命令、GDB RSP 与实机基准 |
 | [测试指南](TESTING.md) | `selftest`、QEMU 启动与 `z52_ctl`、按键与菜单坐标、RAM 轮询、QMP/GDB 规范与 ROM 复核 |
 | [UI 开发指南](UI_DEV_GUIDE.md) | FXCore 声明式控件、PanelRow、FilePicker、0x021 确认弹窗与双语红线 |
+| [FXCore UI v4 升级方案](plans/FXCORE_UI_V4_UPGRADE_PLAN.md) | 阶段导航、任务依赖、旧接口清理与验收目标。当前实现及验证结果查开发指南与功能清单 |
 | [故障根因](PITFALLS.md) | 按现象排查、按子系统分组的根因条目（`P-XXX-NN`） |
 | [变更记录](CHANGELOG.md) | 各版本提交、`loader_id` 和里程碑结论 |
 
