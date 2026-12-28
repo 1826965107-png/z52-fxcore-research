@@ -103,6 +103,14 @@ static inline void z52_lut_scratch_unlock(void) {
 """,
                 encoding="utf-8",
             )
+            (mock / "z52_mem.h").write_text(
+                "#ifndef Z52_MEM_H\n#define Z52_MEM_H\n"
+                "#include <stddef.h>\n#include <stdint.h>\n"
+                "static inline void z52_mem_wmb(void) { __atomic_thread_fence(__ATOMIC_RELEASE); }\n"
+                "static inline void z52_mem_zero(void *d, size_t n) { uint8_t *p = (uint8_t *)d; for (size_t i = 0; i < n; i++) p[i] = 0u; }\n"
+                "#endif\n",
+                encoding="utf-8",
+            )
             (mock / "z52_crc32.h").write_text((RUNTIME_DIR / "services" / "z52_crc32.h").read_text(encoding="utf-8"), encoding="utf-8")
             (mock / "z52_isp_mipu.h").write_text((RUNTIME_DIR / "drivers" / "z52_isp_mipu.h").read_text(encoding="utf-8"), encoding="utf-8")
             (mock / "z52_str.h").write_text((RUNTIME_DIR / "services" / "z52_str.h").read_text(encoding="utf-8"), encoding="utf-8")
@@ -246,45 +254,45 @@ int main(void) {
     z52_ui_view_snapshot_t snap;
     char rbuf[64];
     const z52_widget_asset_mgr_t w_mgr = { {"导入照片", "Import Photo"}, &k_mgr };
-    #define AM_EVT(evt, wctx) do { \
+    const z52_page_binding_t b_mgr = { &k_z52_widget_am_home_page.base, &w_mgr, 1u, 1u, Z52_NAV_STAY, 0u, 0u };
+    #define AM_EVT(evt) do { \
         z52_ui_action_t _a; \
         assert(z52_view_normalize_fw_event((evt), 0, vs->domain, vs->session_gen, z52_view_current(vs)->page_gen, vs->bound_mount_gen, &_a)); \
-        assert(z52_view_dispatch_event(vs, &_a, vs->bound_mount_gen, (void *)(wctx)) == Z52_VIEW_EVT_CONSUMED); \
-        z52_widget_post_dispatch(vs, (void *)(wctx)); \
+        assert(z52_view_dispatch_event(vs, &_a, vs->bound_mount_gen) == Z52_VIEW_EVT_CONSUMED); \
     } while (0)
-    #define AM_PICK(ridx, wctx) do { vs->frames[vs->depth - 1u].row = (ridx); AM_EVT(Z52_FW_EVT_OK, (wctx)); } while (0)
-    #define AM_BACK(wctx)       do { AM_EVT(Z52_FW_EVT_LEFT, (wctx)); } while (0)
+    #define AM_PICK(ridx) do { vs->frames[vs->depth - 1u].row = (ridx); AM_EVT(Z52_FW_EVT_OK); } while (0)
+    #define AM_BACK()     do { AM_EVT(Z52_FW_EVT_LEFT); } while (0)
 
     z52_view_stack_init(vs, 0u, 'A', 1u, FW_LANG_EN);
-    assert(z52_view_push(vs, &k_z52_widget_am_home_page.base, 0u, (void *)&w_mgr) == Z52_VIEW_OK);
-    assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &w_mgr, &snap) && snap.row_count == 1u);
-    AM_PICK(0u, &w_mgr); /* Home -> Files */
-    AM_PICK(1u, &w_mgr); /* Files[1] -> Slots */
-    assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &w_mgr, &snap) && snap.row_count == 1u);
-    AM_BACK(&w_mgr);     /* Slots -> Files (cursor restored to 1) */
+    assert(z52_view_push(vs, &b_mgr, 0u) == Z52_VIEW_OK);
+    assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap) && snap.row_count == 1u);
+    AM_PICK(0u); /* Home -> Files */
+    AM_PICK(1u); /* Files[1] -> Slots */
+    assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap) && snap.row_count == 1u);
+    AM_BACK();   /* Slots -> Files (cursor restored to 1) */
     assert(z52_view_current(vs)->row == 1u);
-    AM_PICK(1u, &w_mgr); /* Files[1] -> Slots */
-    AM_PICK(0u, &w_mgr); /* Slots[0] (+New) -> import S01 & unwind to Home */
+    AM_PICK(1u); /* Files[1] -> Slots */
+    AM_PICK(0u); /* Slots[0] (+New) -> import S01 & POP_TO Home */
     assert(g_occ[1] && vs->depth == 1u && z52_view_current(vs)->item_count == 2u);
     g_occ[16] = 1;
-    AM_PICK(0u, &w_mgr); /* Home -> Files */
-    AM_PICK(0u, &w_mgr); /* Files[0] -> Slots (S02 +New, S01, S16) */
+    AM_PICK(0u); /* Home -> Files */
+    AM_PICK(0u); /* Files[0] -> Slots (S02 +New, S01, S16) */
     assert(z52_ui_ram()->count == 3 && z52_ui_ram()->slots[2] == 16);
-    AM_PICK(2u, &w_mgr); /* Enter in-place overwrite confirm on S16 */
+    AM_PICK(2u); /* Enter in-place overwrite confirm on S16 */
     assert(vs->edit.mode == Z52_VIEW_EDIT_CONFIRM);
-    assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &w_mgr, &snap));
-    assert(strstr(snap.format_row(vs, z52_view_current(vs), 2u, FW_LANG_EN, rbuf, sizeof(rbuf), snap.row_ctx), "replace S16"));
-    AM_PICK(2u, &w_mgr); /* Confirm overwrite -> S16 saved */
+    assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap));
+    assert(strstr(snap.format_row(vs, z52_view_current(vs), 2u, FW_LANG_EN, rbuf, sizeof(rbuf), snap.row_cfg), "replace S16"));
+    AM_PICK(2u); /* Confirm overwrite -> S16 saved */
     assert(g_last_slot == 16 && g_occ[1] && vs->depth == 1u);
-    AM_PICK(1u, &w_mgr); /* Home -> DeleteSlots (S01, S16) */
+    AM_PICK(1u); /* Home -> DeleteSlots (S01, S16) */
     assert(z52_view_current(vs)->item_count == 2u);
-    AM_PICK(1u, &w_mgr); /* Enter in-place delete confirm on S16 */
-    assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &w_mgr, &snap));
-    assert(strstr(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_EN, rbuf, sizeof(rbuf), snap.row_ctx), "Confirm"));
-    AM_BACK(&w_mgr);     /* Cancel confirm ONLY (stays on DeleteSlots, S16 untouched) */
+    AM_PICK(1u); /* Enter in-place delete confirm on S16 */
+    assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap));
+    assert(strstr(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_EN, rbuf, sizeof(rbuf), snap.row_cfg), "Confirm"));
+    AM_BACK();   /* Cancel confirm ONLY (stays on DeleteSlots, S16 untouched) */
     assert(vs->edit.mode == Z52_VIEW_EDIT_NONE && g_occ[16]);
-    AM_PICK(1u, &w_mgr);
-    AM_PICK(1u, &w_mgr); /* Confirm delete S16 */
+    AM_PICK(1u);
+    AM_PICK(1u); /* Confirm delete S16 */
     assert(!g_occ[16] && g_occ[1] && g_src_untouched && vs->depth == 1u);
 
     const z52_import_option_t curves[] = {
@@ -296,22 +304,23 @@ int main(void) {
     video.option_title = "LUT input curve";
     video.slot_min = 2;
     const z52_widget_asset_mgr_t w_vid = { {"导入视频", "Import Video"}, &video };
+    const z52_page_binding_t b_vid = { &k_z52_widget_am_home_page.base, &w_vid, 2u, 2u, Z52_NAV_STAY, 0u, 0u };
     z52_view_stack_init(vs, 1u, 'A', 1u, FW_LANG_EN);
-    assert(z52_view_push(vs, &k_z52_widget_am_home_page.base, 0u, (void *)&w_vid) == Z52_VIEW_OK);
-    AM_PICK(0u, &w_vid); /* Home -> Files */
-    assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &w_vid, &snap));
-    assert(strlen(snap.format_row(vs, z52_view_current(vs), 0u, FW_LANG_EN, rbuf, sizeof(rbuf), snap.row_ctx)) > 20);
-    AM_PICK(1u, &w_vid); /* Files[1] -> Options */
-    assert(vs->depth == 3u && z52_widget_build_top_snapshot(vs, FW_LANG_EN, &w_vid, &snap));
+    assert(z52_view_push(vs, &b_vid, 0u) == Z52_VIEW_OK);
+    AM_PICK(0u); /* Home -> Files */
+    assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap));
+    assert(strlen(snap.format_row(vs, z52_view_current(vs), 0u, FW_LANG_EN, rbuf, sizeof(rbuf), snap.row_cfg)) > 20);
+    AM_PICK(1u); /* Files[1] -> Options */
+    assert(vs->depth == 3u && z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap));
     assert(snap.subtitle && !strcmp(snap.subtitle, "Fuji400"));
-    AM_PICK(1u, &w_vid); /* Options[1] -> Slots */
-    AM_BACK(&w_vid);     /* Slots -> Options (cursor restored to 1) */
+    AM_PICK(1u); /* Options[1] -> Slots */
+    AM_BACK();   /* Slots -> Options (cursor restored to 1) */
     assert(vs->depth == 3u && z52_view_current(vs)->row == 1u);
-    AM_BACK(&w_vid);     /* Options -> Files (cursor restored to 1) */
+    AM_BACK();   /* Options -> Files (cursor restored to 1) */
     assert(vs->depth == 2u && z52_view_current(vs)->row == 1u && z52_view_current(vs)->item_count == 2u);
-    AM_PICK(1u, &w_vid);
-    AM_PICK(0u, &w_vid);
-    AM_PICK(0u, &w_vid);
+    AM_PICK(1u);
+    AM_PICK(0u);
+    AM_PICK(0u);
     assert(g_input == Z52_INPUT_NLOG && g_last_slot == 2);
 
     /* Reimport the same file into a slot on A, sourcing from B (fixed Log chroma window). */
@@ -402,6 +411,7 @@ int main(void) {
                     td_p / "z52_crc32.c",
                     td_p / "z52_str.c",
                     td_p / "z52_ui_kit.c",
+                    ROOT / "runtime" / "ui" / "z52_ui_memory.c",
                     ROOT / "runtime" / "ui" / "z52_view_stack.c",
                     ROOT / "runtime" / "ui" / "z52_widgets.c",
                     ROOT / "runtime" / "ui" / "widgets" / "confirm.c",
@@ -413,7 +423,11 @@ int main(void) {
                     td_p / "z52_fs_replace.c",
                     test_c,
                 ],
-                include_dirs=[mock, ROOT / "runtime" / "ui"],
+                include_dirs=[
+                    mock,
+                    ROOT / "runtime" / "services",
+                    ROOT / "runtime" / "ui",
+                ],
                 extra_flags=("-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-DZ52_I18N_HOST_TEST"),
                 work_dir=td_p,
                 include_runtime=False,

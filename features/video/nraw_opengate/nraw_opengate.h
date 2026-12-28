@@ -156,6 +156,8 @@ void     z52_nraw_opengate_init(void);
 void     z52_nraw_opengate_tick(void);
 uint32_t z52_nraw_quality_menu_get(void);
 void     z52_nraw_quality_menu_pick(uint32_t mode);
+uint32_t z52_nraw_quality_step_get(void);
+int      z52_nraw_quality_step_set(uint32_t step);
 uint32_t z52_nraw_format_menu_get(void);
 void     z52_nraw_format_menu_pick(uint32_t mode);
 

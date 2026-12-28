@@ -38,6 +38,7 @@ VALID_WIDGET_KINDS: tuple[str, ...] = (
     "list",
     "file_picker",
     "asset_manager",
+    "info_viewer",
 )
 
 
@@ -173,15 +174,18 @@ class ToggleWidget:
 
 @dataclass(frozen=True)
 class PanelRowSpec:
-    """Declarative row control inside a PanelWidget (STEPPER, RADIO, TOGGLE, or SUBPAGE)."""
+    """Declarative row control inside a PanelWidget (7 kinds: stepper/radio/toggle/subpage/number/action/info)."""
 
     id: str
     label: Text
     values: tuple[Text, ...] = ()
     get_fn: str = ""
     set_fn: str = ""
-    kind: str = "stepper"  # "stepper" | "radio" | "toggle" | "subpage"
+    kind: str = "stepper"  # "stepper" | "radio" | "toggle" | "subpage" | "number" | "action" | "info"
     is_disabled_fn: str | None = None
+    enabled_if_fn: str | None = None
+    visible_if_fn: str | None = None
+    disabled_reason: Text | None = None
     value_label_fn: str | None = None
     sub_page_sym: str | None = None
     sub_page: SubPageSpec | str | None = None
@@ -189,11 +193,28 @@ class PanelRowSpec:
     sub_page_capacity: int = 64
     sub_page_depth: int = 1
     max_value_width: int = 0
+    # Signed numeric bounds (kind == "number")
+    min_val: int = 0
+    max_val: int = 0
+    step: int = 1
+    unit: Text | None = None
+    format_val_fn: str | None = None
+    # Reversible preview, cancel, deferred save retry & state version hooks (optional)
+    previewable: bool = False
+    preview_fn: str | None = None
+    cancel_fn: str | None = None
+    retry_save_fn: str | None = None
+    state_ver_fn: str | None = None
+    # One-shot action hooks (kind == "action")
+    action_fn: str | None = None
+    is_busy_fn: str | None = None
+    confirm_prompt: Text | None = None
+    setting_key: str | None = None
 
     def __post_init__(self) -> None:
         require(bool(self.id), "PanelRowSpec.id must not be empty")
         require(
-            self.kind in ("stepper", "radio", "toggle", "subpage"),
+            self.kind in ("stepper", "radio", "toggle", "subpage", "number", "action", "info"),
             f"PanelRowSpec '{self.id}' invalid kind: {self.kind!r}",
         )
         require(
@@ -233,11 +254,35 @@ class PanelRowSpec:
                         isinstance(self.sub_page, SubPageSpec),
                         f"PanelRowSpec '{self.id}' sub_page must be SubPageSpec or str ID",
                     )
-            if self.value_label_fn is not None:
-                require(
-                    self.value_label_fn.isidentifier(),
-                    f"PanelRowSpec '{self.id}' invalid value_label_fn: {self.value_label_fn!r}",
-                )
+        elif self.kind == "number":
+            require(
+                self.sub_page is None and self.sub_page_sym is None,
+                f"PanelRowSpec '{self.id}' kind='number' cannot specify sub_page",
+            )
+            require(
+                -2147483648 <= self.min_val <= self.max_val <= 2147483647,
+                f"PanelRowSpec '{self.id}' number bounds [{self.min_val}, {self.max_val}] invalid for int32",
+            )
+            require(
+                1 <= self.step <= 2147483647,
+                f"PanelRowSpec '{self.id}' number step must be positive int32 (got {self.step})",
+            )
+            require(self.get_fn.isidentifier(), f"PanelRowSpec '{self.id}' invalid get_fn: {self.get_fn!r}")
+            require(self.set_fn.isidentifier(), f"PanelRowSpec '{self.id}' invalid set_fn: {self.set_fn!r}")
+        elif self.kind == "action":
+            require(
+                self.sub_page is None and self.sub_page_sym is None,
+                f"PanelRowSpec '{self.id}' kind='action' cannot specify sub_page",
+            )
+            require(
+                bool(self.action_fn) and self.action_fn.isidentifier(),
+                f"PanelRowSpec '{self.id}' action requires valid action_fn: {self.action_fn!r}",
+            )
+        elif self.kind == "info":
+            require(
+                self.sub_page is None and self.sub_page_sym is None,
+                f"PanelRowSpec '{self.id}' kind='info' cannot specify sub_page",
+            )
         else:
             require(
                 self.sub_page is None and self.sub_page_sym is None,
@@ -255,10 +300,37 @@ class PanelRowSpec:
                 )
             require(self.get_fn.isidentifier(), f"PanelRowSpec '{self.id}' invalid get_fn: {self.get_fn!r}")
             require(self.set_fn.isidentifier(), f"PanelRowSpec '{self.id}' invalid set_fn: {self.set_fn!r}")
-        if self.is_disabled_fn is not None:
+
+        if self.unit is not None:
+            require(isinstance(self.unit, Text), f"PanelRowSpec '{self.id}' unit must be a Text instance")
+        if self.disabled_reason is not None:
             require(
-                self.is_disabled_fn.isidentifier(),
-                f"PanelRowSpec '{self.id}' invalid is_disabled_fn: {self.is_disabled_fn!r}",
+                isinstance(self.disabled_reason, Text),
+                f"PanelRowSpec '{self.id}' disabled_reason must be a Text instance",
+            )
+        if self.confirm_prompt is not None:
+            require(
+                isinstance(self.confirm_prompt, Text),
+                f"PanelRowSpec '{self.id}' confirm_prompt must be a Text instance",
+            )
+        for fname, val in (
+            ("is_disabled_fn", self.is_disabled_fn),
+            ("enabled_if_fn", self.enabled_if_fn),
+            ("visible_if_fn", self.visible_if_fn),
+            ("value_label_fn", self.value_label_fn),
+            ("format_val_fn", self.format_val_fn),
+            ("preview_fn", self.preview_fn),
+            ("cancel_fn", self.cancel_fn),
+            ("retry_save_fn", self.retry_save_fn),
+            ("state_ver_fn", self.state_ver_fn),
+            ("is_busy_fn", self.is_busy_fn),
+        ):
+            if val is not None:
+                require(val.isidentifier(), f"PanelRowSpec '{self.id}' invalid {fname}: {val!r}")
+        if self.previewable:
+            require(
+                self.kind in ("stepper", "radio", "number"),
+                f"PanelRowSpec '{self.id}' previewable=True only supported on stepper/radio/number",
             )
 
 
@@ -369,7 +441,38 @@ class AssetManagerWidget:
         )
 
 
-WidgetSpec = ChoiceWidget | ToggleWidget | PanelWidget | ListWidget | FilePickerWidget | AssetManagerWidget
+@dataclass(frozen=True)
+class InfoViewerWidget:
+    """Declarative read-only wrapped long-text viewer (paginates in ui_pool page_arena)."""
+
+    body_zh: str = ""
+    body_en: str = ""
+    get_text_fn: str | None = None
+    max_line_px: int = 980
+    max_line_u16: int = 38
+    capacity: int = 6
+
+    def __post_init__(self) -> None:
+        require(
+            bool(self.body_en) or self.get_text_fn is not None,
+            "InfoViewerWidget requires body_en or get_text_fn",
+        )
+        if self.get_text_fn is not None:
+            require(self.get_text_fn.isidentifier(), f"InfoViewerWidget invalid get_text_fn: {self.get_text_fn!r}")
+        require(1 <= self.capacity <= 64, f"InfoViewerWidget capacity must be 1..64 (got {self.capacity})")
+        require(64 <= self.max_line_px <= 1024, f"InfoViewerWidget max_line_px out of range: {self.max_line_px}")
+        require(4 <= self.max_line_u16 <= 40, f"InfoViewerWidget max_line_u16 out of range: {self.max_line_u16}")
+
+
+WidgetSpec = (
+    ChoiceWidget
+    | ToggleWidget
+    | PanelWidget
+    | ListWidget
+    | FilePickerWidget
+    | AssetManagerWidget
+    | InfoViewerWidget
+)
 
 
 def widget_kind_of(widget: WidgetSpec) -> str:
@@ -385,6 +488,8 @@ def widget_kind_of(widget: WidgetSpec) -> str:
         return "file_picker"
     if isinstance(widget, AssetManagerWidget):
         return "asset_manager"
+    if isinstance(widget, InfoViewerWidget):
+        return "info_viewer"
     raise TypeError(f"Unsupported widget type: {type(widget)!r}")
 
 
@@ -534,6 +639,16 @@ WIDGET_METADATA: dict[str, WidgetMeta] = {
         retained_arena_bytes=512,
         active_scratch_bytes=512,
     ),
+    "info_viewer": WidgetMeta(
+        kind="info_viewer",
+        c_sources=(("widgets/info_viewer.c", "widget_info_viewer"),),
+        internal_kinds=(),
+        required_capabilities=("native_menu",),
+        uses_scroll_pool=True,
+        uses_bars=False,
+        retained_arena_bytes=1024,
+        active_scratch_bytes=1024,
+    ),
 }
 
 # Static upper bounds for the non-arena UI pool partitions (single native draw object + double-buffered batches)
@@ -600,6 +715,9 @@ def analyze_page_tree(
                 _validate_text(row.label, f"{prefix}.row[{row.id}].label")
                 for i, vt in enumerate(row.values):
                     _validate_text(vt, f"{prefix}.row[{row.id}].values[{i}]")
+                _validate_text(row.disabled_reason, f"{prefix}.row[{row.id}].disabled_reason")
+                _validate_text(row.unit, f"{prefix}.row[{row.id}].unit")
+                _validate_text(row.confirm_prompt, f"{prefix}.row[{row.id}].confirm_prompt")
         elif isinstance(w, ListWidget):
             for i, opt in enumerate(w.options):
                 _validate_text(opt, f"{prefix}.options[{i}]")
@@ -607,6 +725,13 @@ def analyze_page_tree(
                 _validate_text(opt, f"{prefix}.short_options[{i}]")
         elif isinstance(w, FilePickerWidget):
             _validate_text(w.fixed_first_item, f"{prefix}.fixed_first_item")
+        elif isinstance(w, InfoViewerWidget):
+            if w.body_zh and face2 is not None and any(ord(ch) >= 0x80 for ch in w.body_zh):
+                missing = [ch for ch in w.body_zh if ch not in ("\n", "\r") and ch not in face2]
+                require(
+                    not missing,
+                    f"{prefix}.body_zh contains characters missing from {tp.id} face[2]: {''.join(missing)!r}",
+                )
 
     _validate_text(root.title, f"PageSpec({root.id}).title")
     for sp in root.subpages:
@@ -707,6 +832,9 @@ def analyze_page_tree(
             max_capacity = max(max_capacity, 1)
         elif isinstance(widget, ListWidget):
             max_capacity = max(max_capacity, min(list_capacity, len(widget.options)))
+        elif isinstance(widget, InfoViewerWidget):
+            max_capacity = max(max_capacity, min(list_capacity, widget.capacity))
+            uses_ui_pool = True
         elif isinstance(widget, FilePickerWidget):
             max_capacity = max(max_capacity, min(list_capacity, widget.capacity))
             if widget.next_page is not None:

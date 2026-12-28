@@ -64,7 +64,7 @@ static inline z52_log_backup_t *z52_log_backup(void) {
 void     z52_log_tick(void);
 void     z52_log_sync_from_persist(void);
 uint32_t z52_log_menu_get(void);
-void     z52_log_menu_pick(uint32_t mode);
+int      z52_log_menu_pick(uint32_t mode);
 void     z52_log_select_png(const z52_png_select_req_t *req, z52_png_select_res_t *res);
 
 #endif /* Z52_FEAT_LOG_H */

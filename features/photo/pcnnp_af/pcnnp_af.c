@@ -811,9 +811,10 @@ uint32_t z52_pcnnp_sens_get(void) {
     return 1u;
 }
 
-void z52_pcnnp_sens_set(uint32_t step) {
+int z52_pcnnp_sens_set(uint32_t step) {
     if (step >= 3u) step = 1u;
     pcnnp_menu_pick((uint32_t)k_pcnnp_step_to_mode[step]);
+    return 0;
 }
 
 const char *z52_pcnnp_short_label(uint32_t idx) {
@@ -931,19 +932,23 @@ const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap) {
     return buf;
 }
 
-static void model_subpage_on_enter(z52_view_frame_t *frame, void *ctx) {
-    (void)ctx;
-    if (!frame) return;
+static int model_subpage_on_enter(z52_view_stack_t *vs, z52_view_frame_t *frame, const void *cfg) {
+    (void)vs;
+    (void)cfg;
+    if (!frame) return Z52_VIEW_ERR_ARG;
     model_menu_open();
     z52_ui_shared_ram_t *r = z52_ui_ram();
     const uint16_t cnt = (uint16_t)r->count;
     const uint16_t cur = (cnt > 0u && r->cursor < cnt) ? (uint16_t)r->cursor : 0u;
     z52_view_frame_set_list(frame, cnt, cur, (uint32_t)cur + 1u, 0u);
+    return Z52_VIEW_OK;
 }
 
 static z52_view_result_t model_subpage_on_event(
-    const z52_view_frame_t *frame, const z52_ui_action_t *act, void *ctx) {
-    (void)ctx;
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    const z52_ui_action_t *act, const void *cfg) {
+    (void)vs;
+    (void)cfg;
     z52_view_result_t res = {0};
     if (!frame || !act) return res;
     if (act->kind == Z52_UI_ACT_CONFIRM || act->kind == Z52_UI_ACT_MOVE_RIGHT) {
@@ -963,10 +968,10 @@ static z52_view_result_t model_subpage_on_event(
 
 static const char *model_subpage_format_row(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *ctx) {
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
     (void)vs;
     (void)frame;
-    (void)ctx;
+    (void)cfg;
     if (row == 0u) return (lang == FW_LANG_ZH) ? "内置默认" : "Stock (ROM)";
     z52_ui_shared_ram_t *r = z52_ui_ram();
     const uint32_t idx = row - 1u;
@@ -977,40 +982,51 @@ static const char *model_subpage_format_row(
 
 static void model_subpage_build_snapshot(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t lang, const void *ctx, z52_ui_view_snapshot_t *out) {
+    uint32_t lang, const void *cfg, z52_ui_view_snapshot_t *out) {
     (void)vs;
-    (void)ctx;
-    out->title = (lang == FW_LANG_ZH) ? "SD模型" : "SD Model";
-    out->subtitle = (lang == FW_LANG_ZH) ? "← 返回  [OK] 确认" : "L Back  [OK] Select";
-    out->row_count = frame ? frame->item_count : 1u;
-    out->cursor = frame ? frame->row : 0u;
-    out->checked_row = -1;
-    out->stays_on_pick = 1u;
-    out->intercepts_back = 1u;
-    out->intercepts_dial = 0u;
-    out->show_chevrons = 0u;
-    out->format_row = model_subpage_format_row;
+    (void)cfg;
+    out->title           = (lang == FW_LANG_ZH) ? "SD模型" : "SD Model";
+    out->subtitle        = (lang == FW_LANG_ZH) ? "← 返回  [OK] 确认" : "L Back  [OK] Select";
+    out->row_count       = frame ? frame->item_count : 1u;
+    out->cursor          = frame ? frame->row : 0u;
+    out->checked_row     = -1;
+    out->input_caps      = Z52_UI_CAP_STAY_ON_PICK | Z52_UI_CAP_BACK;
+    out->show_chevrons   = 0u;
+    out->all_disabled    = 0u;
+    out->format_row      = model_subpage_format_row;
     out->is_row_disabled = NULL;
-    out->get_row_bar = NULL;
-    out->row_ctx = NULL;
+    out->get_row_bar     = NULL;
+    out->row_cfg         = NULL;
 }
 
-const z52_widget_page_t k_z52_pcnnp_model_page = {
+static const z52_widget_page_t k_z52_pcnnp_model_page = {
     .base = {
-        .feature_id = 0u,
-        .page_id = 12u,
-        .flags = Z52_VIEW_PAGE_F_CARD_BOUND | Z52_VIEW_PAGE_F_IMMEDIATE,
-        .viewport_rows = 6u,
-        .on_enter = model_subpage_on_enter,
-        .on_pause = NULL,
-        .on_resume = NULL,
-        .on_exit = NULL,
-        .on_refresh = NULL,
-        .on_event = model_subpage_on_event,
-        .on_commit = NULL,
+        .flags            = Z52_VIEW_PAGE_F_CARD_BOUND | Z52_VIEW_PAGE_F_IMMEDIATE,
+        .viewport_rows    = 6u,
+        .on_enter         = model_subpage_on_enter,
+        .on_pause         = NULL,
+        .on_resume        = NULL,
+        .on_exit          = NULL,
+        .on_refresh       = NULL,
+        .on_event         = model_subpage_on_event,
+        .on_preview       = NULL,
+        .on_cancel        = NULL,
+        .on_commit        = NULL,
+        .on_retry_save    = NULL,
+        .get_state_ver    = NULL,
         .resolve_item_row = NULL,
     },
     .build_snapshot = model_subpage_build_snapshot,
+};
+
+const z52_page_binding_t k_z52_pcnnp_model_binding = {
+    .page         = &k_z52_pcnnp_model_page.base,
+    .config       = NULL,
+    .feature_id   = 0u,
+    .page_id      = 12u,
+    .commit_nav   = Z52_NAV_POP,
+    .flags        = 0u,
+    .arena_budget = 0u,
 };
 
 /* ABI v3 call trampolines pass the same stack frame to both callbacks.

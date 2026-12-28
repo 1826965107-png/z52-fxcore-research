@@ -99,17 +99,19 @@ void        z52_photo_fx_mist_menu_pick(uint32_t mode);
 uint32_t    z52_photo_fx_grain_menu_get(void);
 void        z52_photo_fx_grain_menu_pick(uint32_t mode);
 
-/* 2-row cyclic detail panel callbacks (Mist filter & Film grain) */
-void        z52_photo_fx_mist_panel_pick(uint32_t row);
-void        z52_photo_fx_mist_panel_adjust(uint32_t row, int32_t delta);
-const char *z52_photo_fx_mist_panel_option_label(uint32_t row);
+/* 2-row declarative panel callbacks (Mist filter & Film grain) */
+uint32_t    z52_photo_fx_mist_type_get(void);
+int         z52_photo_fx_mist_type_set(uint32_t type);
+uint32_t    z52_photo_fx_mist_str_get(void);
+int         z52_photo_fx_mist_str_set(uint32_t str);
+uint8_t     z52_photo_fx_mist_is_off(void);
 const char *z52_photo_fx_mist_panel_short_label(uint32_t unused);
-uint8_t     z52_photo_fx_mist_row_disabled(uint32_t row);
 
-void        z52_photo_fx_grain_panel_pick(uint32_t row);
-void        z52_photo_fx_grain_panel_adjust(uint32_t row, int32_t delta);
-const char *z52_photo_fx_grain_panel_option_label(uint32_t row);
+uint32_t    z52_photo_fx_grain_style_get(void);
+int         z52_photo_fx_grain_style_set(uint32_t style);
+uint32_t    z52_photo_fx_grain_str_get(void);
+int         z52_photo_fx_grain_str_set(uint32_t str);
+uint8_t     z52_photo_fx_grain_is_off(void);
 const char *z52_photo_fx_grain_panel_short_label(uint32_t unused);
-uint8_t     z52_photo_fx_grain_row_disabled(uint32_t row);
 
 #endif /* Z52_PHOTO_FX_H */

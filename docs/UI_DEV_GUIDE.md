@@ -10,7 +10,8 @@
 features/<domain>/<name>/feature.py   ← 声明 PageSpec + 控件 + 双语 Text(zh, en)
         │
         ▼ (编译期生成 gen/z52_menu_gen.h + gen/z52_ui_bar_pngs_gen.h)
-runtime/ui/z52_view_stack.c           ← 8 层页面栈、按键归一化、光标恢复、热拔卡作废
+runtime/ui/z52_view_stack.c           ← 8 层 PageBinding 页面栈、统一编辑/预览协议、旧事件与热拔卡作废
+runtime/ui/z52_ui_memory.c            ← 64 KiB GUI 专属池（page_arena / obj_block / draw_batch，按需预留）
 runtime/ui/widgets/*.c                ← 独立 Pure-RO 控件（按需链接，零业务耦合）
         │
         ▼ (统一快照 z52_ui_view_snapshot_t)
@@ -28,9 +29,10 @@ runtime/ui/z52_ui_bars.c              ← Slot 43 原生 GRAY8 PNG 行尾自适�
 | --- | --- | --- | --- |
 | `ChoiceWidget` | `widgets/choice.c` | 1–9 项静态单选（如 Log、伪色） | `OK`/右键立即选中并返回；支持可选 `confirm_prompt` 弹原厂 `0x021` 是/否弹窗、可选 `row_bars` |
 | `ToggleWidget` | `widgets/panel.c` + `z52_ui_bars.c` | 独立 2 态开关 | 系统图标样式右对齐开关（`[ O OFF ]` / `[ ON O ]`），行文案自动省略「开/关」字样；`←` 返回上级，右键/`OK`/拨轮原地切换 |
-| `PanelWidget` + `PanelRowSpec` | `widgets/panel.c` | 1–64 行参数面板（超 9 行或含子页自动走 64 槽滚动池；柔光、颗粒、LUT 强度、N-RAW 码率、实况照片、AI 识别增强） | 每行独立声明 `kind="stepper"`（限位步进 + 累加小方块）、`kind="radio"`（单格点亮）、`kind="toggle"`（原厂 4 态 RGBA 开关，自动省略开/关字样）或 `kind="subpage"`（支持声明式 `sub_page` 引用 `SubPageSpec` 或显式 `sub_page_sym`；右对齐 `>` 箭头，动态状态值 `value_label_fn`，`OK`/右键压栈 `ViewStack` 子页并在返回时自动保留行光标）。全站统一**浏览/编辑两态**：浏览态 `←` 一律返回上级，`OK`/右键按行类型进入编辑态、原地切换开关或压入子页，主/副拨轮可快捷微调参数行；编辑态下右侧方块条原地不变宽并展开 `◀ … ▶` 方向箭头、其余行自动置灰锁定光标、底栏切换为「`← → 调节  [OK] 完成`」，`←/→`/拨轮暂存调节、`OK` 一次提交并回浏览态 |
+| `PanelWidget` + `PanelRowSpec` | `widgets/panel.c` | 1–64 行参数面板（超 9 行或含子页自动走 64 槽滚动池；柔光、颗粒、LUT 强度、N-RAW 码率、实况照片、AI 识别增强） | 支持 7 类行控件：`stepper`/`radio`/`toggle`/`subpage`/`number`/`action`/`info`，支持 `visible_if` 稳定 `row_id` 焦点恢复与只读说明行。全站统一**暂存浏览/编辑两态**：浏览态 `←` 返回上级、`OK`/右键进入暂存编辑/切开关/进子页/执行动作，主/副拨轮首格进入编辑并步进 1 格（零写入）；编辑态右侧方块条原地不变宽并展开 `◀ … ▶`、其余行置灰锁定 `↑/↓`、右对齐底栏切换为「`←→调节 [OK]存 [MENU]取消`」，`MENU`/`BACK` 零写入取消回浏览态，`OK` 仅在变值时提交一次（支持失败保留草稿与延迟保存重试） |
+| `InfoViewerWidget` | `widgets/info_viewer.c` | 只读长文说明/诊断分页 | 按像素宽度与 UTF-16 容量自动折行并分页，支持上下翻页与返回 |
 | `ListWidget` | `widgets/list.c` | 1–17 项动态滚动单选（16 槽 LUT / 快门音） | 支持 `on_open_fn` 懒扫描 SD 与动态行文案 |
-| `FilePicker` | `widgets/file_picker.c` | 独立 SD 卡目录文件选择页 | 传入 `dir`、`ext_filter`、`on_file_picked` 回调，自动处理文件名省略与卷代次绑定 |
+| `FilePickerWidget` | `widgets/file_picker.c` | 独立 SD 卡目录文件选择页 | 声明 `root_dir`/`ext_filter`/`on_pick_fn`，自动处理文件名省略与卷代次绑定 |
 | `AssetManagerWidget` | `widgets/asset_mgr.c` | 4 层导入/删除管理器 | 组合 `FilePicker` + 可选选项页 + 槽位页 + `confirm.c`（`0x021` 弹窗） |
 | `Confirm`（辅助服务） | `widgets/confirm.c` | 任意破坏性/覆盖操作二次确认 | 调 `z52_ui_confirm_set_prompt()` + 返回 `Z52_VIEW_RES_BEGIN_CONFIRM` 即自动弹出原厂 `0x021` 弹窗（默认高亮「否」） |
 
@@ -95,15 +97,15 @@ PageSpec(
 )
 ```
 
-C 侧只需提供极简 `uint32_t get(void)` / `void set(uint32_t v)`（以及可选 `uint8_t is_disabled(void)`），`panel.c` 自动处理：
-- 双语行文案拼装（`属性: 数值`，编辑态实时反映暂存值且不附加多余括弧）；
-- 统一浏览/编辑态导航：浏览态 `←` 统一退回上级、`OK`/右键进入行编辑/切开关/进子页、前后拨轮快捷调节；编辑态 `←/→`/拨轮限位调节、`↑/↓` 锁行、`OK` 提交并返回浏览态；
+C 侧只需提供极简 `uint32_t get(void)` / `int set(uint32_t v)`（返回 `Z52_COMMIT_OK` / `Z52_COMMIT_ERR_REJECTED` / `Z52_COMMIT_APPLIED_PENDING` / `Z52_COMMIT_ERR_SAVE_FAILED`，以及可选 `uint8_t is_disabled(void)` / `uint8_t is_visible(void)`），`panel.c` 自动处理：
+- 双语行文案拼装（编辑态实时反映暂存草稿值且不附加多余括弧）与右对齐底栏提示（`0x7FC`）；
+- 统一浏览/编辑态导航：浏览态 `←` 返回上级、`OK`/右键进入行编辑/切开关/进子页、前后拨轮首格进入暂存编辑；编辑态 `←/→`/拨轮限位调节、`↑/↓` 锁行、`MENU`/`BACK` 零写入取消、`OK` 仅在变值时提交一次并返回浏览态；
 - 禁用行（及编辑态下非当前行）原厂置灰与输入拦截；
 - 右侧 `130×36` 自适应圆角小方块（复用原厂 `0x064A..0x064F` 槽，2–8 格固定占用中间 `104 px` 并在两侧预留箭头位，进编辑态展开 `◀ … ▶` 边界感知箭头且不缩小或偏移进度条）、原厂 4 态 RGBA 开关图标（`kind="toggle"` 运行期经 `z52_png_lookup_stock_asset()` 直接查原厂 PNG 资源表 `0x1259..0x125C`，零原厂资源拷入补丁，自动省略行内「开/关」字样），以及嵌套子页行（`kind="subpage"`：自动渲染右对齐 `>` 箭头含置灰态，压入自定义 `ViewStack` 子页时以透明占位 PNG 屏蔽原厂图标槽）。
 
-### 3.3 独立复用 `FilePicker`（C 侧组合）
+### 3.3 独立复用 `FilePicker`（声明式 `SubPageSpec` / 只读 `PageBinding`）
 
-在任意自定义 `ViewStack` 页面里，直接扫描目录并压栈 `k_z52_widget_file_picker_page`：
+在 `feature.py` 中优先通过 `SubPageSpec` + `FilePickerWidget` 声明子页，生成器会自动输出只读 `z52_page_binding_t` 并完成 `ui_pool` 预算与依赖链接；若需在自定义 C 控件内手动压栈，直接传入静态只读 `z52_page_binding_t`：
 
 ```c
 static const z52_widget_file_picker_t k_my_picker = {
@@ -113,10 +115,17 @@ static const z52_widget_file_picker_t k_my_picker = {
     .on_file_picked = my_on_file_picked,
     .user_ctx       = NULL,
 };
-/* 触发打开前先扫描 */
-if (z52_ui_file_picker_scan(k_my_picker.dir, k_my_picker.ext_filter) > 0u) {
-    z52_view_push(vs, &k_z52_widget_file_picker_page.base, 1u, (void *)&k_my_picker);
-}
+static const z52_page_binding_t k_my_picker_binding = {
+    .page         = &k_z52_widget_file_picker_page.base,
+    .config       = &k_my_picker,
+    .feature_id   = 0x01u,
+    .page_id      = 0x1001u,
+    .commit_nav   = Z52_NAV_POP,
+    .flags        = Z52_BIND_F_CARD_BOUND | Z52_BIND_F_USES_UI_POOL,
+    .arena_budget = 4096u,
+};
+/* 经只读 PageBinding 入栈（fp_on_enter 自动扫描目录） */
+z52_view_push(vs, &k_my_picker_binding, 0u);
 ```
 
 ---

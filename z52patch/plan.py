@@ -186,6 +186,7 @@ class PlannedMenuItem:
             "row_slot_pool": self.row_slot_pool,
             "row_slot_base": self.row_slot_base,
             "uses_bars": self.uses_bars,
+            "uses_ui_pool": self.uses_ui_pool,
             "id": pspec.id,
             "title": pspec.title.en,
             "title_zh": pspec.title.zh,
@@ -1007,11 +1008,12 @@ def _stage_collect_sources(
             for k in m.reachable_kinds:
                 if k not in reachable_kinds:
                     reachable_kinds.append(k)
+        _add_linked(RUNTIME_UI_DIR / "z52_ui_memory.c", "ui_memory", f"Linked into {target_label} for 64 KiB dedicated GUI pool")
         _add_linked(RUNTIME_UI_DIR / "z52_view_stack.c", "view_stack", f"Linked into {target_label} for 8-layer ViewStack")
         _add_linked(RUNTIME_UI_DIR / "z52_widgets.c", "widgets", f"Linked into {target_label} for widget snapshot dispatch")
         _add_linked(widgets_dir / "confirm.c", "widget_confirm", f"Linked into {target_label} for native 0x021 confirm dialog")
         # Link widget C sources from single-source WIDGET_METADATA in canonical order
-        for kind in ("choice", "panel", "toggle", "list", "file_picker", "asset_manager"):
+        for kind in ("choice", "panel", "toggle", "list", "file_picker", "asset_manager", "info_viewer"):
             if kind in reachable_kinds:
                 for rel_src, owner_tag in WIDGET_METADATA[kind].c_sources:
                     _add_linked(

@@ -82,7 +82,7 @@ class TestPcnnpAfFeature(unittest.TestCase):
         )
         self.assertEqual(model_row.id, "model")
         self.assertEqual(model_row.kind, "subpage")
-        self.assertEqual(model_row.sub_page_sym, "k_z52_pcnnp_model_page")
+        self.assertEqual(model_row.sub_page_sym, "k_z52_pcnnp_model_binding")
         self.assertEqual(model_row.value_label_fn, "z52_pcnnp_model_row_value")
         self.assertEqual(len(widget.short_options), 4)
         self.assertEqual(widget.get_short_label_fn, "z52_pcnnp_short_label")

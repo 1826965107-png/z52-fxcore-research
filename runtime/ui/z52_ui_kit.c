@@ -2,17 +2,26 @@
 
 /* ---- 1. UI Formatting Helpers (string primitives live in runtime/services/z52_str.c) ---- */
 
-uint32_t z52_ui_format_bar(char *dst, uint32_t cap, uint32_t filled, uint32_t total, uint32_t lang) {
+uint32_t z52_ui_fmt_i32(char *dst, uint32_t cap, int32_t val, int force_plus) {
     if (!dst || cap == 0u) return 0u;
-    if (total > 8u) total = 8u;
-    if (filled > total) filled = total;
-    const char *on_tok = (lang == FW_LANG_ZH) ? "★" : "#";
-    (void)z52_strlcpy(dst, "[ ", cap);
-    for (uint32_t i = 0u; i < total; i++) {
-        (void)z52_strlcat(dst, (i < filled) ? on_tok : "-", cap);
-        (void)z52_strlcat(dst, " ", cap);
+    dst[0] = '\0';
+    uint32_t pos = 0u;
+    uint32_t mag;
+    if (val < 0) {
+        if (pos + 1u < cap) dst[pos++] = '-';
+        /* Wide negation safe for INT32_MIN */
+        mag = (uint32_t)(-(int64_t)val);
+    } else {
+        if (force_plus && val > 0 && pos + 1u < cap) {
+            dst[pos++] = '+';
+        }
+        mag = (uint32_t)val;
     }
-    return z52_strlcat(dst, "]", cap);
+    dst[pos] = '\0';
+    if (pos < cap) {
+        pos += z52_fmt_u32(dst + pos, cap - pos, mag, 1u);
+    }
+    return pos;
 }
 
 /* The formatter returns an empty string for unavailable slots. Freeze the
@@ -30,10 +39,13 @@ void z52_ui_pager_open(const z52_ui_pager_desc_t *desc) {
     }
 }
 
-void z52_ui_pager_pick(const z52_ui_pager_desc_t *desc, uint32_t row) {
+int z52_ui_pager_pick(const z52_ui_pager_desc_t *desc, uint32_t row) {
     z52_ui_shared_ram_t *r = z52_ui_ram();
-    if (r->pager_owner == desc && row < r->count)
-        desc->on_select(r->slots[row]);
+    if (!desc || r->pager_owner != desc || row >= r->count) {
+        return Z52_COMMIT_ERR_REJECTED;
+    }
+    desc->on_select(r->slots[row]);
+    return Z52_COMMIT_OK;
 }
 
 const char *z52_ui_pager_row_label(const z52_ui_pager_desc_t *desc, uint32_t row) {

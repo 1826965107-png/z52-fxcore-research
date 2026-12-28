@@ -63,6 +63,7 @@ FW_FUNCS: dict[str, int] = {
     "fw_photo_entry":           0x405ED834,  # Photo Shooting Menu (0x01A) entry handler
     "fw_photo_refresh":         0x405EDA64,  # Photo Shooting Menu (0x01A) refresh handler
     "fw_sub_photo_entry":       0x4060A56C,  # Photo leaf sub-page 0x0BC entry handler
+    "fw_sub_photo_exit":        0x4060A570,  # Photo leaf sub-page 0x0BC exit handler[1] (G1 verified)
     "fw_sub_photo_ok":          0x4060A580,  # Photo leaf sub-page 0x0BC stock OK handler
     "fw_video_entry":           0x4057DAFC,  # Video Recording Menu (0x105) entry handler
     "fw_video_refresh":         0x4057DE04,  # Video Recording Menu (0x105) refresh handler
@@ -73,17 +74,21 @@ FW_FUNCS: dict[str, int] = {
     "fw_fsfr_refresh":          0x40577874,  # Frame size/frame rate (0x113) refresh handler
     "fw_fsfr_ok":               0x4057B400,  # Frame size/frame rate (0x113) OK handler
     "fw_sub_entry":             0x40577910,  # Video leaf sub-page 0x114 entry handler
+    "fw_sub_exit":              0x4057796C,  # Video leaf sub-page 0x114 exit handler[1] (G1 verified)
     "fw_sub_ok":                0x4057797C,  # Video leaf sub-page 0x114 stock OK handler
     "fw_custom_list_entry":     0x40523D70,  # Custom Settings unified list (0x18A, a..g) entry handler
     "fw_custom_list_refresh":   0x40524688,  # Custom Settings unified list (0x18A, a..g) refresh handler
     "fw_sub_custom_entry":      0x4054172C,  # Custom Settings leaf sub-page 0x23F entry handler
+    "fw_sub_custom_exit":       0x405417A4,  # Custom Settings leaf sub-page 0x23F exit handler[1] (G1 verified)
     "fw_sub_custom_ok":         0x40522140,  # Custom Settings leaf sub-page 0x23F stock OK handler
     "fw_setup_entry":           0x405A8938,  # Setup Menu (0x297) entry handler
     "fw_setup_refresh":         0x405A8BF8,  # Setup Menu (0x297) refresh handler
     "fw_camera_sounds_entry":   0x405B3B30,  # Setup -> Camera sounds (0x2D5) entry handler
     "fw_camera_sounds_refresh": 0x405B3BB4,  # Setup -> Camera sounds (0x2D5) refresh handler
     "fw_sub_setup_entry":       0x405B3E68,  # Setup -> Camera sounds -> Shutter type (0x2D7) entry handler
+    "fw_sub_setup_exit":        0x405B3EE0,  # Setup -> Camera sounds -> Shutter type (0x2D7) exit handler[1] (G1 verified)
     "fw_sub_setup_ok":          0x405B3EEC,  # Setup -> Camera sounds -> Shutter type (0x2D7) OK handler
+    "fw_menu_app_on_stop":      0x40512838,  # MenuApp->on_stop (0x0A02849758; G1 verified forced-exit chain)
     "fw_custom_entry":          0x4058C680,  # My Menu Add-Items (0x3ED) entry handler
     "fw_custom_refresh":        0x4058C708,  # My Menu Add-Items (0x3ED) refresh handler
     "fw_row_index":             0x403BA0A8,  # int32_t (window, item_id) -> row index or -1
@@ -537,6 +542,7 @@ FW_DATA = SimpleNamespace(
     SUB_PHOTO_PAGE_ID=0x0BC,
     SUB_PHOTO_PAGE_VA=0x0A028D3A20,
     SUB_PHOTO_ENTRY_PTR_VA=0x0A028EC5F0,
+    SUB_PHOTO_EXIT_PTR_VA=0x0A028EC5F8,
 
     # Video Recording Menu (Page ID 0x105) & Native Sub-pages 0x111 / 0x113 / 0x114
     VIDEO_PAGE_VA=0x0A028C35D0,
@@ -584,6 +590,7 @@ FW_DATA = SimpleNamespace(
     SUB_CUSTOM_PAGE_ID=0x23F,
     SUB_CUSTOM_PAGE_VA=0x0A028BE4E0,
     SUB_CUSTOM_ENTRY_PTR_VA=0x0A028EF430,
+    SUB_CUSTOM_EXIT_PTR_VA=0x0A028EF438,
 
     # Setup Menu (Page ID 0x297) & Camera Sounds (0x2D5) & Setup Leaf Sub-page 0x2D7
     SETUP_PAGE_VA=0x0A028CDBC0,
@@ -609,6 +616,7 @@ FW_DATA = SimpleNamespace(
     SUB_SETUP_PAGE_ID=0x2D7,
     SUB_SETUP_PAGE_VA=0x0A028CEFC0,
     SUB_SETUP_ENTRY_PTR_VA=0x0A028F16B8,
+    SUB_SETUP_EXIT_PTR_VA=0x0A028F16C0,
 
     # Legacy My Menu Add-Items (Page ID 0x3ED)
     CUSTOM_PAGE_VA=0x0A028C6230,
@@ -627,6 +635,8 @@ FW_DATA = SimpleNamespace(
     SUB_EVENTS_VA=0x0A028C3A98,
     SUB_COUNT_VA=0x0A028C3AA0,
     SUB_ENTRY_PTR_VA=0x0A028ED2C0,
+    SUB_EXIT_PTR_VA=0x0A028ED2C8,
+    MENU_APP_ON_STOP_PTR_VA=0x0A02849758,
     STOCK_SUB_ELEMENTS=0x43A998D0,
     STOCK_SUB_ITEMS=0x43A999E0,
     STOCK_SUB_EVENTS=0x43A99A38,

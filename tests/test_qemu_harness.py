@@ -120,6 +120,34 @@ class TestQemuHarness(unittest.TestCase):
             "qom-set", {"path": "/machine", "property": "mcu-keys", "value": "lever=video"}
         )
 
+    def test_touch_always_releases_and_enter_menu_handles_remembered_page(self):
+        self.q.cmd = Mock(return_value={"return": {}})
+        self.q.touch(400, 285, hold=0.1, delay=0.1)
+        self.assertEqual(
+            [c.args for c in self.q.cmd.call_args_list],
+            [
+                ("qom-set", {"path": "/machine", "property": "touch", "value": "400:285"}),
+                ("qom-set", {"path": "/machine", "property": "touch", "value": "up"}),
+            ],
+        )
+
+        # enter_menu presses 'menu' once when in LiveView and returns whichever remembered page opens (e.g. 0x01A)
+        states = iter([None, None, MenuState(0x01A, 2, 55, 123)])
+        self.q.menu_state = lambda: next(states)
+        self.q.key = Mock()
+        ms = self.q.enter_menu(timeout=5.0)
+        self.assertEqual(ms.page, 0x01A)
+        self.q.key.assert_called_once_with("menu")
+
+        # wait_loader defaults expect="OK"
+        self.q.cmd = Mock(return_value={"return": {"running": True}})
+        words = [0] * 14
+        words[2], words[7], words[8], words[11], words[12], words[13] = 1, 11, 116, 1, 50, 1
+        self.q.read_words = Mock(return_value=words)
+        st = self.q.wait_loader(timeout=2.0)
+        self.assertTrue(st["loaded"])
+        self.assertEqual(st["status"], "OK")
+
     def test_context_manager_and_ensure_running(self):
         self.q.s = Mock()
         self.q.cmd = Mock(

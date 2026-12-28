@@ -48,8 +48,9 @@ uint32_t z52_nraw_quality_step_get(void) {
     return (uint32_t)k_nraw_mode_to_step[z52_nraw_quality_menu_get() & 3u];
 }
 
-void z52_nraw_quality_step_set(uint32_t step) {
+int z52_nraw_quality_step_set(uint32_t step) {
     z52_nraw_quality_menu_pick((uint32_t)k_nraw_step_to_mode[step & 3u]);
+    return 0;
 }
 
 uint32_t z52_nraw_format_menu_get(void) {

@@ -7,26 +7,21 @@
 #include "z52_fs.h"
 #include "z52_str.h"
 #include "z52_i18n.h"
+#include "z52_ui_memory.h"
 #include "z52_view_stack.h"
 
 /*
- * Reusable Model/View + View-Stack UI Kit & Generic Asset Manager for Z5 II C1.20.
+ * Reusable Model/View + View-Stack UI Kit & Generic Asset Manager for Z5 II C1.20 (UI v4 Phase 3A-1).
  *
  * Pure read-only code module: ZERO writable .data/.bss sections, ZERO heap, ZERO libc.
- * Session RAM lives in the dedicated 16 KiB Layer-2 region at Z52_UI_SHARED_RAM_VA
+ * Fixed session RAM lives in the dedicated 16 KiB Layer-2 region at Z52_UI_SHARED_RAM_VA
  * (0x0A1659C000..0x0A1659FFFF), zeroed automatically on cold boot & warm resume.
- *
- * Provides:
- *   1. Name optimization helpers:
- *        - z52_ui_format_name()     : sanitize, strip extension, middle-ellipsis <= 23 chars
- *        - z52_ui_make_short_name() : <= 6 char parent right-column badge
- *   2. Compact selector and manager lists with physical slot IDs.
+ * Dynamic page instances, object blocks, and draw batches live in the 64 KiB `ui_pool`
+ * managed exclusively by z52_ui_mem_t.
  */
 #define Z52_UI_ROW_TEXT_CAP         96u
 #define Z52_UI_EXT_TEXT_SLOTS       75u /* slots 105..179: subtitle + 64 list rows + sub_title + 9 opt rows */
 #define Z52_UI_EXT_TEXT_MAX_U16     40u /* 40 UTF-16LE BMP code units + NUL (82 B/slot) */
-#define Z52_UI_DISPLAY_NAME_MAX     23u
-#define Z52_UI_SHORT_NAME_MAX       6u
 #define Z52_UI_MAX_DIR_FILES        64u
 
 /* ---- 1. Name Sanitization & Middle-Ellipsis Helpers (backed by runtime/services/z52_str) ---- */
@@ -43,8 +38,8 @@ static inline uint32_t z52_ui_fmt_u32(char *dst, uint32_t cap, uint32_t val, uin
     return z52_fmt_u32(dst, cap, val, min_digits);
 }
 
-/* Format segmented graphical progress bar: ZH "[ ★ ★ - ]", EN "[ # # - ]" */
-uint32_t z52_ui_format_bar(char *dst, uint32_t cap, uint32_t filled, uint32_t total, uint32_t lang);
+/* Format signed int32_t decimal value (with optional leading '+' when force_plus != 0) */
+uint32_t z52_ui_fmt_i32(char *dst, uint32_t cap, int32_t val, int force_plus);
 
 static inline void z52_ui_format_name(
     const char *raw, char *out, uint32_t out_cap, uint32_t max_len, int strip_ext) {
@@ -65,7 +60,7 @@ typedef struct z52_ui_pager_desc {
 } z52_ui_pager_desc_t;
 
 void        z52_ui_pager_open(const z52_ui_pager_desc_t *desc);
-void        z52_ui_pager_pick(const z52_ui_pager_desc_t *desc, uint32_t row);
+int         z52_ui_pager_pick(const z52_ui_pager_desc_t *desc, uint32_t row);
 const char *z52_ui_pager_row_label(const z52_ui_pager_desc_t *desc, uint32_t row);
 
 /* ---- 3. Generic Import / Delete Asset Manager ---- */
@@ -98,6 +93,22 @@ typedef struct z52_asset_mgr_desc {
 
 void        z52_ui_ensure_asset_dirs(uint32_t bit, const char *import_dir, const char *lib_dir);
 
+/* ---- Native 0x021 Confirmation Dialog Request Snapshot (validated on Yes/No return) ---- */
+
+typedef struct z52_ui_confirm_ctx {
+    uint8_t  active;
+    uint8_t  sub_domain;
+    char     drive;
+    uint8_t  _pad;
+    uint32_t session_gen;
+    uint32_t page_gen;
+    uint32_t mount_gen;
+    uint32_t target_item_id;
+    uint32_t target_slot;
+    uint32_t state_ver;
+    const z52_page_binding_t *owner_binding;
+} z52_ui_confirm_ctx_t;
+
 /* ---- Shared Session RAM (16 KiB at Z52_UI_SHARED_RAM_VA) ---- */
 
 typedef struct z52_ui_shared_ram {
@@ -105,32 +116,32 @@ typedef struct z52_ui_shared_ram {
     uint64_t _font_cache_align_pad;
     /* 16-byte stride font cache records (EN/ZH label, title & ZH value styles) */
     uint64_t font_recs[6][2];
-    const z52_ui_pager_desc_t *pager_owner;
+    const z52_ui_pager_desc_t  *pager_owner;
     const z52_asset_mgr_desc_t *am_owner;
+    const z52_page_binding_t   *am_home_binding; /* Verified ancestor binding for AssetManager POP_TO */
+    uint32_t am_home_page_gen;                   /* Verified ancestor page_gen for AssetManager POP_TO */
     uint32_t count, cursor;
     uint32_t am_selected_file, am_file_count;
     uint32_t home_row, new_slot, option_row, dirs_init_mask;
     uint32_t active_lang;
-    uint8_t  am_pop_to_home;
-    uint8_t  confirm_popup_active;
-    uint8_t  confirm_sub_domain;
     uint8_t  bar_active;
     uint8_t  bar_item_idx;
-    uint8_t  _pad_bar[3];
-    uint64_t bar_window;
+    uint8_t  _pad_bar[2];
+    z52_ui_confirm_ctx_t confirm;
     uint8_t slots[17];
     char am_drive;
     char am_status[Z52_UI_ROW_TEXT_CAP];
     char confirm_prompt[Z52_UI_ROW_TEXT_CAP]; /* bilingual prompt shown in native 0x021 Yes/No popup */
-    char row_buf[Z52_UI_ROW_TEXT_CAP];      /* consumed immediately by fw_text_store_utf8 */
-    char title_buf[Z52_UI_ROW_TEXT_CAP];    /* bilingual title/status formatting buffer */
-    char subtitle_buf[Z52_UI_ROW_TEXT_CAP]; /* bilingual subtitle formatting buffer */
-    char value_buf[Z52_UI_ROW_TEXT_CAP];    /* bilingual parent right-value buffer */
-    /* Cached directory listing (64 x 88 B = 5,632 B) */
+    char row_buf[Z52_UI_ROW_TEXT_CAP];        /* consumed immediately by fw_text_store_utf8 */
+    char subtitle_buf[Z52_UI_ROW_TEXT_CAP];   /* bilingual subtitle/footer formatting buffer */
+    char value_buf[Z52_UI_ROW_TEXT_CAP];      /* bilingual parent right-value buffer */
+    /* Cached directory listing (64 x 88 B = 5,632 B; removed in C7 when last consumer migrates) */
     z52_fs_dir_item_t dir_items[Z52_UI_MAX_DIR_FILES];
     /* Extended UTF-16LE buffers for sub-page slots 105..179 (75 x 82 B = 6,150 B) */
     uint16_t ext_u16_buf[Z52_UI_EXT_TEXT_SLOTS][Z52_UI_EXT_TEXT_MAX_U16 + 1u];
-    /* Enhanced 8-layer ViewStack + edit/confirm state (336 B; total <= 16 KiB) */
+    /* Dedicated 64 KiB GUI pool control block (tracks page marks, obj blocks, draw batches) */
+    z52_ui_mem_t ui_mem;
+    /* Enhanced 8-layer ViewStack + PageBinding + edit/confirm state */
     z52_view_stack_t view_stack;
 } z52_ui_shared_ram_t;
 
@@ -141,10 +152,14 @@ _Static_assert((offsetof(z52_ui_shared_ram_t, font_recs) & 15u) == (uint32_t)(FW
                "font_recs must match FW_FONT_CACHE_VA (mod 16) alignment");
 #endif
 _Static_assert(sizeof(z52_ui_shared_ram_t) <= Z52_UI_SHARED_RAM_SIZE,
-               "z52_ui_shared_ram_t (including 8-layer ViewStack & bilingual cache) must fit in 16 KiB Z52_UI_SHARED_RAM_VA");
+               "z52_ui_shared_ram_t (including ViewStack, ui_mem & bilingual cache) must fit in 16 KiB Z52_UI_SHARED_RAM_VA");
 
 static inline z52_ui_shared_ram_t *z52_ui_ram(void) {
     return (z52_ui_shared_ram_t *)(uintptr_t)Z52_UI_SHARED_RAM_VA;
+}
+
+static inline z52_ui_mem_t *z52_ui_mem(void) {
+    return &z52_ui_ram()->ui_mem;
 }
 
 static inline z52_view_stack_t *z52_ui_view_stack(void) {

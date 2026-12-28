@@ -648,7 +648,7 @@ uint32_t z52_photo_fx_mist_type_get(void) {
     return mist_type_from_mode(st->mist_mode);
 }
 
-void z52_photo_fx_mist_type_set(uint32_t type) {
+int z52_photo_fx_mist_type_set(uint32_t type) {
     volatile z52_photo_fx_state_t *st = z52_photo_fx_state();
     fx_init_if_needed(st);
     fx_sync_from_persist(st);
@@ -657,6 +657,7 @@ void z52_photo_fx_mist_type_set(uint32_t type) {
                   : (type == 1u) ? (Z52_PHOTO_FX_MIST_WHITE_20 + str)
                                  : (Z52_PHOTO_FX_MIST_BLACK_20 + str);
     z52_photo_fx_mist_menu_pick(mode);
+    return 0;
 }
 
 uint32_t z52_photo_fx_mist_str_get(void) {
@@ -666,7 +667,7 @@ uint32_t z52_photo_fx_mist_str_get(void) {
     return (st->mist_strength <= 2u) ? st->mist_strength : 1u;
 }
 
-void z52_photo_fx_mist_str_set(uint32_t str) {
+int z52_photo_fx_mist_str_set(uint32_t str) {
     if (str > 2u) str = 2u;
     volatile z52_photo_fx_state_t *st = z52_photo_fx_state();
     fx_init_if_needed(st);
@@ -679,6 +680,7 @@ void z52_photo_fx_mist_str_set(uint32_t str) {
         z52_photo_fx_mist_menu_pick(mode);
     }
     z52_mem_wmb();
+    return 0;
 }
 
 uint8_t z52_photo_fx_mist_is_off(void) {
@@ -701,7 +703,7 @@ uint32_t z52_photo_fx_grain_style_get(void) {
     return grain_style_from_mode(st->grain_mode);
 }
 
-void z52_photo_fx_grain_style_set(uint32_t style) {
+int z52_photo_fx_grain_style_set(uint32_t style) {
     volatile z52_photo_fx_state_t *st = z52_photo_fx_state();
     fx_init_if_needed(st);
     fx_sync_from_persist(st);
@@ -710,6 +712,7 @@ void z52_photo_fx_grain_style_set(uint32_t style) {
                   : (style == 1u) ? (Z52_PHOTO_FX_GRAIN_FUJI_LO + str)
                                   : (Z52_PHOTO_FX_GRAIN_HP5_LO + str);
     z52_photo_fx_grain_menu_pick(mode);
+    return 0;
 }
 
 uint32_t z52_photo_fx_grain_str_get(void) {
@@ -719,7 +722,7 @@ uint32_t z52_photo_fx_grain_str_get(void) {
     return (st->grain_strength <= 2u) ? st->grain_strength : 1u;
 }
 
-void z52_photo_fx_grain_str_set(uint32_t str) {
+int z52_photo_fx_grain_str_set(uint32_t str) {
     if (str > 2u) str = 2u;
     volatile z52_photo_fx_state_t *st = z52_photo_fx_state();
     fx_init_if_needed(st);
@@ -732,6 +735,7 @@ void z52_photo_fx_grain_str_set(uint32_t str) {
         z52_photo_fx_grain_menu_pick(mode);
     }
     z52_mem_wmb();
+    return 0;
 }
 
 uint8_t z52_photo_fx_grain_is_off(void) {

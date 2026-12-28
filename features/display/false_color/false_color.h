@@ -60,6 +60,6 @@ extern const uint32_t k_z52_fc_lut_smallhd[256];
 void     z52_false_color_tick(void);
 void     z52_false_color_sync_from_persist(void);
 uint32_t z52_false_color_menu_get(void);
-void     z52_false_color_menu_pick(uint32_t mode);
+int      z52_false_color_menu_pick(uint32_t mode);
 
 #endif /* Z52_FEAT_FALSE_COLOR_H */

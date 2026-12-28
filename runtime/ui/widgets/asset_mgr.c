@@ -1,8 +1,11 @@
 #include "z52_widgets.h"
 
 /*
- * Pure read-only multi-layer Asset Manager / FileBrowser widget (v3).
- * Split out of z52_widgets.c; ZERO writable .data/.bss, ZERO heap, ZERO libc.
+ * Pure read-only multi-layer Asset Manager / FileBrowser widget (UI v4 Phase 3A-1).
+ * Uses verified PageBinding + Z52_NAV_POP_TO(am_home_binding, am_home_page_gen) so
+ * Home works identically at depth 1 (standalone) AND depth 2+ (pushed from a Panel!).
+ * Failed commits stay on the slots page without prematurely unwinding.
+ * ZERO writable .data/.bss, ZERO heap, ZERO libc.
  */
 
 /* ---- Bilingual Asset Manager UI strings (all ZH glyphs verified in C1.20 face[2]) ---- */
@@ -27,14 +30,51 @@ static const z52_widget_page_t k_am_options_page;
 static const z52_widget_page_t k_am_import_slots_page;
 static const z52_widget_page_t k_am_delete_slots_page;
 
+/* Pure-RO internal PageBindings for AssetManager child layers */
+static const z52_page_binding_t k_am_files_binding = {
+    .page         = &k_am_files_page.base,
+    .config       = NULL,
+    .feature_id   = 0u,
+    .page_id      = 11u,
+    .commit_nav   = Z52_NAV_STAY,
+    .flags        = Z52_BIND_F_CARD_BOUND,
+    .arena_budget = 0u,
+};
+static const z52_page_binding_t k_am_options_binding = {
+    .page         = &k_am_options_page.base,
+    .config       = NULL,
+    .feature_id   = 0u,
+    .page_id      = 12u,
+    .commit_nav   = Z52_NAV_STAY,
+    .flags        = Z52_BIND_F_CARD_BOUND,
+    .arena_budget = 0u,
+};
+static const z52_page_binding_t k_am_import_slots_binding = {
+    .page         = &k_am_import_slots_page.base,
+    .config       = NULL,
+    .feature_id   = 0u,
+    .page_id      = 13u,
+    .commit_nav   = Z52_NAV_POP_TO,
+    .flags        = Z52_BIND_F_CARD_BOUND,
+    .arena_budget = 0u,
+};
+static const z52_page_binding_t k_am_delete_slots_binding = {
+    .page         = &k_am_delete_slots_page.base,
+    .config       = NULL,
+    .feature_id   = 0u,
+    .page_id      = 14u,
+    .commit_nav   = Z52_NAV_POP_TO,
+    .flags        = Z52_BIND_F_CARD_BOUND,
+    .arena_budget = 0u,
+};
 
-/* =========================================================================
- * 4. Multi-Layer Asset Manager / FileBrowser Widget (Real ViewStack Layers!)
- *    Layer 0: Home (Import / Delete)
- *    Layer 1: FileBrowser (SD file list)  OR  DeleteSlots (with Confirm)
- *    Layer 2: ImportOptions (optional)    OR  ImportSlots (with Confirm)
- *    Layer 3: ImportSlots (when ImportOptions present, with Confirm)
- * ========================================================================= */
+static const z52_asset_mgr_desc_t *amw_active_desc(const void *cfg) {
+    if (cfg) {
+        const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)cfg;
+        if (w->desc) return w->desc;
+    }
+    return z52_ui_ram()->am_owner;
+}
 
 static uint32_t amw_slot_count(const z52_asset_mgr_desc_t *desc) {
     if (!desc || desc->slot_max < desc->slot_min) return 0u;
@@ -49,19 +89,6 @@ static uint32_t amw_count_occupied(const z52_asset_mgr_desc_t *desc) {
         if (desc->get_slot_info(s, tmp, sizeof(tmp))) occ++;
     }
     return occ;
-}
-
-static void amw_rescan_files(const z52_asset_mgr_desc_t *desc) {
-    if (!desc) return;
-    (void)z52_ui_file_picker_scan(desc->import_dir, desc->ext_filter);
-}
-
-static void amw_file_label(const char *name, char *buf, uint32_t cap) {
-    z52_ui_file_picker_format_name(name, buf, cap);
-}
-
-static void amw_format_sd_dir_subtitle(const z52_asset_mgr_desc_t *d, char *buf, uint32_t cap) {
-    z52_ui_file_picker_format_dir(d ? d->import_dir : NULL, buf, cap);
 }
 
 static uint32_t amw_populate_slots(const z52_asset_mgr_desc_t *d, int for_import) {
@@ -86,40 +113,79 @@ static uint32_t amw_populate_slots(const z52_asset_mgr_desc_t *d, int for_import
     return r->count;
 }
 
-/* ---- Layer 0: Asset Manager Home ---- */
+#define Z52_AM_HOME_INST_MAGIC 0x5A35414Du /* "Z5AM" */
 
-static void amw_home_on_enter(z52_view_frame_t *frame, void *ctx) {
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
+typedef struct z52_am_home_inst {
+    uint32_t                    magic;
+    uint32_t                    home_page_gen;
+    const z52_asset_mgr_desc_t *desc;
+    const z52_page_binding_t   *home_binding;
+} z52_am_home_inst_t;
+
+/* ---- Home Layer (Depth 1 standalone or Depth 2 nested inside Panel) ---- */
+
+static int amw_home_on_enter(z52_view_stack_t *vs, z52_view_frame_t *frame, const void *cfg) {
+    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)cfg;
     z52_ui_shared_ram_t *r = z52_ui_ram();
-    if (!frame || !w || !w->desc) return;
+    if (!frame || !w || !w->desc) return Z52_VIEW_ERR_ARG;
+
+    const z52_page_binding_t *b = z52_view_frame_binding(frame);
+    if (b && (b->flags & Z52_BIND_F_USES_UI_POOL) != 0u) {
+        z52_am_home_inst_t *inst = (z52_am_home_inst_t *)z52_view_page_alloc(
+            vs, frame, (uint32_t)sizeof(z52_am_home_inst_t), 8u);
+        if (!inst) return Z52_VIEW_ERR_OOM;
+        inst->magic         = Z52_AM_HOME_INST_MAGIC;
+        inst->home_page_gen = frame->page_gen;
+        inst->desc          = w->desc;
+        inst->home_binding  = b;
+        if (z52_view_page_set_instance(vs, frame, inst, (uint32_t)sizeof(*inst)) != Z52_UI_MEM_OK) {
+            return Z52_VIEW_ERR_OOM;
+        }
+    }
+
     if (r->am_owner != w->desc) {
         r->am_owner = w->desc;
         r->home_row = 0u;
         r->am_selected_file = 0u;
     }
+    r->am_home_binding  = b;
+    r->am_home_page_gen = frame->page_gen;
     if (w->desc->on_prepare) {
         w->desc->on_prepare();
     }
     r->option_row = 0u;
     r->pager_owner = NULL;
     r->am_status[0] = '\0';
-    r->am_pop_to_home = 0u;
     uint16_t cnt = amw_count_occupied(w->desc) ? 2u : 1u;
     uint16_t cur = (r->home_row < cnt) ? (uint16_t)r->home_row : 0u;
     z52_view_frame_set_list(frame, cnt, cur, (uint32_t)cur + 1u, 0u);
+    return Z52_VIEW_OK;
 }
 
-static void amw_home_on_resume(z52_view_frame_t *frame, void *ctx) {
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
+static void amw_home_on_resume(z52_view_stack_t *vs, z52_view_frame_t *frame, const void *cfg) {
+    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)cfg;
     if (!frame || !w || !w->desc) return;
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    const z52_am_home_inst_t *inst = (const z52_am_home_inst_t *)z52_view_page_get_instance(vs, frame);
+    if (inst && inst->magic == Z52_AM_HOME_INST_MAGIC) {
+        r->am_owner         = inst->desc;
+        r->am_home_binding  = inst->home_binding;
+        r->am_home_page_gen = inst->home_page_gen;
+    } else {
+        r->am_owner         = w->desc;
+        r->am_home_binding  = z52_view_frame_binding(frame);
+        r->am_home_page_gen = frame->page_gen;
+    }
     uint16_t cnt = amw_count_occupied(w->desc) ? 2u : 1u;
     uint16_t cur = (frame->row < cnt) ? frame->row : 0u;
     z52_view_frame_set_list(frame, cnt, cur, (uint32_t)cur + 1u, 0u);
 }
 
 static z52_view_result_t amw_home_on_event(
-    const z52_view_frame_t *frame, const z52_ui_action_t *act, void *ctx) {
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    const z52_ui_action_t *act, const void *cfg) {
+    (void)vs;
+    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)cfg;
     z52_ui_shared_ram_t *r = z52_ui_ram();
     z52_view_result_t res = {0};
     if (!frame || !act || !w || !w->desc) return res;
@@ -128,20 +194,20 @@ static z52_view_result_t amw_home_on_event(
         r->home_row = frame->row;
         if (frame->row == 1u) {
             if (amw_populate_slots(w->desc, 0) > 0u) {
-                res.op = Z52_VIEW_RES_PUSH;
-                res.next_page = &k_am_delete_slots_page.base;
-                res.dirty_mask = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
+                res.op           = Z52_VIEW_RES_PUSH;
+                res.next_binding = &k_am_delete_slots_binding;
+                res.dirty_mask   = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
                 return res;
             }
             res.op = Z52_VIEW_RES_CONSUMED;
             res.dirty_mask = Z52_VIEW_DIRTY_FULL;
             return res;
         }
-        amw_rescan_files(w->desc);
+        (void)z52_ui_file_picker_scan(w->desc->import_dir, w->desc->ext_filter);
         if (r->am_file_count > 0u) {
-            res.op = Z52_VIEW_RES_PUSH;
-            res.next_page = &k_am_files_page.base;
-            res.dirty_mask = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
+            res.op           = Z52_VIEW_RES_PUSH;
+            res.next_binding = &k_am_files_binding;
+            res.dirty_mask   = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
             return res;
         }
         z52_ui_strlcpy(r->am_status, z52_ui_tr(&k_str_no_files, r->active_lang), sizeof(r->am_status));
@@ -156,66 +222,75 @@ static z52_view_result_t amw_home_on_event(
 
 static const char *amw_home_format_row(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *ctx) {
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
     (void)vs;
     (void)frame;
     (void)buf;
     (void)cap;
-    (void)ctx;
+    (void)cfg;
     return row ? z52_ui_tr(&k_str_delete, lang) : z52_ui_tr(&k_str_import_sd, lang);
 }
 
 static void amw_home_build_snapshot(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t lang, const void *ctx, z52_ui_view_snapshot_t *out) {
-    (void)vs;
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
+    uint32_t lang, const void *cfg, z52_ui_view_snapshot_t *out) {
+    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)cfg;
     z52_ui_shared_ram_t *r = z52_ui_ram();
-    out->title = r->am_status[0] ? r->am_status : z52_ui_tr(&w->title, lang);
-    amw_format_sd_dir_subtitle(w->desc, r->subtitle_buf, sizeof(r->subtitle_buf));
-    out->subtitle = r->subtitle_buf;
-    out->row_count = frame ? frame->item_count : 0u;
-    out->cursor = frame ? frame->row : 0u;
-    out->checked_row = -1;
-    out->stays_on_pick = 1u;
-    out->intercepts_back = 0u; /* Layer 0 Left/Back exits to parent menu */
-    out->intercepts_dial = 0u;
-    out->show_chevrons = 1u;
-    out->format_row = amw_home_format_row;
-    out->row_ctx = ctx;
+    uint8_t caps = Z52_UI_CAP_STAY_ON_PICK;
+    if (vs && vs->depth > 1u) {
+        caps |= Z52_UI_CAP_BACK;
+    }
+    out->title = r->am_status[0] ? r->am_status : (w ? z52_ui_tr(&w->title, lang) : "");
+    z52_ui_file_picker_format_dir((w && w->desc) ? w->desc->import_dir : NULL, r->subtitle_buf, sizeof(r->subtitle_buf));
+    out->subtitle        = r->subtitle_buf;
+    out->row_count       = frame ? frame->item_count : 0u;
+    out->cursor          = frame ? frame->row : 0u;
+    out->checked_row     = -1;
+    out->input_caps      = caps;
+    out->show_chevrons   = 1u;
+    out->all_disabled    = 0u;
+    out->format_row      = amw_home_format_row;
+    out->is_row_disabled = NULL;
+    out->get_row_bar     = NULL;
+    out->row_cfg         = cfg;
 }
 
 const z52_widget_page_t k_z52_widget_am_home_page = {
     .base = {
-        .feature_id = 0u,
-        .page_id = 10u,
-        .flags = 0u,
-        .viewport_rows = 6u,
-        .on_enter = amw_home_on_enter,
-        .on_pause = NULL,
-        .on_resume = amw_home_on_resume,
-        .on_exit = NULL,
-        .on_refresh = NULL,
-        .on_event = amw_home_on_event,
-        .on_commit = NULL,
+        .flags            = 0u,
+        .viewport_rows    = 6u,
+        .on_enter         = amw_home_on_enter,
+        .on_pause         = NULL,
+        .on_resume        = amw_home_on_resume,
+        .on_exit          = NULL,
+        .on_refresh       = NULL,
+        .on_event         = amw_home_on_event,
+        .on_preview       = NULL,
+        .on_cancel        = NULL,
+        .on_commit        = NULL,
+        .on_retry_save    = NULL,
+        .get_state_ver    = NULL,
         .resolve_item_row = NULL,
     },
     .build_snapshot = amw_home_build_snapshot,
 };
 
-/* ---- Layer 1: FileBrowser (SD file list) ---- */
+/* ---- FileBrowser Layer ---- */
 
-static void amw_files_on_enter(z52_view_frame_t *frame, void *ctx) {
-    (void)ctx;
+static int amw_files_on_enter(z52_view_stack_t *vs, z52_view_frame_t *frame, const void *cfg) {
+    (void)vs;
+    (void)cfg;
     z52_ui_shared_ram_t *r = z52_ui_ram();
-    if (!frame) return;
+    if (!frame) return Z52_VIEW_ERR_ARG;
     uint16_t cnt = (uint16_t)r->am_file_count;
     uint16_t cur = (cnt > 0u && r->am_selected_file < cnt) ? (uint16_t)r->am_selected_file : 0u;
     z52_view_frame_set_list(frame, cnt, cur, (cnt > 0u) ? ((uint32_t)cur + 1u) : 0u, 0u);
+    return Z52_VIEW_OK;
 }
 
-static void amw_files_on_resume(z52_view_frame_t *frame, void *ctx) {
-    (void)ctx;
+static void amw_files_on_resume(z52_view_stack_t *vs, z52_view_frame_t *frame, const void *cfg) {
+    (void)vs;
+    (void)cfg;
     z52_ui_shared_ram_t *r = z52_ui_ram();
     if (!frame) return;
     frame->item_count = (uint16_t)r->am_file_count;
@@ -223,9 +298,9 @@ static void amw_files_on_resume(z52_view_frame_t *frame, void *ctx) {
 
 static int amw_files_resolve_row(
     const z52_view_frame_t *frame, uint32_t item_id,
-    uint32_t *out_row, uint32_t *out_count, void *ctx) {
+    uint32_t *out_row, uint32_t *out_count, const void *cfg) {
     (void)frame;
-    (void)ctx;
+    (void)cfg;
     z52_ui_shared_ram_t *r = z52_ui_ram();
     if (out_count) *out_count = r->am_file_count;
     if (item_id > 0u && (item_id - 1u) < r->am_file_count) {
@@ -236,11 +311,13 @@ static int amw_files_resolve_row(
 }
 
 static z52_view_result_t amw_files_on_event(
-    const z52_view_frame_t *frame, const z52_ui_action_t *act, void *ctx) {
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    const z52_ui_action_t *act, const void *cfg) {
+    (void)vs;
+    const z52_asset_mgr_desc_t *desc = amw_active_desc(cfg);
     z52_ui_shared_ram_t *r = z52_ui_ram();
     z52_view_result_t res = {0};
-    if (!frame || !act || !w || !w->desc) return res;
+    if (!frame || !act || !desc) return res;
     if (act->kind == Z52_UI_ACT_CONFIRM || act->kind == Z52_UI_ACT_MOVE_RIGHT) {
         if (frame->row >= r->am_file_count) {
             res.op = Z52_VIEW_RES_CONSUMED;
@@ -250,13 +327,12 @@ static z52_view_result_t amw_files_on_event(
             r->option_row = 0u;
         }
         r->am_selected_file = frame->row;
-        /* Update selected_item_id on current frame so pop restores exact file row */
         ((z52_view_frame_t *)frame)->selected_item_id = (uint32_t)frame->row + 1u;
-        res.op = Z52_VIEW_RES_PUSH;
-        res.next_page = (w->desc->option_count > 0u)
-            ? &k_am_options_page.base
-            : &k_am_import_slots_page.base;
-        res.dirty_mask = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
+        res.op           = Z52_VIEW_RES_PUSH;
+        res.next_binding = (desc->option_count > 0u)
+            ? &k_am_options_binding
+            : &k_am_import_slots_binding;
+        res.dirty_mask   = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
         return res;
     }
     if (act->kind == Z52_UI_ACT_BACK || act->kind == Z52_UI_ACT_MOVE_LEFT) {
@@ -271,81 +347,89 @@ static z52_view_result_t amw_files_on_event(
 
 static const char *amw_files_format_row(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *ctx) {
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
     (void)vs;
     (void)frame;
-    (void)ctx;
+    (void)cfg;
     z52_ui_shared_ram_t *r = z52_ui_ram();
     if (row >= r->am_file_count) return "";
-    amw_file_label(r->dir_items[row].name, buf, cap);
+    z52_ui_file_picker_format_name(r->dir_items[row].name, buf, cap);
     return buf[0] ? buf : z52_ui_tr(&k_str_unnamed, lang);
 }
 
 static void amw_files_build_snapshot(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t lang, const void *ctx, z52_ui_view_snapshot_t *out) {
+    uint32_t lang, const void *cfg, z52_ui_view_snapshot_t *out) {
     (void)vs;
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
+    const z52_asset_mgr_desc_t *desc = amw_active_desc(cfg);
     z52_ui_shared_ram_t *r = z52_ui_ram();
+    uint16_t cnt = frame ? frame->item_count : 0u;
     out->title = z52_ui_tr(&k_str_select_file, lang);
     if (frame && frame->item_count <= 6u) {
-        amw_format_sd_dir_subtitle(w->desc, r->subtitle_buf, sizeof(r->subtitle_buf));
+        z52_ui_file_picker_format_dir(desc ? desc->import_dir : NULL, r->subtitle_buf, sizeof(r->subtitle_buf));
         out->subtitle = r->subtitle_buf;
     } else {
         out->subtitle = NULL;
     }
-    out->row_count = frame ? frame->item_count : 0u;
-    out->cursor = frame ? frame->row : 0u;
-    out->checked_row = -1;
-    out->stays_on_pick = 1u;
-    out->intercepts_back = 1u;
-    out->intercepts_dial = 0u;
-    out->show_chevrons = 1u;
-    out->format_row = amw_files_format_row;
-    out->row_ctx = ctx;
+    out->row_count       = cnt;
+    out->cursor          = frame ? frame->row : 0u;
+    out->checked_row     = -1;
+    out->input_caps      = Z52_UI_CAP_STAY_ON_PICK | Z52_UI_CAP_BACK | (cnt == 0u ? Z52_UI_CAP_READONLY : 0u);
+    out->show_chevrons   = 1u;
+    out->all_disabled    = (cnt == 0u) ? 1u : 0u;
+    out->format_row      = amw_files_format_row;
+    out->is_row_disabled = NULL;
+    out->get_row_bar     = NULL;
+    out->row_cfg         = cfg;
 }
 
 static const z52_widget_page_t k_am_files_page = {
     .base = {
-        .feature_id = 0u,
-        .page_id = 11u,
-        .flags = Z52_VIEW_PAGE_F_CARD_BOUND,
-        .viewport_rows = 6u,
-        .on_enter = amw_files_on_enter,
-        .on_pause = NULL,
-        .on_resume = amw_files_on_resume,
-        .on_exit = NULL,
-        .on_refresh = NULL,
-        .on_event = amw_files_on_event,
-        .on_commit = NULL,
+        .flags            = Z52_VIEW_PAGE_F_CARD_BOUND,
+        .viewport_rows    = 6u,
+        .on_enter         = amw_files_on_enter,
+        .on_pause         = NULL,
+        .on_resume        = amw_files_on_resume,
+        .on_exit          = NULL,
+        .on_refresh       = NULL,
+        .on_event         = amw_files_on_event,
+        .on_preview       = NULL,
+        .on_cancel        = NULL,
+        .on_commit        = NULL,
+        .on_retry_save    = NULL,
+        .get_state_ver    = NULL,
         .resolve_item_row = amw_files_resolve_row,
     },
     .build_snapshot = amw_files_build_snapshot,
 };
 
-/* ---- Layer 2 (optional): Import Options ---- */
+/* ---- Optional Import Options Layer ---- */
 
-static void amw_options_on_enter(z52_view_frame_t *frame, void *ctx) {
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
+static int amw_options_on_enter(z52_view_stack_t *vs, z52_view_frame_t *frame, const void *cfg) {
+    (void)vs;
+    const z52_asset_mgr_desc_t *desc = amw_active_desc(cfg);
     z52_ui_shared_ram_t *r = z52_ui_ram();
-    if (!frame || !w || !w->desc) return;
-    uint16_t cnt = (uint16_t)w->desc->option_count;
+    if (!frame || !desc) return Z52_VIEW_ERR_ARG;
+    uint16_t cnt = (uint16_t)desc->option_count;
     uint16_t cur = (cnt > 0u && r->option_row < cnt) ? (uint16_t)r->option_row : 0u;
     z52_view_frame_set_list(frame, cnt, cur, (uint32_t)cur + 1u, 0u);
+    return Z52_VIEW_OK;
 }
 
 static z52_view_result_t amw_options_on_event(
-    const z52_view_frame_t *frame, const z52_ui_action_t *act, void *ctx) {
-    (void)ctx;
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    const z52_ui_action_t *act, const void *cfg) {
+    (void)vs;
+    (void)cfg;
     z52_ui_shared_ram_t *r = z52_ui_ram();
     z52_view_result_t res = {0};
     if (!frame || !act) return res;
     if (act->kind == Z52_UI_ACT_CONFIRM || act->kind == Z52_UI_ACT_MOVE_RIGHT) {
         r->option_row = frame->row;
         ((z52_view_frame_t *)frame)->selected_item_id = (uint32_t)frame->row + 1u;
-        res.op = Z52_VIEW_RES_PUSH;
-        res.next_page = &k_am_import_slots_page.base;
-        res.dirty_mask = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
+        res.op           = Z52_VIEW_RES_PUSH;
+        res.next_binding = &k_am_import_slots_binding;
+        res.dirty_mask   = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
         return res;
     }
     if (act->kind == Z52_UI_ACT_BACK || act->kind == Z52_UI_ACT_MOVE_LEFT) {
@@ -359,14 +443,14 @@ static z52_view_result_t amw_options_on_event(
 
 static const char *amw_options_format_row(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *ctx) {
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
     (void)vs;
     (void)frame;
     (void)buf;
     (void)cap;
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
-    if (!w || !w->desc || !w->desc->options || row >= w->desc->option_count) return "";
-    const z52_import_option_t *opt = &w->desc->options[row];
+    const z52_asset_mgr_desc_t *desc = amw_active_desc(cfg);
+    if (!desc || !desc->options || row >= desc->option_count) return "";
+    const z52_import_option_t *opt = &desc->options[row];
     if (lang == FW_LANG_ZH && opt->label_zh && opt->label_zh[0] != '\0') {
         return opt->label_zh;
     }
@@ -375,64 +459,73 @@ static const char *amw_options_format_row(
 
 static void amw_options_build_snapshot(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t lang, const void *ctx, z52_ui_view_snapshot_t *out) {
+    uint32_t lang, const void *cfg, z52_ui_view_snapshot_t *out) {
     (void)vs;
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
+    const z52_asset_mgr_desc_t *desc = amw_active_desc(cfg);
     z52_ui_shared_ram_t *r = z52_ui_ram();
-    if (lang == FW_LANG_ZH && w->desc->option_title_zh && w->desc->option_title_zh[0] != '\0') {
-        out->title = w->desc->option_title_zh;
+    if (desc && lang == FW_LANG_ZH && desc->option_title_zh && desc->option_title_zh[0] != '\0') {
+        out->title = desc->option_title_zh;
+    } else if (desc && desc->option_title) {
+        out->title = desc->option_title;
     } else {
-        out->title = w->desc->option_title ? w->desc->option_title : z52_ui_tr(&w->title, lang);
+        out->title = z52_ui_tr(&k_str_select_file, lang);
     }
     if (frame && frame->item_count <= 6u && r->am_selected_file < r->am_file_count) {
-        amw_file_label(r->dir_items[r->am_selected_file].name, r->subtitle_buf, sizeof(r->subtitle_buf));
+        z52_ui_file_picker_format_name(r->dir_items[r->am_selected_file].name, r->subtitle_buf, sizeof(r->subtitle_buf));
         out->subtitle = r->subtitle_buf;
     } else {
         out->subtitle = NULL;
     }
-    out->row_count = frame ? frame->item_count : 0u;
-    out->cursor = frame ? frame->row : 0u;
-    out->checked_row = -1;
-    out->stays_on_pick = 1u;
-    out->intercepts_back = 1u;
-    out->intercepts_dial = 0u;
-    out->show_chevrons = 1u;
-    out->format_row = amw_options_format_row;
-    out->row_ctx = ctx;
+    out->row_count       = frame ? frame->item_count : 0u;
+    out->cursor          = frame ? frame->row : 0u;
+    out->checked_row     = -1;
+    out->input_caps      = Z52_UI_CAP_STAY_ON_PICK | Z52_UI_CAP_BACK;
+    out->show_chevrons   = 1u;
+    out->all_disabled    = 0u;
+    out->format_row      = amw_options_format_row;
+    out->is_row_disabled = NULL;
+    out->get_row_bar     = NULL;
+    out->row_cfg         = cfg;
 }
 
 static const z52_widget_page_t k_am_options_page = {
     .base = {
-        .feature_id = 0u,
-        .page_id = 12u,
-        .flags = Z52_VIEW_PAGE_F_CARD_BOUND,
-        .viewport_rows = 6u,
-        .on_enter = amw_options_on_enter,
-        .on_pause = NULL,
-        .on_resume = NULL,
-        .on_exit = NULL,
-        .on_refresh = NULL,
-        .on_event = amw_options_on_event,
-        .on_commit = NULL,
+        .flags            = Z52_VIEW_PAGE_F_CARD_BOUND,
+        .viewport_rows    = 6u,
+        .on_enter         = amw_options_on_enter,
+        .on_pause         = NULL,
+        .on_resume        = NULL,
+        .on_exit          = NULL,
+        .on_refresh       = NULL,
+        .on_event         = amw_options_on_event,
+        .on_preview       = NULL,
+        .on_cancel        = NULL,
+        .on_commit        = NULL,
+        .on_retry_save    = NULL,
+        .get_state_ver    = NULL,
         .resolve_item_row = NULL,
     },
     .build_snapshot = amw_options_build_snapshot,
 };
 
-/* ---- Layer 2/3: Target Import Slots & Delete Slots (with ViewStack In-Place Confirm!) ---- */
+/* ---- Target Import Slots & Delete Slots (with verified POP_TO ancestor unwind!) ---- */
 
-static void amw_import_slots_on_enter(z52_view_frame_t *frame, void *ctx) {
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
-    if (!frame || !w || !w->desc) return;
-    uint32_t cnt = amw_populate_slots(w->desc, 1);
+static int amw_import_slots_on_enter(z52_view_stack_t *vs, z52_view_frame_t *frame, const void *cfg) {
+    (void)vs;
+    const z52_asset_mgr_desc_t *desc = amw_active_desc(cfg);
+    if (!frame || !desc) return Z52_VIEW_ERR_ARG;
+    uint32_t cnt = amw_populate_slots(desc, 1);
     z52_view_frame_set_list(frame, (uint16_t)cnt, 0u, (cnt > 0u) ? (uint32_t)z52_ui_ram()->slots[0] : 0u, 0u);
+    return Z52_VIEW_OK;
 }
 
-static void amw_delete_slots_on_enter(z52_view_frame_t *frame, void *ctx) {
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
-    if (!frame || !w || !w->desc) return;
-    uint32_t cnt = amw_populate_slots(w->desc, 0);
+static int amw_delete_slots_on_enter(z52_view_stack_t *vs, z52_view_frame_t *frame, const void *cfg) {
+    (void)vs;
+    const z52_asset_mgr_desc_t *desc = amw_active_desc(cfg);
+    if (!frame || !desc) return Z52_VIEW_ERR_ARG;
+    uint32_t cnt = amw_populate_slots(desc, 0);
     z52_view_frame_set_list(frame, (uint16_t)cnt, 0u, (cnt > 0u) ? (uint32_t)z52_ui_ram()->slots[0] : 0u, 0u);
+    return Z52_VIEW_OK;
 }
 
 static z52_view_result_t amw_slots_on_event_common(
@@ -447,21 +540,27 @@ static z52_view_result_t amw_slots_on_event_common(
         }
         uint32_t slot = r->slots[frame->row];
         if (!deleting && slot == r->new_slot) {
-            /* Empty slot: import directly without overwrite confirm */
-            res.op = Z52_VIEW_RES_COMMIT;
-            res.param = slot;
-            res.item_id = slot;
-            res.value = 0;
-            res.dirty_mask = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_STATUS;
+            /* Empty slot: import directly without overwrite confirm, POP_TO verified Home */
+            res.op              = Z52_VIEW_RES_COMMIT;
+            res.post_nav        = Z52_NAV_POP_TO;
+            res.next_binding    = r->am_home_binding;
+            res.target_page_gen = r->am_home_page_gen;
+            res.param           = slot;
+            res.item_id         = slot;
+            res.value           = 0;
+            res.dirty_mask      = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_STATUS;
             return res;
         }
-        /* Occupied slot or delete: format prompt via reusable confirm module & enter confirm state */
+        /* Occupied slot or delete: format prompt & enter confirm state (POP_TO verified Home on OK) */
         z52_ui_confirm_set_slot_prompt(deleting ? &k_str_cfm_del : &k_str_cfm_rep, slot, r->active_lang);
-        res.op = Z52_VIEW_RES_BEGIN_CONFIRM;
-        res.param = slot;
-        res.item_id = slot;
-        res.value = deleting ? 1 : 0;
-        res.dirty_mask = Z52_VIEW_DIRTY_ROW | Z52_VIEW_DIRTY_STATUS;
+        res.op              = Z52_VIEW_RES_BEGIN_CONFIRM;
+        res.post_nav        = Z52_NAV_POP_TO;
+        res.next_binding    = r->am_home_binding;
+        res.target_page_gen = r->am_home_page_gen;
+        res.param           = slot;
+        res.item_id         = slot;
+        res.value           = deleting ? 1 : 0;
+        res.dirty_mask      = Z52_VIEW_DIRTY_ROW | Z52_VIEW_DIRTY_STATUS;
         return res;
     }
     if (act->kind == Z52_UI_ACT_BACK || act->kind == Z52_UI_ACT_MOVE_LEFT) {
@@ -474,36 +573,42 @@ static z52_view_result_t amw_slots_on_event_common(
 }
 
 static z52_view_result_t amw_import_slots_on_event(
-    const z52_view_frame_t *frame, const z52_ui_action_t *act, void *ctx) {
-    (void)ctx;
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    const z52_ui_action_t *act, const void *cfg) {
+    (void)vs;
+    (void)cfg;
     return amw_slots_on_event_common(frame, act, 0);
 }
 
 static z52_view_result_t amw_delete_slots_on_event(
-    const z52_view_frame_t *frame, const z52_ui_action_t *act, void *ctx) {
-    (void)ctx;
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    const z52_ui_action_t *act, const void *cfg) {
+    (void)vs;
+    (void)cfg;
     return amw_slots_on_event_common(frame, act, 1);
 }
 
 static int amw_slots_on_commit_common(
-    const z52_view_frame_t *frame, const z52_view_commit_t *commit, void *ctx, int deleting) {
+    const z52_view_frame_t *frame, z52_view_commit_t *commit, const void *cfg, int deleting) {
     (void)frame;
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
+    const z52_asset_mgr_desc_t *desc = amw_active_desc(cfg);
     z52_ui_shared_ram_t *r = z52_ui_ram();
-    if (!w || !w->desc || !commit) return -1;
+    if (!desc || !commit) return Z52_COMMIT_ERR_REJECTED;
     uint32_t slot = commit->target_slot;
     int32_t rc = -1;
     if (deleting) {
-        if (!w->desc->delete_slot) return -1;
-        rc = w->desc->delete_slot(slot);
+        if (!desc->delete_slot) return Z52_COMMIT_ERR_REJECTED;
+        rc = desc->delete_slot(slot);
     } else {
-        if (!w->desc->import_file || r->am_selected_file >= r->am_file_count) return -1;
-        if (w->desc->option_count > 0u && (!w->desc->options || r->option_row >= w->desc->option_count)) return -1;
-        rc = w->desc->import_file(
+        if (!desc->import_file || r->am_selected_file >= r->am_file_count) return Z52_COMMIT_ERR_REJECTED;
+        if (desc->option_count > 0u && (!desc->options || r->option_row >= desc->option_count)) {
+            return Z52_COMMIT_ERR_REJECTED;
+        }
+        rc = desc->import_file(
             &r->dir_items[r->am_selected_file],
             r->am_drive,
             slot,
-            w->desc->option_count ? w->desc->options[r->option_row].value : 0u);
+            desc->option_count ? desc->options[r->option_row].value : 0u);
     }
     char num[12];
     const z52_bilingual_text_t *prefix = rc
@@ -513,27 +618,33 @@ static int amw_slots_on_commit_common(
     if (rc < 0) z52_ui_strlcat(r->am_status, "-", sizeof(r->am_status));
     z52_ui_fmt_u32(num, sizeof(num), rc ? (rc < 0 ? 0u - (uint32_t)rc : (uint32_t)rc) : slot, 2u);
     z52_ui_strlcat(r->am_status, num, sizeof(r->am_status));
-    r->am_pop_to_home = 1u;
-    return 0;
+    if (rc != 0) {
+        /* Uncommitted failure stays on current slots page so user can inspect or retry */
+        return Z52_COMMIT_ERR_REJECTED;
+    }
+    commit->post_nav           = Z52_NAV_POP_TO;
+    commit->pop_target_binding = r->am_home_binding;
+    commit->pop_target_gen     = r->am_home_page_gen;
+    return Z52_COMMIT_OK;
 }
 
 static int amw_import_slots_on_commit(
-    const z52_view_frame_t *frame, const z52_view_commit_t *commit, void *ctx) {
-    return amw_slots_on_commit_common(frame, commit, ctx, 0);
+    const z52_view_frame_t *frame, z52_view_commit_t *commit, const void *cfg) {
+    return amw_slots_on_commit_common(frame, commit, cfg, 0);
 }
 
 static int amw_delete_slots_on_commit(
-    const z52_view_frame_t *frame, const z52_view_commit_t *commit, void *ctx) {
-    return amw_slots_on_commit_common(frame, commit, ctx, 1);
+    const z52_view_frame_t *frame, z52_view_commit_t *commit, const void *cfg) {
+    return amw_slots_on_commit_common(frame, commit, cfg, 1);
 }
 
 static const char *amw_slots_format_row_common(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *ctx, int deleting) {
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg, int deleting) {
     (void)frame;
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
+    const z52_asset_mgr_desc_t *desc = amw_active_desc(cfg);
     z52_ui_shared_ram_t *r = z52_ui_ram();
-    if (!w || !w->desc || row >= r->count) return "";
+    if (!desc || row >= r->count) return "";
     uint32_t slot = r->slots[row];
     int confirm = (vs && vs->edit.mode == Z52_VIEW_EDIT_CONFIRM && vs->edit.target_slot == slot);
     char name[32] = {0};
@@ -547,8 +658,8 @@ static const char *amw_slots_format_row_common(
     } else if (!deleting && slot == r->new_slot) {
         z52_ui_strlcat(buf, z52_ui_tr(&k_str_new_slot, lang), cap);
     } else {
-        if (w->desc->get_slot_info) {
-            w->desc->get_slot_info(slot, name, sizeof(name));
+        if (desc->get_slot_info) {
+            desc->get_slot_info(slot, name, sizeof(name));
         }
         z52_ui_strlcat(buf, "    ", cap);
         z52_ui_strlcat(buf, name, cap);
@@ -558,69 +669,78 @@ static const char *amw_slots_format_row_common(
 
 static const char *amw_import_slots_format_row(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *ctx) {
-    return amw_slots_format_row_common(vs, frame, row, lang, buf, cap, ctx, 0);
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
+    return amw_slots_format_row_common(vs, frame, row, lang, buf, cap, cfg, 0);
 }
 
 static const char *amw_delete_slots_format_row(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *ctx) {
-    return amw_slots_format_row_common(vs, frame, row, lang, buf, cap, ctx, 1);
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
+    return amw_slots_format_row_common(vs, frame, row, lang, buf, cap, cfg, 1);
 }
 
 static void amw_import_slots_build_snapshot(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t lang, const void *ctx, z52_ui_view_snapshot_t *out) {
-    (void)vs;
+    uint32_t lang, const void *cfg, z52_ui_view_snapshot_t *out) {
     z52_ui_shared_ram_t *r = z52_ui_ram();
-    out->title = z52_ui_tr(&k_str_save_slot, lang);
+    uint16_t cnt = frame ? frame->item_count : 0u;
+    out->title = (vs && frame && vs->status_page_gen == frame->page_gen && r->am_status[0])
+        ? r->am_status
+        : z52_ui_tr(&k_str_save_slot, lang);
     if (frame && frame->item_count <= 6u && r->am_selected_file < r->am_file_count) {
-        amw_file_label(r->dir_items[r->am_selected_file].name, r->subtitle_buf, sizeof(r->subtitle_buf));
+        z52_ui_file_picker_format_name(r->dir_items[r->am_selected_file].name, r->subtitle_buf, sizeof(r->subtitle_buf));
         out->subtitle = r->subtitle_buf;
     } else {
         out->subtitle = NULL;
     }
-    out->row_count = frame ? frame->item_count : 0u;
-    out->cursor = frame ? frame->row : 0u;
-    out->checked_row = -1;
-    out->stays_on_pick = 1u;
-    out->intercepts_back = 1u;
-    out->intercepts_dial = 0u;
-    out->show_chevrons = 0u;
-    out->format_row = amw_import_slots_format_row;
-    out->row_ctx = ctx;
+    out->row_count       = cnt;
+    out->cursor          = frame ? frame->row : 0u;
+    out->checked_row     = -1;
+    out->input_caps      = Z52_UI_CAP_STAY_ON_PICK | Z52_UI_CAP_BACK | (cnt == 0u ? Z52_UI_CAP_READONLY : 0u);
+    out->show_chevrons   = 0u;
+    out->all_disabled    = (cnt == 0u) ? 1u : 0u;
+    out->format_row      = amw_import_slots_format_row;
+    out->is_row_disabled = NULL;
+    out->get_row_bar     = NULL;
+    out->row_cfg         = cfg;
 }
 
 static void amw_delete_slots_build_snapshot(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t lang, const void *ctx, z52_ui_view_snapshot_t *out) {
-    (void)vs;
-    out->title = z52_ui_tr(&k_str_del_library, lang);
-    out->subtitle = (frame && frame->item_count <= 6u) ? z52_ui_tr(&k_str_sel_del_slot, lang) : NULL;
-    out->row_count = frame ? frame->item_count : 0u;
-    out->cursor = frame ? frame->row : 0u;
-    out->checked_row = -1;
-    out->stays_on_pick = 1u;
-    out->intercepts_back = 1u;
-    out->intercepts_dial = 0u;
-    out->show_chevrons = 0u;
-    out->format_row = amw_delete_slots_format_row;
-    out->row_ctx = ctx;
+    uint32_t lang, const void *cfg, z52_ui_view_snapshot_t *out) {
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    uint16_t cnt = frame ? frame->item_count : 0u;
+    out->title = (vs && frame && vs->status_page_gen == frame->page_gen && r->am_status[0])
+        ? r->am_status
+        : z52_ui_tr(&k_str_del_library, lang);
+    out->subtitle        = (frame && frame->item_count <= 6u) ? z52_ui_tr(&k_str_sel_del_slot, lang) : NULL;
+    out->row_count       = cnt;
+    out->cursor          = frame ? frame->row : 0u;
+    out->checked_row     = -1;
+    out->input_caps      = Z52_UI_CAP_STAY_ON_PICK | Z52_UI_CAP_BACK | (cnt == 0u ? Z52_UI_CAP_READONLY : 0u);
+    out->show_chevrons   = 0u;
+    out->all_disabled    = (cnt == 0u) ? 1u : 0u;
+    out->format_row      = amw_delete_slots_format_row;
+    out->is_row_disabled = NULL;
+    out->get_row_bar     = NULL;
+    out->row_cfg         = cfg;
 }
 
 static const z52_widget_page_t k_am_import_slots_page = {
     .base = {
-        .feature_id = 0u,
-        .page_id = 13u,
-        .flags = Z52_VIEW_PAGE_F_CARD_BOUND,
-        .viewport_rows = 6u,
-        .on_enter = amw_import_slots_on_enter,
-        .on_pause = NULL,
-        .on_resume = NULL,
-        .on_exit = NULL,
-        .on_refresh = NULL,
-        .on_event = amw_import_slots_on_event,
-        .on_commit = amw_import_slots_on_commit,
+        .flags            = Z52_VIEW_PAGE_F_CARD_BOUND,
+        .viewport_rows    = 6u,
+        .on_enter         = amw_import_slots_on_enter,
+        .on_pause         = NULL,
+        .on_resume        = NULL,
+        .on_exit          = NULL,
+        .on_refresh       = NULL,
+        .on_event         = amw_import_slots_on_event,
+        .on_preview       = NULL,
+        .on_cancel        = NULL,
+        .on_commit        = amw_import_slots_on_commit,
+        .on_retry_save    = NULL,
+        .get_state_ver    = NULL,
         .resolve_item_row = NULL,
     },
     .build_snapshot = amw_import_slots_build_snapshot,
@@ -628,25 +748,27 @@ static const z52_widget_page_t k_am_import_slots_page = {
 
 static const z52_widget_page_t k_am_delete_slots_page = {
     .base = {
-        .feature_id = 0u,
-        .page_id = 14u,
-        .flags = Z52_VIEW_PAGE_F_CARD_BOUND,
-        .viewport_rows = 6u,
-        .on_enter = amw_delete_slots_on_enter,
-        .on_pause = NULL,
-        .on_resume = NULL,
-        .on_exit = NULL,
-        .on_refresh = NULL,
-        .on_event = amw_delete_slots_on_event,
-        .on_commit = amw_delete_slots_on_commit,
+        .flags            = Z52_VIEW_PAGE_F_CARD_BOUND,
+        .viewport_rows    = 6u,
+        .on_enter         = amw_delete_slots_on_enter,
+        .on_pause         = NULL,
+        .on_resume        = NULL,
+        .on_exit          = NULL,
+        .on_refresh       = NULL,
+        .on_event         = amw_delete_slots_on_event,
+        .on_preview       = NULL,
+        .on_cancel        = NULL,
+        .on_commit        = amw_delete_slots_on_commit,
+        .on_retry_save    = NULL,
+        .get_state_ver    = NULL,
         .resolve_item_row = NULL,
     },
     .build_snapshot = amw_delete_slots_build_snapshot,
 };
 
-const char *z52_widget_am_parent_value(const void *ctx, uint32_t lang, char *buf, uint32_t cap) {
+const char *z52_widget_am_parent_value(const void *cfg, uint32_t lang, char *buf, uint32_t cap) {
     (void)lang;
-    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)ctx;
+    const z52_widget_asset_mgr_t *w = (const z52_widget_asset_mgr_t *)cfg;
     if (!w || !w->desc || !buf || cap == 0u) return "";
     char num[8];
     z52_ui_fmt_u32(num, sizeof(num), amw_count_occupied(w->desc), 1u);
@@ -656,4 +778,3 @@ const char *z52_widget_am_parent_value(const void *ctx, uint32_t lang, char *buf
     z52_ui_strlcat(buf, num, cap);
     return buf;
 }
-

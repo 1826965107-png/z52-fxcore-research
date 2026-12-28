@@ -78,6 +78,7 @@ class VideoLogLutFeature(Feature):
                 after_stock_row=7,
                 category="video",
                 target="video",
+                uses_ui_pool=True,
             ),
         ]
 

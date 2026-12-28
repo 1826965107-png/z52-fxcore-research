@@ -29,23 +29,39 @@ description: >-
 ## 2. 常用启动与注入流程
 
 > **环境与无密钥构建**：首次使用需先运行 `./qemu/setup_qemu.sh` 准备外部 `z52-qemu` 二进制。无 `local/keys_backup/` 时，只要具备 `local/unpacked_z52/eg2270_0120i0.bi`，即可通过 `python3 patch.py --build-loader --profile debug --eg-only`（或静态 `--preset full --eg-only`）直接产出 QEMU 所需的 `eg2270_*.bi` 与 `loader_manifest.json`，再正常执行 `--build-patch`。
+> **`--raw` 为可选参数**：`--raw build/colorchecker.raw --color-pipe auto` 仅图像/色彩管线测试需要；纯菜单/UI/PTP 回归**不要传 `--raw`**（若未预先生成该文件会导致 QEMU 启动即退出）。
 
-### A. 静态单包冒烟截屏
+### A. Python 自动化回归最小模板（首选）
+
+```python
+from pathlib import Path
+from tools.qemu_harness import QemuSession, inject_mailbox, vfs_stage_files
+
+with QemuSession(Path("build/loader_debug/eg2270_loader.bi"), log_path=Path("/tmp/z52_run.log")) as sess:
+    q = sess.qmp
+    inject_mailbox(b"Z52/WL.PATCH", Path("build/sd_card_debug/Z52/WL.PATCH").read_bytes(), qmp=q)
+    st = q.wait_loader("OK", timeout=20.0)        # 返回键: loaded, status, tick_cnt, hook_cnt, probe_ticks, done
+    ms = q.enter_menu()                           # 首按 menu 默认落上次记忆页（如 0x01A），ms 为 MenuState(ms.page, ms.row)
+    q.navigate_menu([(ms.page, 21), (0x0BC, None)])
+    q.touch(400, 285)                             # QMP I2C 触控点选并自动释放 'up'
+    # 如需改客体 u32（如切中文 FW_UI_LANG_VA=8）：gdb_write_u32("127.0.0.1", 1234, addr, val, qmp=q)
+    # 如需 QSD2 虚拟文件，按 runtime/codecs/*.h 精确头结构构造后调用 vfs_stage_files({...}, qmp=q)
+```
+
+### B. 静态单包冒烟截屏
 
 ```bash
 ./qemu/run_z52.sh --fw build/full/eg2270_full.bi \
-  --raw build/colorchecker.raw --color-pipe auto \
   --headless --wake-hud --timeout 40 --out-png /tmp/z52.png
 ```
 
-### B. 常驻 Loader 动态注入（`WL.PATCH` + `QSD2`，手工双终端）
+### C. 常驻 Loader 动态注入（`WL.PATCH` + `QSD2`，手工双终端）
 
 > **同档配对**：开发期默认 `--profile debug` 使用 `build/loader_debug/` + `build/sd_card_debug/Z52/WL.PATCH`；`--profile release` 使用 `build/loader/` + `build/sd_card/Z52/WL.PATCH`。下例以 `debug` 档为例：
 
-1. 启动前确认无残留 QEMU 实例；后台或另一终端启动 Loader：
+1. 启动前确认无残留 QEMU 实例；后台或另一终端启动 Loader（需测色彩再追加 `--raw build/colorchecker.raw --color-pipe auto`）：
    ```bash
-   ./qemu/run_z52.sh --fw build/loader_debug/eg2270_loader.bi \
-     --raw build/colorchecker.raw --color-pipe auto -display none -s
+   ./qemu/run_z52.sh --fw build/loader_debug/eg2270_loader.bi -display none -s
    ```
 2. 启动判据：等待 `z52_run.log` 出现 `"direct input (live view)"` 后再留约 `3.5s`（Python 脚本直接用 `q.wait_liveview()`）。
 3. 注入并核验 Loader 状态（确认 `loaded=true`、`abi_version=3`、`profile` 与构建档案一致、`last_status="OK"`）：
@@ -62,7 +78,8 @@ description: >-
 
 ## 3. 状态驱动导航与超时诊断
 
-- **禁止盲发定时按键**：始终按状态推进——用 `wait_liveview()`、`wait_menu_page(page)`、`wait_cursor(page, row)`、`navigate_menu(path)`、`press_and_verify(key, verify)`、`wait_screen_stable(out_png, ...)`。
+- **禁止盲发定时按键**：始终按状态推进——用 `wait_liveview()`、`enter_menu()`、`wait_menu_page(page)`、`wait_cursor(page, row)`、`navigate_menu(path)`、`press_and_verify(key, verify)`、`touch(x, y)`、`wait_screen_stable(out_png, ...)`。
+- **警惕 NVRAM 持久化与首屏记忆**：QEMU 跨次运行会保留 NVRAM 设置与上次菜单位置（开机首次按 `menu` 通常直接进入 `0x01A` 而非 `0x001`）。回归脚本应断言**相对变化**（如 `staged != orig`、`commits == prev + 1`），不要硬编码初始开关值（如假定初始必为 `0`）；挂载 `QSD2` 资产文件（`.ZPL`/`.ZVL`/`.ZSM`）时必须严格对照 `runtime/codecs/` 头结构体打包，禁手猜偏移。
 - **多步截屏**：持续交互请用 QMP `screendump`（`q.snap()` / `out_png=`），`scanout-dump` 仅在首次扫描输出写盘一次。
 - **超时处理（严禁盲目重试）**：
   1. 画面等待超时会自动保存同名 `.timeout.png`（或 `RUN_DIR/last_timeout.png`）；

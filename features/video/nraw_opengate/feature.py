@@ -245,6 +245,7 @@ class NrawOpengateFeature(Feature):
                 category="video",
                 target="video",
                 on_parent_refresh_fn="z52_nraw_video_menu_refresh",
+                uses_ui_pool=True,
             ),
         ]
 

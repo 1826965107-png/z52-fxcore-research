@@ -127,6 +127,7 @@ class PhotoFxFeature(Feature):
                 after_stock_row=16,
                 category="photo",
                 target="photo",
+                uses_ui_pool=True,
             ),
             PageSpec(
                 id="photo_fx_grain",
@@ -139,6 +140,7 @@ class PhotoFxFeature(Feature):
                 after_stock_row=16,
                 category="photo",
                 target="photo",
+                uses_ui_pool=True,
             ),
         ]
 

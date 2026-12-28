@@ -125,7 +125,7 @@ class Frame:
 class GdbSession:
     """Minimal QEMU GDB RSP (-s) memory read/write session."""
 
-    def __init__(self, host: str, port: int, timeout: float = 10.0) -> None:
+    def __init__(self, host: str = "127.0.0.1", port: int = 1234, timeout: float = 10.0) -> None:
         self.s = socket.create_connection((host, port), timeout=timeout)
         self._buf = b""
         self.s.sendall(b"+")
@@ -192,10 +192,17 @@ class GdbSession:
                 raise RuntimeError(f"GDB memory write failed at {addr + off:#x}: {reply!r}")
 
 
-def gdb_write_u32(host: str, port: int, addr: int, val: int) -> None:
-    """Write a little-endian uint32 to guest virtual memory via QEMU GDB RSP (-s)."""
+def gdb_write_u32(
+    host: str, port: int, addr: int, val: int, *, qmp: Z52Qmp | None = None
+) -> None:
+    """Write a little-endian uint32 to guest virtual memory via QEMU GDB RSP (-s).
+
+    When ``qmp`` is provided, automatically resumes QEMU via ``qmp.ensure_running()``.
+    """
     with GdbSession(host, port) as gdb:
         gdb.write_bytes(addr, val.to_bytes(4, "little"))
+    if qmp is not None:
+        qmp.ensure_running()
 
 
 class Z52Qmp:
@@ -360,6 +367,30 @@ class Z52Qmp:
             finally:
                 self.cmd("qom-set", {"path": "/machine", "property": "mcu-keys", "value": ""})
             time.sleep(delay)
+
+    def touch(self, x: int, y: int, *, hold: float = 0.20, delay: float = 0.25) -> None:
+        """Tap LCD coordinate (x, y) via QMP I2C touch and always release ('up')."""
+        self.cmd("qom-set", {"path": "/machine", "property": "touch", "value": f"{int(x)}:{int(y)}"})
+        try:
+            time.sleep(hold)
+        finally:
+            self.cmd("qom-set", {"path": "/machine", "property": "touch", "value": "up"})
+        time.sleep(delay)
+
+    def enter_menu(self, *, timeout: float = 12.0) -> MenuState:
+        """Ensure camera is in a menu (press 'menu' if in LiveView) and return its MenuState."""
+        state = self.menu_state()
+        if state is not None:
+            return state
+        self.key("menu")
+        deadline = time.monotonic() + timeout
+        while True:
+            state = self.menu_state()
+            if state is not None:
+                return state
+            if time.monotonic() >= deadline:
+                raise TimeoutError("Timed out waiting to enter any menu page after 'menu' key")
+            time.sleep(0.15)
 
     def _capture(self) -> Frame:
         ppm = self._run_dir() / "live_snap.ppm"
@@ -582,7 +613,7 @@ class Z52Qmp:
             time.sleep(0.15)
         return False
 
-    def wait_loader(self, expect: str, timeout: float = 35.0) -> dict:
+    def wait_loader(self, expect: str = "OK", timeout: float = 35.0) -> dict:
         t0 = time.monotonic()
         st: dict = {}
         while time.monotonic() - t0 < timeout:

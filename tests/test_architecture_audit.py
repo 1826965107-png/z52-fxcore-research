@@ -1,6 +1,7 @@
 """Comprehensive regression tests for Loader boundary, persistence, N-RAW safe save, and module isolation."""
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 import tempfile
@@ -546,6 +547,7 @@ class TestModuleIsolationAndPresets(unittest.TestCase):
             "ListWidget",
             "FilePickerWidget",
             "AssetManagerWidget",
+            "InfoViewerWidget",
         }
         offenders: list[str] = []
         for path in sorted((ROOT / "features").rglob("*.py")):
@@ -565,6 +567,30 @@ class TestModuleIsolationAndPresets(unittest.TestCase):
         arena_h = (ROOT / "runtime" / "services" / "z52_arena.h").read_text(encoding="utf-8")
         for forbidden in ("z52_ui_", "z52_menu_", "z52_view_stack", "z52_widgets", "fw_api.h"):
             self.assertNotIn(forbidden, arena_h)
+
+        # runtime/ui/z52_ui_memory.{h,c} must stay cleanly below ViewStack/Widgets/MenuKit/FW
+        for fname in ("z52_ui_memory.h", "z52_ui_memory.c"):
+            txt = (ROOT / "runtime" / "ui" / fname).read_text(encoding="utf-8")
+            for forbidden in ("z52_view_stack", "z52_widgets", "z52_menu_kit", "fw_api.h"):
+                self.assertNotIn(forbidden, txt, f"{fname} must not depend on {forbidden}")
+
+        # Legacy pre-v4 UI shims and dead fields must stay completely deleted (zero compatibility forwarding)
+        for rel_p, legacy_syms in (
+            ("runtime/ui/z52_ui_kit.h", ("am_pop_to_home", "z52_ui_format_bar", "title_buf", "bar_window")),
+            ("runtime/ui/z52_ui_kit.c", ("z52_ui_format_bar",)),
+            ("runtime/ui/z52_widgets.h", ("z52_widget_post_dispatch", "stays_on_pick", "intercepts_back", "intercepts_dial", "row_ctx")),
+            ("runtime/ui/z52_widgets.c", ("z52_widget_post_dispatch",)),
+            ("runtime/ui/z52_menu_kit.c", ("z52_menu_ev_ok_exit", "z52_widget_post_dispatch", "menu_bind_utf8")),
+            ("runtime/ui/z52_view_stack.c", ("vs_zero_bytes",)),
+            ("runtime/ui/widgets/asset_mgr.c", ("amw_file_label", "amw_rescan_files", "amw_format_sd_dir_subtitle")),
+            ("z52patch/menu_gen.py", ("z52_menu_ev_ok_exit", "z52_menu_ok_trans")),
+        ):
+            txt = (ROOT / rel_p).read_text(encoding="utf-8")
+            for sym in legacy_syms:
+                self.assertIsNone(
+                    re.search(rf"\b{re.escape(sym)}\b", txt),
+                    f"Legacy symbol {sym!r} must not remain in {rel_p}",
+                )
 
     def test_load_target_and_cli_target_flag(self) -> None:
         import sys
@@ -629,7 +655,16 @@ class TestModuleIsolationAndPresets(unittest.TestCase):
                     '#include "live_photo_internal.h"\nvoid z52_probe_lp(void) { (void)lp_state(); }\n',
                     [ROOT / "features" / "photo" / "live_photo"],
                 ),
+                (
+                    "z52_menu_kit.c",
+                    ROOT / "runtime" / "ui" / "z52_menu_kit.c",
+                    [td_p / "_menu_pool_stub"],
+                ),
             )
+            stub_dir = td_p / "_menu_pool_stub"
+            stub_dir.mkdir(parents=True, exist_ok=True)
+            (stub_dir / "z52_menu_gen.h").write_text("#define Z52_UI_MENU_USES_POOL 1u\n", encoding="utf-8")
+            (stub_dir / "z52_ram_slots.h").write_text("/* intentionally empty: missing Z52_RAM_UI_POOL_VA */\n", encoding="utf-8")
             for label, src_or_code, extra_inc in cases:
                 with self.subTest(src=label):
                     if isinstance(src_or_code, Path):

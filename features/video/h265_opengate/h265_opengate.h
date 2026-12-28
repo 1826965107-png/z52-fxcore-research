@@ -136,7 +136,7 @@ static inline volatile z52_h265_og_state_t *z52_h265_og_state(void) {
 void     z52_hv_init(void);
 void     z52_hv_tick(void);
 uint32_t z52_hv_menu_get(void);
-void     z52_hv_menu_pick(uint32_t idx);
+int      z52_hv_menu_pick(uint32_t idx);
 
 /* H.265 ROM hook callbacks, slots 70 through 77. */
 void z52_hv_resv_before(uint64_t *regs);

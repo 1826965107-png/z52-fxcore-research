@@ -621,7 +621,7 @@ uint32_t z52_hv_menu_get(void) {
                : Z52_H265_OG_OFF;
 }
 
-void z52_hv_menu_pick(uint32_t idx) {
+int z52_hv_menu_pick(uint32_t idx) {
     volatile z52_h265_og_state_t *st = z52_h265_og_state();
 
     hv_init_if_needed(st);
@@ -648,6 +648,7 @@ void z52_hv_menu_pick(uint32_t idx) {
     }
 
     (void)z52_setting_set_h265_opengate_mode(next);
+    return 0;
 }
 
 /* ---- LiveView compare and apply ---- */

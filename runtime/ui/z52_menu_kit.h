@@ -7,11 +7,12 @@
 #include "z52_widgets.h"
 
 /*
- * Native Nikon Z5 II Multi-Domain Menu Rendering & Event Adapter (v3 Batch 6b).
+ * Native Nikon Z5 II Multi-Domain Menu Rendering & Event Adapter (UI v4 Phase 3A-1).
  *
  * Pure read-only code module (ZERO writable .data/.bss, ZERO heap, ZERO libc).
- * All sub-page navigation, multi-layer push/pop, in-place confirmation, and
- * bilingual formatting are driven uniformly by z52_view_stack_t + z52_widget_page_t.
+ * All sub-page navigation, multi-layer push/pop, in-place staged editing,
+ * confirmation, and bilingual formatting are driven uniformly by
+ * z52_view_stack_t + per-frame z52_page_binding_t + z52_ui_mem_t.
  *
  * Domain-isolated leaf sub-pages:
  *   - Photo Shooting Menu (0x01A)         -> Photo leaf sub-page 0x0BC
@@ -41,35 +42,34 @@ struct z52_nav {
 #define Z52_SUB_DOMAIN_SETUP        3u /* 0x2D7 */
 #define Z52_SUB_DOMAIN_COUNT        4u
 
-/* Uniform declarative menu entry descriptor (ZERO kind= or feature-specific fields) */
+/* Uniform declarative menu entry descriptor (binds single RO root_binding) */
 typedef struct z52_menu_entry {
-    z52_bilingual_text_t     title;
-    uint32_t                 target;
-    uint32_t                 sub_domain;
-    uint32_t                 parent_item_id;
-    uint32_t                 opt_item_base;
-    uint32_t                 label_slot;
-    uint32_t                 value_slot;
-    uint32_t                 capacity;       /* allocated sub-page widget row capacity */
-    uint32_t                 row_slot_base;  /* dynamic text slot base for sub-page rows */
-    uint8_t                  has_subtitle;   /* 1 if sub-page uses 5-element subtitle layout */
-    uint8_t                  _pad[3];
-    const uint32_t         (*sub_items)[11];
-    const z52_widget_page_t *root_page;
-    const void              *page_ctx;
-    const char            *(*format_parent_value)(const void *ctx, uint32_t lang, char *buf, uint32_t cap);
-    void                   (*on_parent_refresh)(void *window);
+    z52_bilingual_text_t      title;
+    uint32_t                  target;
+    uint32_t                  sub_domain;
+    uint32_t                  parent_item_id;
+    uint32_t                  opt_item_base;
+    uint32_t                  label_slot;
+    uint32_t                  value_slot;
+    uint32_t                  capacity;       /* allocated sub-page widget row capacity */
+    uint32_t                  row_slot_base;  /* dynamic text slot base for sub-page rows */
+    uint8_t                   has_subtitle;   /* 0=plain, 1=top subtitle, 2=panel footer */
+    uint8_t                   _pad[3];
+    const uint32_t          (*sub_items)[11];
+    const z52_page_binding_t *root_binding;   /* Per-frame RO PageBinding for root layer */
+    const char             *(*format_parent_value)(const void *cfg, uint32_t lang, char *buf, uint32_t cap);
+    void                    (*on_parent_refresh)(void *window);
 } z52_menu_entry_t;
 
 static inline volatile z52_menu_state_t *z52_menu_state(void) {
     return &z52_core_ram()->menu;
 }
 
-void z52_menu_refresh_all_texts(void);
-void z52_menu_bind_utf8(void *w, uint32_t slot);
-void z52_menu_set_label(const char *text, uint32_t slot);
-void z52_menu_set_value(const char *short_text, uint32_t slot);
-void z52_menu_set_title(const char *text, uint32_t slot);
-int  z52_menu_query_row_bar(uint32_t row, z52_ui_row_bar_t *out);
+void     z52_menu_refresh_all_texts(void);
+void     z52_menu_bind_utf8(void *w, uint32_t slot);
+void     z52_menu_set_label(const char *text, uint32_t slot);
+void     z52_menu_set_value(const char *short_text, uint32_t slot);
+void     z52_menu_set_title(const char *text, uint32_t slot);
+int      z52_menu_query_row_bar(uint32_t row, z52_ui_row_bar_t *out);
 
 #endif /* Z52_MENU_KIT_H */

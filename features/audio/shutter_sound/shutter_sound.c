@@ -463,8 +463,8 @@ void z52_shutter_sound_menu_open(void) {
     z52_ui_pager_open(&k_shutter_pager);
 }
 
-void z52_shutter_sound_menu_pick(uint32_t row) {
-    z52_ui_pager_pick(&k_shutter_pager, row);
+int z52_shutter_sound_menu_pick(uint32_t row) {
+    return z52_ui_pager_pick(&k_shutter_pager, row);
 }
 
 const char *z52_shutter_sound_menu_option_label(uint32_t row) {

@@ -23,12 +23,16 @@ from .ui_schema import (
     AssetManagerWidget,
     ChoiceWidget,
     FilePickerWidget,
+    InfoViewerWidget,
     ListWidget,
     PageSpec,
     PageTreeAnalysis,
+    PanelRowSpec,
     PanelWidget,
+    SubPageSpec,
     Text,
     ToggleWidget,
+    WidgetSpec,
     analyze_page_tree,
 )
 
@@ -243,6 +247,7 @@ def allocate_menu_items(
             "row_slot_pool": analysis.row_slot_pool,
             "row_slot_base": analysis.row_slot_base,
             "uses_bars": analysis.uses_bars,
+            "uses_ui_pool": analysis.uses_ui_pool,
             "id": spec.id,
             "title": spec.title.en,
             "title_zh": spec.title.zh,
@@ -362,6 +367,13 @@ def _extract_stock_menu_tables(
     for dom in used_domains:
         dm = sub_domains_map[dom]
         require(u64(dm["entry_ptr_va"]) == fw_funcs[dm["fw_entry_key"]], f"Unexpected {dom} sub-page entry handler")
+        if "exit_ptr_va" in dm and "fw_exit_key" in dm:
+            require(u64(dm["exit_ptr_va"]) == fw_funcs[dm["fw_exit_key"]], f"Unexpected {dom} sub-page exit handler")
+    if hasattr(fw_data, "MENU_APP_ON_STOP_PTR_VA") and "fw_menu_app_on_stop" in fw_funcs:
+        require(
+            u64(fw_data.MENU_APP_ON_STOP_PTR_VA) == fw_funcs["fw_menu_app_on_stop"],  # type: ignore[attr-defined]
+            "Unexpected MenuApp->on_stop handler",
+        )
     sub_ev0 = u64(fw_data.STOCK_SUB_EVENTS)  # type: ignore[attr-defined]
     canonical_sub_tr = read_event_table(img, sub_ev0)
     canonical_ok_fn = fw_funcs["fw_sub_ok"]
@@ -370,6 +382,38 @@ def _extract_stock_menu_tables(
         f"Expected stock OK handler {canonical_ok_fn:#x} on canonical sub-page 0x114",
     )
     return elements, sub_item0, target_stock_tables, canonical_sub_tr, canonical_ok_fn
+
+
+def _fnv1a_nonzero_u32(s: str) -> int:
+    h = 0x811C9DC5
+    for b in s.encode("utf-8"):
+        h = ((h ^ b) * 0x01000193) & 0xFFFFFFFF
+    return h if h != 0 else 1
+
+
+def _collect_reachable_widgets(pspec: PageSpec) -> list[tuple[str, Text, WidgetSpec, bool]]:
+    """Return all reachable (node_id, title, widget, uses_ui_pool) in root-first order."""
+    sub_by_id: dict[str, SubPageSpec] = {sp.id: sp for sp in pspec.subpages}
+    out: list[tuple[str, Text, WidgetSpec, bool]] = []
+    seen: set[int] = set()
+
+    def _walk(nid: str, title: Text, w: WidgetSpec, upool: bool) -> None:
+        key = id(w)
+        if key in seen:
+            return
+        seen.add(key)
+        out.append((nid, title, w, upool))
+        if isinstance(w, PanelWidget):
+            for row in w.rows:
+                if row.kind == "subpage" and row.sub_page is not None:
+                    child = row.sub_page if isinstance(row.sub_page, SubPageSpec) else sub_by_id[row.sub_page]
+                    _walk(child.id, child.title, child.widget, child.uses_ui_pool)
+        elif isinstance(w, FilePickerWidget) and w.next_page is not None:
+            child = w.next_page if isinstance(w.next_page, SubPageSpec) else sub_by_id[w.next_page]
+            _walk(child.id, child.title, child.widget, child.uses_ui_pool)
+
+    _walk(pspec.id, pspec.title, pspec.widget, pspec.uses_ui_pool)
+    return out
 
 
 def _emit_callback_declarations(page_specs: Sequence[PageSpec], allocated: Sequence[dict]) -> list[str]:
@@ -382,48 +426,78 @@ def _emit_callback_declarations(page_specs: Sequence[PageSpec], allocated: Seque
             lines.append(decl)
 
     for pspec in page_specs:
-        w = pspec.widget
-        if isinstance(w, (ChoiceWidget, ToggleWidget)):
-            _decl(w.get_fn, f"extern uint32_t    {w.get_fn}(void);")
-            _decl(w.pick_fn, f"extern void        {w.pick_fn}(uint32_t idx);")
-            if isinstance(w, ChoiceWidget) and w.get_short_label_fn:
-                _decl(w.get_short_label_fn, f"extern const char *{w.get_short_label_fn}(uint32_t idx);")
-        elif isinstance(w, PanelWidget):
-            _decl(w.get_fn, f"extern uint32_t    {w.get_fn}(void);")
-            if w.get_short_label_fn:
-                _decl(w.get_short_label_fn, f"extern const char *{w.get_short_label_fn}(uint32_t val);")
-            for row in w.rows:
-                if row.kind == "subpage":
-                    if row.sub_page is not None:
-                        raise NotImplementedError(
-                            f"Declarative PanelRowSpec.sub_page C descriptor emission for "
-                            f"'{pspec.id}.{row.id}' lands in C3 (PageBinding)"
-                        )
-                    _decl(row.sub_page_sym, f"extern const z52_widget_page_t {row.sub_page_sym};")
+        for _nid, _title, w, _up in _collect_reachable_widgets(pspec):
+            if isinstance(w, (ChoiceWidget, ToggleWidget)):
+                _decl(w.get_fn, f"extern uint32_t    {w.get_fn}(void);")
+                _decl(w.pick_fn, f"extern int         {w.pick_fn}(uint32_t idx);")
+                if isinstance(w, ChoiceWidget) and w.get_short_label_fn:
+                    _decl(w.get_short_label_fn, f"extern const char *{w.get_short_label_fn}(uint32_t idx);")
+            elif isinstance(w, PanelWidget):
+                _decl(w.get_fn, f"extern uint32_t    {w.get_fn}(void);")
+                if w.get_short_label_fn:
+                    _decl(w.get_short_label_fn, f"extern const char *{w.get_short_label_fn}(uint32_t val);")
+                for row in w.rows:
+                    if row.kind == "subpage":
+                        if row.sub_page_sym:
+                            _decl(row.sub_page_sym, f"extern const z52_page_binding_t {row.sub_page_sym};")
+                    elif row.kind == "number":
+                        _decl(row.get_fn, f"extern int32_t     {row.get_fn}(void);")
+                        _decl(row.set_fn, f"extern int         {row.set_fn}(int32_t val);")
+                        if row.format_val_fn:
+                            _decl(
+                                row.format_val_fn,
+                                f"extern const char *{row.format_val_fn}(int32_t val, uint32_t lang, char *buf, uint32_t cap);",
+                            )
+                    elif row.kind == "action":
+                        _decl(row.action_fn, f"extern int         {row.action_fn}(void);")
+                        if row.is_busy_fn:
+                            _decl(row.is_busy_fn, f"extern uint8_t     {row.is_busy_fn}(void);")
+                    elif row.kind == "info":
+                        pass
+                    else:
+                        _decl(row.get_fn, f"extern uint32_t    {row.get_fn}(void);")
+                        _decl(row.set_fn, f"extern int         {row.set_fn}(uint32_t val);")
                     if row.value_label_fn:
                         _decl(
                             row.value_label_fn,
                             f"extern const char *{row.value_label_fn}(uint32_t lang, char *buf, uint32_t cap);",
                         )
-                else:
-                    _decl(row.get_fn, f"extern uint32_t    {row.get_fn}(void);")
-                    _decl(row.set_fn, f"extern void        {row.set_fn}(uint32_t val);")
-                if row.is_disabled_fn:
-                    _decl(row.is_disabled_fn, f"extern uint8_t     {row.is_disabled_fn}(void);")
-        elif isinstance(w, ListWidget):
-            _decl(w.get_fn, f"extern uint32_t    {w.get_fn}(void);")
-            _decl(w.pick_fn, f"extern void        {w.pick_fn}(uint32_t row);")
-            _decl(w.on_open_fn, f"extern void        {w.on_open_fn}(void);")
-            _decl(w.get_option_label_fn, f"extern const char *{w.get_option_label_fn}(uint32_t row);")
-            _decl(w.get_short_label_fn, f"extern const char *{w.get_short_label_fn}(uint32_t val);")
-        elif isinstance(w, AssetManagerWidget):
-            _decl(w.desc_sym, f"extern const z52_asset_mgr_desc_t {w.desc_sym};")
-        elif isinstance(w, FilePickerWidget):
-            raise NotImplementedError(
-                f"FilePickerWidget C descriptor emission for '{pspec.id}' lands in C3/C5"
-            )
-        else:
-            raise TypeError(f"Unsupported widget type on '{pspec.id}': {type(w)!r}")
+                    if row.is_disabled_fn:
+                        _decl(row.is_disabled_fn, f"extern uint8_t     {row.is_disabled_fn}(void);")
+                    if row.enabled_if_fn:
+                        _decl(row.enabled_if_fn, f"extern uint8_t     {row.enabled_if_fn}(void);")
+                    if row.visible_if_fn:
+                        _decl(row.visible_if_fn, f"extern uint8_t     {row.visible_if_fn}(void);")
+                    if row.preview_fn:
+                        _decl(row.preview_fn, f"extern int         {row.preview_fn}(int32_t draft_val, uint32_t edit_gen);")
+                    if row.cancel_fn:
+                        _decl(row.cancel_fn, f"extern void        {row.cancel_fn}(uint32_t edit_gen);")
+                    if row.retry_save_fn:
+                        _decl(row.retry_save_fn, f"extern int         {row.retry_save_fn}(int32_t val);")
+                    if row.state_ver_fn:
+                        _decl(row.state_ver_fn, f"extern uint32_t    {row.state_ver_fn}(void);")
+            elif isinstance(w, ListWidget):
+                _decl(w.get_fn, f"extern uint32_t    {w.get_fn}(void);")
+                _decl(w.pick_fn, f"extern int         {w.pick_fn}(uint32_t row);")
+                _decl(w.on_open_fn, f"extern void        {w.on_open_fn}(void);")
+                _decl(w.get_option_label_fn, f"extern const char *{w.get_option_label_fn}(uint32_t row);")
+                _decl(w.get_short_label_fn, f"extern const char *{w.get_short_label_fn}(uint32_t val);")
+            elif isinstance(w, AssetManagerWidget):
+                _decl(w.desc_sym, f"extern const z52_asset_mgr_desc_t {w.desc_sym};")
+            elif isinstance(w, FilePickerWidget):
+                _decl(
+                    w.on_pick_fn,
+                    f"extern z52_view_result_t {w.on_pick_fn}"
+                    f"(uint32_t idx, const z52_fs_dir_item_t *item, char drive, const void *user_ctx);",
+                )
+            elif isinstance(w, InfoViewerWidget):
+                if w.get_text_fn:
+                    _decl(
+                        w.get_text_fn,
+                        f"extern const char *{w.get_text_fn}(uint32_t lang, char *buf, uint32_t cap);",
+                    )
+            else:
+                raise TypeError(f"Unsupported widget type on '{pspec.id}': {type(w)!r}")
         _decl(
             pspec.on_parent_refresh_fn,
             f"extern void        {pspec.on_parent_refresh_fn}(void *window);" if pspec.on_parent_refresh_fn else "",
@@ -559,38 +633,71 @@ def _emit_sub_transitions_and_elements(
 ) -> list[str]:
     stay_sub_tr = [(e, h, g, 0x6E2 if h == canonical_ok_fn else f) for (e, h, g, f) in canonical_sub_tr]
     panel_sub_tr: list[tuple[int, int, int, int]] = []
+    panel_edit_sub_tr: list[tuple[int, int, int, int]] = []
     for e, h, g, f in stay_sub_tr:
-        if e == 0x2AF:
-            panel_sub_tr.append((e, 0x3, 0, 0x6E2))
+        if e == 0x2AA:
+            # Browse mode keeps exact stock MENU (0x2AA -> 0x403bc83c -> 0x001) native close;
+            # Edit mode intercepts MENU (0x2AA -> z52_menu_panel_menu_custom -> 0x6E2) for 0-write cancel!
+            panel_sub_tr.append((e, h, g, f))
+            panel_edit_sub_tr.append((e, 0x8, 0, 0x6E2))
+        elif e == 0x2AB:
+            row = (e, 0x9, 0, 0x6E2)
+            panel_sub_tr.append(row)
+            panel_edit_sub_tr.append(row)
+        elif e == 0x2AF:
+            row = (e, 0x3, 0, 0x6E2)
+            panel_sub_tr.append(row)
+            panel_edit_sub_tr.append(row)
         elif e == 0x2B0:
-            panel_sub_tr.append((e, 0x4, 0, 0x6E2))
+            row = (e, 0x4, 0, 0x6E2)
+            panel_sub_tr.append(row)
+            panel_edit_sub_tr.append(row)
         elif e == 0x2B1:
-            panel_sub_tr.append((e, 0x6, 0, 0x6E2))
+            row = (e, 0x6, 0, 0x6E2)
+            panel_sub_tr.append(row)
+            panel_edit_sub_tr.append(row)
         elif e == 0x2B2:
-            panel_sub_tr.append((e, 0x7, 0, 0x6E2))
+            row = (e, 0x7, 0, 0x6E2)
+            panel_sub_tr.append(row)
+            panel_edit_sub_tr.append(row)
         elif e in (0x2C9, 0x2CB):
-            panel_sub_tr.append((e, 0x1, 0, 0x6E2))
+            row = (e, 0x1, 0, 0x6E2)
+            panel_sub_tr.append(row)
+            panel_edit_sub_tr.append(row)
         elif e in (0x2CA, 0x2CC):
-            panel_sub_tr.append((e, 0x2, 0, 0x6E2))
+            row = (e, 0x2, 0, 0x6E2)
+            panel_sub_tr.append(row)
+            panel_edit_sub_tr.append(row)
         elif e in (0x2B7, 0x2DA):
-            panel_sub_tr.append((e, 0x5, 0, 0x6E2))
+            row = (e, 0x5, 0, 0x6E2)
+            panel_sub_tr.append(row)
+            panel_edit_sub_tr.append(row)
         else:
             panel_sub_tr.append((e, h, g, f))
+            panel_edit_sub_tr.append((e, h, g, f))
+
+    panel_handler_map = {
+        canonical_ok_fn: "z52_menu_pick_custom",
+        0x1: "z52_menu_dial_dec_custom",
+        0x2: "z52_menu_dial_inc_custom",
+        0x3: "z52_menu_panel_up_custom",
+        0x4: "z52_menu_panel_down_custom",
+        0x5: "z52_menu_panel_ok_custom",
+        0x6: "z52_menu_panel_left_custom",
+        0x7: "z52_menu_panel_right_custom",
+        0x8: "z52_menu_panel_menu_custom",
+        0x9: "z52_menu_panel_back_custom",
+    }
 
     left_handler = next(h for e, h, g, f in stay_sub_tr if e == 0x2B1 and f == 0x6E3)
-    nested_sub_tr = [(e, h, g, 0x6E2 if h == left_handler else f) for (e, h, g, f) in stay_sub_tr]
+    nested_sub_tr = [
+        (e, left_handler, 0, 0x6E2) if e == 0x2AB else (e, h, g, 0x6E2 if h == left_handler else f)
+        for (e, h, g, f) in stay_sub_tr
+    ]
 
     lines: list[str] = [
         "",
-        "/* Canonical leaf sub-page OK transition table (0x2b2/0x2b7/0x2da -> z52_menu_pick_custom -> 0x6e3) */",
-        *emit_c_event_table(
-            "z52_menu_ok_trans",
-            canonical_sub_tr,
-            {canonical_ok_fn: "z52_menu_pick_custom"},
-            guard_2ae=guard_2ae,
-        ),
-        "",
-        "/* Stay-on-pick transition table (OK/Right/Touch stays on page; Left exits to parent) */",
+        "/* Stay-on-pick transition table (OK/Right/Touch routes to ViewStack; exits via 0x6e3 ONLY on Z52_VIEW_EVT_CLOSED) */",
         *emit_c_event_table(
             "z52_menu_stay_trans",
             stay_sub_tr,
@@ -598,20 +705,19 @@ def _emit_sub_transitions_and_elements(
             guard_2ae=guard_2ae,
         ),
         "",
-        "/* Parameter panel transition table (browse: Left exits, OK/Right edits/toggles/pushes; edit: L/R adjust, OK commits) */",
+        "/* Parameter panel browse transition table (stock MENU 0x2aa native close + dial 1st-click + BACK) */",
         *emit_c_event_table(
             "z52_menu_panel_trans",
             panel_sub_tr,
-            {
-                canonical_ok_fn: "z52_menu_pick_custom",
-                0x1: "z52_menu_dial_dec_custom",
-                0x2: "z52_menu_dial_inc_custom",
-                0x3: "z52_menu_panel_up_custom",
-                0x4: "z52_menu_panel_down_custom",
-                0x5: "z52_menu_panel_ok_custom",
-                0x6: "z52_menu_panel_left_custom",
-                0x7: "z52_menu_panel_right_custom",
-            },
+            panel_handler_map,
+            guard_2ae=guard_2ae,
+        ),
+        "",
+        "/* Parameter panel edit transition table (physical MENU 0x2aa / BACK 0x2ab 0-write cancel in place) */",
+        *emit_c_event_table(
+            "z52_menu_panel_edit_trans",
+            panel_edit_sub_tr,
+            panel_handler_map,
             guard_2ae=guard_2ae,
         ),
         "",
@@ -623,14 +729,14 @@ def _emit_sub_transitions_and_elements(
             guard_2ae=guard_2ae,
         ),
         "",
-        f"static const uint64_t z52_menu_ev_ok_exit[{list_capacity}] = {{",
-        *(["    Z52_FN(z52_menu_ok_trans),"] * list_capacity),
-        "};",
         f"static const uint64_t z52_menu_ev_stay[{list_capacity}] = {{",
         *(["    Z52_FN(z52_menu_stay_trans),"] * list_capacity),
         "};",
         f"static const uint64_t z52_menu_ev_panel[{list_capacity}] = {{",
         *(["    Z52_FN(z52_menu_panel_trans),"] * list_capacity),
+        "};",
+        f"static const uint64_t z52_menu_ev_panel_edit[{list_capacity}] = {{",
+        *(["    Z52_FN(z52_menu_panel_edit_trans),"] * list_capacity),
         "};",
         f"static const uint64_t z52_menu_ev_nested[{list_capacity}] = {{",
         *(["    Z52_FN(z52_menu_nested_trans),"] * list_capacity),
@@ -662,7 +768,7 @@ def _emit_sub_transitions_and_elements(
 
     panel_hint_el = list(next(e for e in elements if e[1] == 1))
     panel_hint_el[0], panel_hint_el[1], panel_hint_el[14] = subtitle, 2, 0x7FC
-    p0, p1 = (434 << 16) | 300, (474 << 16) | 708
+    p0, p1 = (434 << 16) | 88, (474 << 16) | 704
     panel_hint_el[6], panel_hint_el[7], panel_hint_el[8], panel_hint_el[9] = p0, p1, p0, p1
     lines.append("static const uint32_t z52_menu_sub_elements_panel[6][17] = {")
     for e in elements[:-1]:
@@ -672,34 +778,326 @@ def _emit_sub_transitions_and_elements(
     return lines
 
 
+def _emit_panel_row_init(row: PanelRowSpec, vals_sym: str, sub_bind_expr: str) -> str:
+    kind_macro = {
+        "stepper": "Z52_PANEL_ROW_STEPPER",
+        "radio": "Z52_PANEL_ROW_RADIO",
+        "toggle": "Z52_PANEL_ROW_TOGGLE",
+        "subpage": "Z52_PANEL_ROW_SUBPAGE",
+        "number": "Z52_PANEL_ROW_NUMBER",
+        "action": "Z52_PANEL_ROW_ACTION",
+        "info": "Z52_PANEL_ROW_INFO",
+    }[row.kind]
+    row_id = _fnv1a_nonzero_u32(row.id)
+    v_cnt = (
+        2 if row.kind == "toggle"
+        else (len(row.values) if row.kind in ("stepper", "radio") else 0)
+    )
+    g_u32 = row.get_fn if row.kind in ("stepper", "radio", "toggle") else "NULL"
+    s_u32 = row.set_fn if row.kind in ("stepper", "radio", "toggle") else "NULL"
+    g_i32 = row.get_fn if row.kind == "number" else "NULL"
+    s_i32 = row.set_fn if row.kind == "number" else "NULL"
+    unit_init = _c_bilingual(row.unit) if row.unit else "{NULL, NULL}"
+    dis_reason = _c_bilingual(row.disabled_reason) if row.disabled_reason else "{NULL, NULL}"
+    cfm_prompt = _c_bilingual(row.confirm_prompt) if row.confirm_prompt else "{NULL, NULL}"
+    return (
+        "    {"
+        f".row_id = {row_id:#x}u, "
+        f".label = {_c_bilingual(row.label)}, "
+        f".value_labels = {vals_sym}, "
+        f".kind = {kind_macro}, "
+        f".count = {v_cnt}u, "
+        f".previewable = {1 if row.previewable else 0}u, "
+        f"._pad = 0u, "
+        f".get_val = {g_u32}, "
+        f".set_val = {s_u32}, "
+        f".min_val = {row.min_val}, "
+        f".max_val = {row.max_val}, "
+        f".step = {row.step}, "
+        f".unit = {unit_init}, "
+        f".get_i32 = {g_i32}, "
+        f".set_i32 = {s_i32}, "
+        f".format_num_val = {row.format_val_fn or 'NULL'}, "
+        f".on_preview = {row.preview_fn or 'NULL'}, "
+        f".on_cancel = {row.cancel_fn or 'NULL'}, "
+        f".on_retry_save = {row.retry_save_fn or 'NULL'}, "
+        f".get_state_ver = {row.state_ver_fn or 'NULL'}, "
+        f".is_visible = {row.visible_if_fn or 'NULL'}, "
+        f".is_disabled = {row.is_disabled_fn or 'NULL'}, "
+        f".is_enabled = {row.enabled_if_fn or 'NULL'}, "
+        f".disabled_reason = {dis_reason}, "
+        f".on_action = {row.action_fn or 'NULL'}, "
+        f".is_busy = {row.is_busy_fn or 'NULL'}, "
+        f".confirm_prompt = {cfm_prompt}, "
+        f".get_value_label = {row.value_label_fn or 'NULL'}, "
+        f".sub_binding = {sub_bind_expr}"
+        "},"
+    )
+
+
 def _emit_widget_descriptors(
     *,
     allocated: Sequence[dict],
     page_specs: Sequence[PageSpec],
     sub_item0: tuple[int, ...],
     out_dir: Path,
-) -> tuple[list[str], list[tuple[str, str, str, int, int]]]:
+) -> tuple[list[str], list[tuple[str, str, int, int]]]:
     bar_counts: set[int] = set()
     has_any_bars = False
     for pspec in page_specs:
-        w = pspec.widget
-        if isinstance(w, ChoiceWidget) and w.row_bars:
-            has_any_bars = True
-            for bmode, _bval, bcnt in w.row_bars:
-                if bmode != "none":
-                    bar_counts.add(bcnt)
-        elif isinstance(w, PanelWidget):
-            has_any_bars = True
-            for r in w.rows:
-                if r.kind not in ("toggle", "subpage"):
-                    bar_counts.add(len(r.values))
-        elif isinstance(w, ToggleWidget):
-            has_any_bars = True
+        for _nid, _title, w, _up in _collect_reachable_widgets(pspec):
+            if isinstance(w, ChoiceWidget) and w.row_bars:
+                has_any_bars = True
+                for bmode, _bval, bcnt in w.row_bars:
+                    if bmode != "none":
+                        bar_counts.add(bcnt)
+            elif isinstance(w, PanelWidget):
+                has_any_bars = True
+                for r in w.rows:
+                    if r.kind in ("stepper", "radio"):
+                        bar_counts.add(len(r.values))
+                    elif r.kind == "number":
+                        bar_counts.add(8)
+            elif isinstance(w, ToggleWidget):
+                has_any_bars = True
     if has_any_bars:
         generate_ui_bar_pngs_header(out_dir / "z52_ui_bar_pngs_gen.h", counts=tuple(sorted(bar_counts)) or (3, 4))
 
     lines: list[str] = []
-    entry_bindings: list[tuple[str, str, str, int, int]] = []
+    entry_bindings: list[tuple[str, str, int, int]] = []
+    next_page_id = [100]
+
+    def _emit_node_binding(
+        tag: str,
+        title: Text,
+        w: WidgetSpec,
+        *,
+        feature_id: int,
+        is_root: bool,
+        uses_ui_pool: bool,
+        sub_by_id: dict[str, SubPageSpec],
+        emitted_subs: dict[int, str],
+    ) -> tuple[str, str, int]:
+        """Recursively emit child bindings first, then this widget's RO config + z52_page_binding_t."""
+        pid = next_page_id[0]
+        next_page_id[0] += 1
+        bind_sym = f"z52_bind_{tag}"
+        ctx_sym = f"z52_w_ctx_{tag}"
+
+        def _ensure_child(ref: SubPageSpec | str, child_suffix: str) -> str:
+            child = ref if isinstance(ref, SubPageSpec) else sub_by_id[ref]
+            ckey = id(child)
+            if ckey in emitted_subs:
+                return f"&{emitted_subs[ckey]}"
+            cb_sym, _pv, _hs = _emit_node_binding(
+                f"{tag}_{child_suffix}",
+                child.title,
+                child.widget,
+                feature_id=feature_id,
+                is_root=False,
+                uses_ui_pool=child.uses_ui_pool or uses_ui_pool,
+                sub_by_id=sub_by_id,
+                emitted_subs=emitted_subs,
+            )
+            emitted_subs[ckey] = cb_sym
+            return f"&{cb_sym}"
+
+        bind_flags_parts: list[str] = []
+        if uses_ui_pool or isinstance(w, InfoViewerWidget):
+            bind_flags_parts.append("Z52_BIND_F_USES_UI_POOL")
+        if isinstance(w, FilePickerWidget):
+            bind_flags_parts.append("Z52_BIND_F_CARD_BOUND")
+        bind_flags = " | ".join(bind_flags_parts) if bind_flags_parts else "Z52_BIND_F_NONE"
+
+        if isinstance(w, ChoiceWidget):
+            sopts = w.short_options if w.short_options else w.options
+            lines.append(f"static const z52_bilingual_text_t z52_w_opts_{tag}[{len(w.options)}] = {{")
+            lines.extend(f"    {_c_bilingual(t)}," for t in w.options)
+            lines.append("};")
+            lines.append(f"static const z52_bilingual_text_t z52_w_shorts_{tag}[{len(sopts)}] = {{")
+            lines.extend(f"    {_c_bilingual(t)}," for t in sopts)
+            lines.append("};")
+            gsl = w.get_short_label_fn if w.get_short_label_fn else "NULL"
+            cfm = _c_bilingual(w.confirm_prompt) if w.confirm_prompt else "{NULL, NULL}"
+            bars_sym = "NULL"
+            if w.row_bars:
+                mode_map = {"none": "Z52_UI_BAR_NONE", "segments": "Z52_UI_BAR_SEGMENTS", "radio": "Z52_UI_BAR_RADIO"}
+                lines.append(f"static const z52_ui_row_bar_t z52_w_bars_{tag}[{len(w.row_bars)}] = {{")
+                lines.extend(f"    {{{mode_map[bm]}, {bv}u, {bc}u, 0u}}," for bm, bv, bc in w.row_bars)
+                lines.append("};")
+                bars_sym = f"z52_w_bars_{tag}"
+            lines.extend([
+                f"static const z52_widget_choice_t {ctx_sym} = {{",
+                f"    .title           = {_c_bilingual(title)},",
+                f"    .options         = z52_w_opts_{tag},",
+                f"    .short_options   = z52_w_shorts_{tag},",
+                f"    .option_count    = {len(w.options)}u,",
+                f"    .get_value       = {w.get_fn},",
+                f"    .on_pick         = {w.pick_fn},",
+                f"    .get_short_label = {gsl},",
+                f"    .confirm_prompt  = {cfm},",
+                f"    .row_bars        = {bars_sym},",
+                "};",
+            ])
+            page_sym = "&k_z52_widget_choice_page.base"
+            pval_fn = "z52_widget_choice_parent_value"
+            commit_nav = "Z52_NAV_CLOSE" if is_root else "Z52_NAV_POP"
+            has_sub = 0
+        elif isinstance(w, ToggleWidget):
+            sopts = w.short_options if w.short_options else w.options
+            tog_row = PanelRowSpec(id="toggle", label=title, values=w.options, get_fn=w.get_fn, set_fn=w.pick_fn, kind="toggle")
+            lines.append(f"static const z52_panel_row_desc_t z52_w_prows_{tag}[1] = {{")
+            lines.append(_emit_panel_row_init(tog_row, "NULL", "NULL"))
+            lines.append("};")
+            lines.append(f"static const z52_bilingual_text_t z52_w_shorts_{tag}[{len(sopts)}] = {{")
+            lines.extend(f"    {_c_bilingual(t)}," for t in sopts)
+            lines.append("};")
+            lines.extend([
+                f"static const z52_widget_panel_t {ctx_sym} = {{",
+                f"    .title           = {_c_bilingual(title)},",
+                f"    .rows            = z52_w_prows_{tag},",
+                f"    .short_options   = z52_w_shorts_{tag},",
+                f"    .row_count       = 1u,",
+                f"    .short_count     = {len(sopts)}u,",
+                f"    .get_value       = {w.get_fn},",
+                f"    .get_short_label = NULL,",
+                "};",
+            ])
+            page_sym = "&k_z52_widget_panel_page.base"
+            pval_fn = "z52_widget_panel_parent_value"
+            commit_nav = "Z52_NAV_STAY"
+            has_sub = 2
+        elif isinstance(w, PanelWidget):
+            row_sub_exprs: list[str] = []
+            for ri, row in enumerate(w.rows):
+                if row.kind == "subpage":
+                    if row.sub_page is not None:
+                        row_sub_exprs.append(_ensure_child(row.sub_page, f"r{ri}"))
+                    else:
+                        assert row.sub_page_sym is not None
+                        row_sub_exprs.append(f"&{row.sub_page_sym}")
+                else:
+                    row_sub_exprs.append("NULL")
+            for ri, row in enumerate(w.rows):
+                if row.kind in ("stepper", "radio") and row.values:
+                    lines.append(f"static const z52_bilingual_text_t z52_w_pvals_{tag}_{ri}[{len(row.values)}] = {{")
+                    lines.extend(f"    {_c_bilingual(vt)}," for vt in row.values)
+                    lines.append("};")
+            lines.append(f"static const z52_panel_row_desc_t z52_w_prows_{tag}[{len(w.rows)}] = {{")
+            for ri, row in enumerate(w.rows):
+                v_sym = f"z52_w_pvals_{tag}_{ri}" if (row.kind in ("stepper", "radio") and row.values) else "NULL"
+                lines.append(_emit_panel_row_init(row, v_sym, row_sub_exprs[ri]))
+            lines.append("};")
+            shorts_sym = "NULL"
+            if w.short_options:
+                lines.append(f"static const z52_bilingual_text_t z52_w_shorts_{tag}[{len(w.short_options)}] = {{")
+                lines.extend(f"    {_c_bilingual(t)}," for t in w.short_options)
+                lines.append("};")
+                shorts_sym = f"z52_w_shorts_{tag}"
+            lines.extend([
+                f"static const z52_widget_panel_t {ctx_sym} = {{",
+                f"    .title           = {_c_bilingual(title)},",
+                f"    .rows            = z52_w_prows_{tag},",
+                f"    .short_options   = {shorts_sym},",
+                f"    .row_count       = {len(w.rows)}u,",
+                f"    .short_count     = {len(w.short_options)}u,",
+                f"    .get_value       = {w.get_fn},",
+                f"    .get_short_label = {w.get_short_label_fn or 'NULL'},",
+                "};",
+            ])
+            page_sym = "&k_z52_widget_panel_page.base"
+            pval_fn = "z52_widget_panel_parent_value"
+            commit_nav = "Z52_NAV_STAY"
+            has_sub = 2
+        elif isinstance(w, ListWidget):
+            sopts = w.short_options if w.short_options else w.options
+            lines.append(f"static const z52_bilingual_text_t z52_w_opts_{tag}[{len(w.options)}] = {{")
+            lines.extend(f"    {_c_bilingual(t)}," for t in w.options)
+            lines.append("};")
+            lines.append(f"static const z52_bilingual_text_t z52_w_shorts_{tag}[{len(sopts)}] = {{")
+            lines.extend(f"    {_c_bilingual(t)}," for t in sopts)
+            lines.append("};")
+            lines.extend([
+                f"static const z52_widget_list_t {ctx_sym} = {{",
+                f"    .title            = {_c_bilingual(title)},",
+                f"    .fallback_options = z52_w_opts_{tag},",
+                f"    .fallback_shorts  = z52_w_shorts_{tag},",
+                f"    .capacity         = {len(w.options)}u,",
+                f"    .get_value        = {w.get_fn},",
+                f"    .on_pick          = {w.pick_fn},",
+                f"    .on_open          = {w.on_open_fn},",
+                f"    .get_option_label = {w.get_option_label_fn},",
+                f"    .get_short_label  = {w.get_short_label_fn or 'NULL'},",
+                "};",
+            ])
+            page_sym = "&k_z52_widget_list_page.base"
+            pval_fn = "z52_widget_list_parent_value"
+            commit_nav = "Z52_NAV_CLOSE" if is_root else "Z52_NAV_POP"
+            has_sub = 0
+        elif isinstance(w, AssetManagerWidget):
+            lines.extend([
+                f"static const z52_widget_asset_mgr_t {ctx_sym} = {{",
+                f"    .title = {_c_bilingual(title)},",
+                f"    .desc  = &{w.desc_sym},",
+                "};",
+            ])
+            page_sym = "&k_z52_widget_am_home_page.base"
+            pval_fn = "z52_widget_am_parent_value"
+            commit_nav = "Z52_NAV_STAY"
+            has_sub = 1
+        elif isinstance(w, FilePickerWidget):
+            next_bind = _ensure_child(w.next_page, "next") if w.next_page is not None else "NULL"
+            ext_str = json.dumps(w.extensions[0], ensure_ascii=False) if w.extensions else "NULL"
+            dir_str = json.dumps(w.root_dir, ensure_ascii=False) if w.root_dir else "NULL"
+            first_item = _c_bilingual(w.fixed_first_item) if w.fixed_first_item else "{NULL, NULL}"
+            lines.extend([
+                f"static const z52_widget_file_picker_t {ctx_sym} = {{",
+                f"    .title            = {_c_bilingual(title)},",
+                f"    .dir              = {dir_str},",
+                f"    .ext_filter       = {ext_str},",
+                f"    .fixed_first_item = {first_item},",
+                f"    .on_file_picked   = {w.on_pick_fn},",
+                f"    .next_binding     = {next_bind},",
+                f"    .user_ctx         = NULL,",
+                "};",
+            ])
+            page_sym = "&k_z52_widget_file_picker_page.base"
+            pval_fn = "z52_widget_file_picker_parent_value"
+            commit_nav = "Z52_NAV_POP"
+            has_sub = 1
+        elif isinstance(w, InfoViewerWidget):
+            bzh = json.dumps(w.body_zh, ensure_ascii=False) if w.body_zh else "NULL"
+            ben = json.dumps(w.body_en, ensure_ascii=False) if w.body_en else "NULL"
+            lines.extend([
+                f"static const z52_widget_info_viewer_t {ctx_sym} = {{",
+                f"    .title        = {_c_bilingual(title)},",
+                f"    .body_zh      = {bzh},",
+                f"    .body_en      = {ben},",
+                f"    .get_text     = {w.get_text_fn or 'NULL'},",
+                f"    .max_line_px  = {w.max_line_px}u,",
+                f"    .max_line_u16 = {w.max_line_u16}u,",
+                "};",
+            ])
+            page_sym = "&k_z52_widget_info_viewer_page.base"
+            pval_fn = "z52_widget_info_viewer_parent_value"
+            commit_nav = "Z52_NAV_STAY"
+            has_sub = 2
+        else:
+            raise TypeError(f"Unsupported widget type: {type(w)!r}")
+
+        lines.extend([
+            f"static const z52_page_binding_t {bind_sym} = {{",
+            f"    .page         = {page_sym},",
+            f"    .config       = &{ctx_sym},",
+            f"    .feature_id   = {feature_id}u,",
+            f"    .page_id      = {pid}u,",
+            f"    .commit_nav   = {commit_nav},",
+            f"    .flags        = {bind_flags},",
+            f"    .arena_budget = 0u,",
+            "};",
+        ])
+        return bind_sym, pval_fn, has_sub
+
     for item, pspec in zip(allocated, page_specs, strict=True):
         idx = item["index"]
         n_opt = item["capacity"]
@@ -735,144 +1133,19 @@ def _emit_widget_descriptors(
             lines.append(f"    {fmt_c_row(opt_row)},")
         lines.append("};")
 
-        if isinstance(w, ChoiceWidget):
-            sopts = w.short_options if w.short_options else w.options
-            lines.append(f"static const z52_bilingual_text_t z52_w_opts_{idx}[{len(w.options)}] = {{")
-            lines.extend(f"    {_c_bilingual(t)}," for t in w.options)
-            lines.append("};")
-            lines.append(f"static const z52_bilingual_text_t z52_w_shorts_{idx}[{len(sopts)}] = {{")
-            lines.extend(f"    {_c_bilingual(t)}," for t in sopts)
-            lines.append("};")
-            gsl = w.get_short_label_fn if w.get_short_label_fn else "NULL"
-            cfm = _c_bilingual(w.confirm_prompt) if w.confirm_prompt else "{NULL, NULL}"
-            bars_sym = "NULL"
-            if w.row_bars:
-                mode_map = {"none": "Z52_UI_BAR_NONE", "segments": "Z52_UI_BAR_SEGMENTS", "radio": "Z52_UI_BAR_RADIO"}
-                lines.append(f"static const z52_ui_row_bar_t z52_w_bars_{idx}[{len(w.row_bars)}] = {{")
-                lines.extend(f"    {{{mode_map[bm]}, {bv}u, {bc}u, 0u}}," for bm, bv, bc in w.row_bars)
-                lines.append("};")
-                bars_sym = f"z52_w_bars_{idx}"
-            lines.extend([
-                f"static const z52_widget_choice_t z52_w_ctx_{idx} = {{",
-                f"    .title           = {_c_bilingual(pspec.title)},",
-                f"    .options         = z52_w_opts_{idx},",
-                f"    .short_options   = z52_w_shorts_{idx},",
-                f"    .option_count    = {len(w.options)}u,",
-                f"    .get_value       = {w.get_fn},",
-                f"    .on_pick         = {w.pick_fn},",
-                f"    .get_short_label = {gsl},",
-                f"    .confirm_prompt  = {cfm},",
-                f"    .row_bars        = {bars_sym},",
-                "};",
-            ])
-            entry_bindings.append(("&k_z52_widget_choice_page", f"&z52_w_ctx_{idx}", "z52_widget_choice_parent_value", base, 0))
-        elif isinstance(w, ToggleWidget):
-            sopts = w.short_options if w.short_options else w.options
-            lines.append(f"static const z52_panel_row_desc_t z52_w_prows_{idx}[1] = {{")
-            lines.append(
-                f"    {{{_c_bilingual(pspec.title)}, NULL, Z52_PANEL_ROW_TOGGLE, 2u, "
-                f"{{0u, 0u}}, {w.get_fn}, {w.pick_fn}, NULL, NULL, NULL}},"
-            )
-            lines.append("};")
-            lines.append(f"static const z52_bilingual_text_t z52_w_shorts_{idx}[{len(sopts)}] = {{")
-            lines.extend(f"    {_c_bilingual(t)}," for t in sopts)
-            lines.append("};")
-            lines.extend([
-                f"static const z52_widget_panel_t z52_w_ctx_{idx} = {{",
-                f"    .title           = {_c_bilingual(pspec.title)},",
-                f"    .rows            = z52_w_prows_{idx},",
-                f"    .short_options   = z52_w_shorts_{idx},",
-                f"    .row_count       = 1u,",
-                f"    .short_count     = {len(sopts)}u,",
-                f"    .get_value       = {w.get_fn},",
-                f"    .get_short_label = NULL,",
-                "};",
-            ])
-            entry_bindings.append(("&k_z52_widget_panel_page", f"&z52_w_ctx_{idx}", "z52_widget_panel_parent_value", base, 2))
-        elif isinstance(w, PanelWidget):
-            for ri, row in enumerate(w.rows):
-                if row.kind not in ("toggle", "subpage") and row.values:
-                    lines.append(f"static const z52_bilingual_text_t z52_w_pvals_{idx}_{ri}[{len(row.values)}] = {{")
-                    lines.extend(f"    {_c_bilingual(vt)}," for vt in row.values)
-                    lines.append("};")
-            lines.append(f"static const z52_panel_row_desc_t z52_w_prows_{idx}[{len(w.rows)}] = {{")
-            for ri, row in enumerate(w.rows):
-                kind_macro = {
-                    "stepper": "Z52_PANEL_ROW_STEPPER",
-                    "radio": "Z52_PANEL_ROW_RADIO",
-                    "toggle": "Z52_PANEL_ROW_TOGGLE",
-                    "subpage": "Z52_PANEL_ROW_SUBPAGE",
-                }[row.kind]
-                v_sym = "NULL" if row.kind in ("toggle", "subpage") else f"z52_w_pvals_{idx}_{ri}"
-                v_cnt = 0 if row.kind == "subpage" else (2 if row.kind == "toggle" else len(row.values))
-                g_fn = "NULL" if row.kind == "subpage" else row.get_fn
-                s_fn = "NULL" if row.kind == "subpage" else row.set_fn
-                vl_fn = row.value_label_fn or "NULL"
-                if row.kind == "subpage" and row.sub_page is not None:
-                    raise NotImplementedError(
-                        f"Declarative PanelRowSpec.sub_page C descriptor emission for "
-                        f"'{pspec.id}.{row.id}' lands in C3 (PageBinding)"
-                    )
-                sp_ref = f"&{row.sub_page_sym}.base" if row.kind == "subpage" else "NULL"
-                lines.append(
-                    f"    {{{_c_bilingual(row.label)}, {v_sym}, {kind_macro}, {v_cnt}u, "
-                    f"{{0u, 0u}}, {g_fn}, {s_fn}, {row.is_disabled_fn or 'NULL'}, {vl_fn}, {sp_ref}}},"
-                )
-            lines.append("};")
-            shorts_sym = "NULL"
-            if w.short_options:
-                lines.append(f"static const z52_bilingual_text_t z52_w_shorts_{idx}[{len(w.short_options)}] = {{")
-                lines.extend(f"    {_c_bilingual(t)}," for t in w.short_options)
-                lines.append("};")
-                shorts_sym = f"z52_w_shorts_{idx}"
-            lines.extend([
-                f"static const z52_widget_panel_t z52_w_ctx_{idx} = {{",
-                f"    .title           = {_c_bilingual(pspec.title)},",
-                f"    .rows            = z52_w_prows_{idx},",
-                f"    .short_options   = {shorts_sym},",
-                f"    .row_count       = {len(w.rows)}u,",
-                f"    .short_count     = {len(w.short_options)}u,",
-                f"    .get_value       = {w.get_fn},",
-                f"    .get_short_label = {w.get_short_label_fn or 'NULL'},",
-                "};",
-            ])
-            entry_bindings.append(("&k_z52_widget_panel_page", f"&z52_w_ctx_{idx}", "z52_widget_panel_parent_value", base, 2))
-        elif isinstance(w, ListWidget):
-            sopts = w.short_options if w.short_options else w.options
-            lines.append(f"static const z52_bilingual_text_t z52_w_opts_{idx}[{len(w.options)}] = {{")
-            lines.extend(f"    {_c_bilingual(t)}," for t in w.options)
-            lines.append("};")
-            lines.append(f"static const z52_bilingual_text_t z52_w_shorts_{idx}[{len(sopts)}] = {{")
-            lines.extend(f"    {_c_bilingual(t)}," for t in sopts)
-            lines.append("};")
-            lines.extend([
-                f"static const z52_widget_list_t z52_w_ctx_{idx} = {{",
-                f"    .title            = {_c_bilingual(pspec.title)},",
-                f"    .fallback_options = z52_w_opts_{idx},",
-                f"    .fallback_shorts  = z52_w_shorts_{idx},",
-                f"    .capacity         = {len(w.options)}u,",
-                f"    .get_value        = {w.get_fn},",
-                f"    .on_pick          = {w.pick_fn},",
-                f"    .on_open          = {w.on_open_fn},",
-                f"    .get_option_label = {w.get_option_label_fn},",
-                f"    .get_short_label  = {w.get_short_label_fn or 'NULL'},",
-                "};",
-            ])
-            entry_bindings.append(("&k_z52_widget_list_page", f"&z52_w_ctx_{idx}", "z52_widget_list_parent_value", base, 0))
-        elif isinstance(w, AssetManagerWidget):
-            lines.extend([
-                f"static const z52_widget_asset_mgr_t z52_w_ctx_{idx} = {{",
-                f"    .title = {_c_bilingual(pspec.title)},",
-                f"    .desc  = &{w.desc_sym},",
-                "};",
-            ])
-            entry_bindings.append(("&k_z52_widget_am_home_page", f"&z52_w_ctx_{idx}", "z52_widget_am_parent_value", base, 1))
-        elif isinstance(w, FilePickerWidget):
-            raise NotImplementedError(
-                f"FilePickerWidget C descriptor emission for '{pspec.id}' lands in C3/C5"
-            )
-        else:
-            raise TypeError(f"Unsupported widget type on '{pspec.id}': {type(w)!r}")
+        sub_by_id = {sp.id: sp for sp in pspec.subpages}
+        emitted_subs: dict[int, str] = {}
+        root_bind_sym, pval_fn, has_sub = _emit_node_binding(
+            f"item_{idx}",
+            pspec.title,
+            w,
+            feature_id=idx + 1,
+            is_root=True,
+            uses_ui_pool=bool(item.get("uses_ui_pool", pspec.uses_ui_pool)),
+            sub_by_id=sub_by_id,
+            emitted_subs=emitted_subs,
+        )
+        entry_bindings.append((f"&{root_bind_sym}", pval_fn, base, has_sub))
     return lines, entry_bindings
 
 
@@ -880,7 +1153,7 @@ def _emit_master_entries_and_trampolines(
     *,
     allocated: Sequence[dict],
     page_specs: Sequence[PageSpec],
-    entry_bindings: Sequence[tuple[str, str, str, int, int]],
+    entry_bindings: Sequence[tuple[str, str, int, int]],
     valid_targets: tuple[str, ...],
     by_target: dict[str, list[dict]],
     target_codes: dict[str, str],
@@ -890,10 +1163,10 @@ def _emit_master_entries_and_trampolines(
 ) -> list[str]:
     lines: list[str] = [
         "",
-        "/* Master uniform entry table for all registered custom menu items (ZERO kind= branches) */",
+        "/* Master uniform entry table for all registered custom menu items (per-frame PageBinding) */",
         f"static const z52_menu_entry_t k_z52_menu_entries[{len(allocated)}] = {{",
     ]
-    for item, pspec, (root_pg, ctx_sym, pval_fn, rbase, has_sub) in zip(
+    for item, pspec, (root_bind, pval_fn, rbase, has_sub) in zip(
         allocated, page_specs, entry_bindings, strict=True
     ):
         idx = item["index"]
@@ -911,8 +1184,7 @@ def _emit_master_entries_and_trampolines(
             f"        .has_subtitle        = {has_sub}u,",
             "        ._pad                = {0u, 0u, 0u},",
             f"        .sub_items           = z52_menu_items_item_{idx},",
-            f"        .root_page           = {root_pg},",
-            f"        .page_ctx            = {ctx_sym},",
+            f"        .root_binding        = {root_bind},",
             f"        .format_parent_value = {pval_fn},",
             f"        .on_parent_refresh   = {pspec.on_parent_refresh_fn or 'NULL'},",
             "    },",
@@ -933,13 +1205,18 @@ def _emit_master_entries_and_trampolines(
             f"{{ return z52_menu_parent_refresh(window, {t_macro}, {meta['fw_refresh_key']}); }}"
         )
 
-    lines.extend(["", "/* Active domain leaf sub-page entry trampolines */"])
+    lines.extend(["", "/* Active domain leaf sub-page entry & forced-exit handler[1] trampolines */"])
     for dom in used_domains:
         dm = sub_domains_map[dom]
         lines.append(
             f"uint64_t {dm['hook_entry_sym']}(void *window) "
             f"{{ return z52_menu_sub_entry_domain(window, {dm['code']}, {dm['fw_entry_key']}); }}"
         )
+        if "hook_exit_sym" in dm and "fw_exit_key" in dm:
+            lines.append(
+                f"uint64_t {dm['hook_exit_sym']}(void *window) "
+                f"{{ return z52_menu_sub_exit_domain(window, {dm['code']}, {dm['fw_exit_key']}); }}"
+            )
 
     lines.append("")
     for item in allocated:
@@ -1064,6 +1341,7 @@ def generate_menu_tables_header(
         require(item_id in spec_by_id, f"Allocated menu item '{item_id}' not found in menu_specs")
         page_specs.append(spec_by_id[item_id])
 
+    any_ui_pool = any(bool(it.get("uses_ui_pool", False)) for it in allocated)
     lines: list[str] = [
         f"#define Z52_LIST_BASE {list_base}u",
         f"#define Z52_LIST_SUBTITLE {subtitle}u",
@@ -1072,6 +1350,7 @@ def generate_menu_tables_header(
         "#ifndef Z52_MENU_GEN_H",
         "#define Z52_MENU_GEN_H",
         "",
+        f"#define Z52_UI_MENU_USES_POOL    {1 if any_ui_pool else 0}u",
         f"#define Z52_MENU_ITEM_COUNT      {len(allocated)}u",
         f"#define Z52_SLOT_SUB_TITLE       {slot_sub_title}u",
         f"#define Z52_SLOT_SUB_OPT_BASE    {slot_sub_opt_base}u",
@@ -1204,8 +1483,22 @@ def apply_menu_hooks(
             f"{dom} leaf sub-page {dm['page_id']:#x} entry handler -> {dm['hook_entry_sym']}",
             expected=fw_funcs[dm["fw_entry_key"]],
         )
+        if "exit_ptr_va" in dm and "hook_exit_sym" in dm and "fw_exit_key" in dm:
+            builder.put_u64(
+                dm["exit_ptr_va"],
+                ctx.symbols[dm["hook_exit_sym"]],
+                f"{dom} leaf sub-page {dm['page_id']:#x} exit handler[1] -> {dm['hook_exit_sym']}",
+                expected=fw_funcs[dm["fw_exit_key"]],
+            )
 
     fw_data = target.fw_data if target is not None else FW_DATA
+    if hasattr(fw_data, "MENU_APP_ON_STOP_PTR_VA") and "fw_menu_app_on_stop" in fw_funcs:
+        builder.put_u64(
+            fw_data.MENU_APP_ON_STOP_PTR_VA,
+            ctx.symbols["z52_menu_app_on_stop"],
+            "MenuApp->on_stop forced-exit lifecycle hook -> z52_menu_app_on_stop",
+            expected=fw_funcs["fw_menu_app_on_stop"],
+        )
     if (
         hasattr(fw_data, "CONFIRM_ENTRY_PTR_VA")
         and hasattr(fw_data, "CONFIRM_EVENTS_PTR_VA")

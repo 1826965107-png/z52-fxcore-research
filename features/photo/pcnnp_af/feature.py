@@ -73,7 +73,7 @@ class PcnnpAfFeature(Feature):
                             label=Text("SD模型", "SD Model"),
                             kind="subpage",
                             value_label_fn="z52_pcnnp_model_row_value",
-                            sub_page_sym="k_z52_pcnnp_model_page",
+                            sub_page_sym="k_z52_pcnnp_model_binding",
                         ),
                     ),
                     get_fn="z52_pcnnp_menu_get",
@@ -88,6 +88,7 @@ class PcnnpAfFeature(Feature):
                 after_stock_row=9,
                 category="photo",
                 target="photo",
+                uses_ui_pool=True,
             ),
         ]
 

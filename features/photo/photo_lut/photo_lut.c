@@ -280,8 +280,8 @@ void z52_photo_lut_menu_on_open(void) {
     z52_ui_pager_open(&k_photo_lut_pager);
 }
 
-void z52_photo_lut_select_slot(uint32_t row) {
-    z52_ui_pager_pick(&k_photo_lut_pager, row);
+int z52_photo_lut_select_slot(uint32_t row) {
+    return z52_ui_pager_pick(&k_photo_lut_pager, row);
 }
 
 const char *z52_photo_lut_menu_option_label(uint32_t row) {
@@ -313,7 +313,7 @@ uint32_t z52_photo_lut_strength_menu_get(void) {
     return (s <= Z52_PHOTO_LUT_STRENGTH_MAX) ? s : Z52_PHOTO_LUT_STRENGTH_100;
 }
 
-void z52_photo_lut_strength_menu_pick(uint32_t idx) {
+int z52_photo_lut_strength_menu_pick(uint32_t idx) {
     if (idx > Z52_PHOTO_LUT_STRENGTH_MAX) idx = Z52_PHOTO_LUT_STRENGTH_100;
     volatile z52_photo_lut_state_t *st = z52_photo_lut_state();
     photo_lut_init_if_needed(st);
@@ -329,6 +329,7 @@ void z52_photo_lut_strength_menu_pick(uint32_t idx) {
     z52_mem_wmb();
     (void)z52_setting_set_photo_lut_strength(photo_lut_strength_to_persist(idx));
     st->persist_saves++;
+    return 0;
 }
 
 /* ---- Asset Manager for "Import Photo LUT" ---- */

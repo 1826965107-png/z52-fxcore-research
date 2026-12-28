@@ -21,7 +21,7 @@ uint32_t z52_live_photo_menu_get(void) {
     return z52_lp_init_if_needed()->mode;
 }
 
-void z52_live_photo_menu_pick(uint32_t idx) {
+int z52_live_photo_menu_pick(uint32_t idx) {
     z52_live_photo_state_t *st = z52_lp_init_if_needed();
     if (idx > Z52_LIVE_MODE_BOTH) idx = Z52_LIVE_MODE_OFF;
     st->mode = idx;
@@ -30,6 +30,7 @@ void z52_live_photo_menu_pick(uint32_t idx) {
         z52_gate_arm_from_menu();
         z52_lp_ensure_worker(st);
     }
+    return 0;
 }
 
 /* Z52_PANEL_ROW_TOGGLE uses 0=OFF, 1=ON; SNOR stores *_off (default 0 => ON). */
@@ -37,11 +38,12 @@ uint32_t z52_live_photo_audio_get(void) {
     return z52_lp_init_if_needed()->audio_off ? 0u : 1u;
 }
 
-void z52_live_photo_audio_set(uint32_t on) {
+int z52_live_photo_audio_set(uint32_t on) {
     z52_live_photo_state_t *st = z52_lp_init_if_needed();
     uint32_t off = on ? 0u : 1u;
     st->audio_off = off;
     z52_setting_set_live_photo_audio_off((uint8_t)off);
+    return 0;
 }
 
 uint8_t z52_live_photo_is_off(void) {

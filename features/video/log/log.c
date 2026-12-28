@@ -169,7 +169,7 @@ uint32_t z52_log_menu_get(void) {
     return (m <= Z52_LOG_MODE_LOG3G10) ? m : Z52_LOG_MODE_NLOG;
 }
 
-void z52_log_menu_pick(uint32_t mode) {
+int z52_log_menu_pick(uint32_t mode) {
     if (mode > Z52_LOG_MODE_LOG3G10) {
         mode = Z52_LOG_MODE_NLOG;
     }
@@ -189,6 +189,7 @@ void z52_log_menu_pick(uint32_t mode) {
     z52_disp_va_png_cache_evict(FW_ICON_NLOG_SOLID);
     z52_disp_va_png_cache_evict(FW_ICON_NLOG_OUTLINE);
     z52_log_tick();
+    return 0;
 }
 
 /* ---- NCTG colour metadata hooks (.data function pointers) ---- */

@@ -34,6 +34,7 @@ from z52patch.ui_schema import (
     AssetManagerWidget,
     ChoiceWidget,
     FilePickerWidget,
+    InfoViewerWidget,
     ListWidget,
     PanelRowSpec,
     PanelWidget,
@@ -1232,40 +1233,96 @@ class TestPhase0RecursivePageTreeAndStaticPatchExt(unittest.TestCase):
         self.assertLess(src_z.index("0xa16480000ULL"), src_z.index("register_hook"))
         self.assertLess(src_z.index("dsb ish"), src_z.index("fn_init()"))
 
-        # Unwired C3/C5 schema widgets must fail fast with NotImplementedError in menu_gen (never emit &None.base or misalign zip)
+        # C3 declarative widgets (FilePicker, InfoViewer, recursive SubPageSpec, all 7 PanelRowSpec kinds)
+        # MUST generate valid Pure-RO C bindings and compile cleanly for AArch64!
         if STOCK_MAIN_BI.is_file():
+            import shutil
+            from tests.helpers import assert_aarch64_pure_ro
+
             img = Image(STOCK_MAIN_BI.read_bytes()[:-2])
-            fp_spec = PageSpec(
-                id="fp_unwired",
-                title=Text("文件", "Files"),
-                widget=FilePickerWidget(on_pick_fn="fp_pick"),
-                target="photo",
-                after_stock_row=2,
-            )
-            decl_sub_spec = PageSpec(
-                id="decl_sub_unwired",
+            decl_page = PageSpec(
+                id="c3_full_demo",
                 title=Text("设置", "Panel"),
+                uses_ui_pool=True,
                 subpages=(
                     SubPageSpec(
-                        id="sub1",
-                        title=Text("子页", "Sub"),
-                        widget=ToggleWidget((Text("关", "OFF"), Text("开", "ON")), "g0", "p0"),
+                        id="sub_toggle",
+                        title=Text("开关", "Toggle"),
+                        widget=ToggleWidget((Text("关", "OFF"), Text("开", "ON")), "demo_tog_get", "demo_tog_pick"),
+                    ),
+                    SubPageSpec(
+                        id="sub_files",
+                        title=Text("文件", "Files"),
+                        widget=FilePickerWidget(
+                            root_dir="IMPORT\\TEST",
+                            extensions=(".txt",),
+                            on_pick_fn="demo_fp_pick",
+                            fixed_first_item=Text("内置默认", "Stock"),
+                        ),
+                    ),
+                    SubPageSpec(
+                        id="sub_info",
+                        title=Text("说明", "Guide"),
+                        widget=InfoViewerWidget(
+                            body_zh="这是功能说明信息",
+                            body_en="Help text body",
+                        ),
                     ),
                 ),
                 widget=PanelWidget(
-                    rows=(PanelRowSpec(id="r0", label=Text("入口", "Go"), kind="subpage", sub_page="sub1"),),
-                    get_fn="pg",
+                    rows=(
+                        PanelRowSpec(id="r_step", label=Text("强度", "Strength"), values=(Text("低", "Low"), Text("高", "High")), get_fn="demo_g0", set_fn="demo_s0", kind="stepper"),
+                        PanelRowSpec(id="r_rad", label=Text("类型", "Type"), values=(Text("关", "OFF"), Text("白", "White")), get_fn="demo_g1", set_fn="demo_s1", kind="radio"),
+                        PanelRowSpec(id="r_tog", label=Text("音频", "Audio"), get_fn="demo_g2", set_fn="demo_s2", kind="toggle"),
+                        PanelRowSpec(id="r_num", label=Text("微调", "Fine"), kind="number", get_fn="demo_g3", set_fn="demo_s3", min_val=-10, max_val=10, step=2, unit=Text("dB", "dB"), previewable=True, preview_fn="demo_prev3", cancel_fn="demo_cancel3"),
+                        PanelRowSpec(id="r_act", label=Text("执行", "Run"), kind="action", action_fn="demo_act4", is_busy_fn="demo_busy4", confirm_prompt=Text("确认执行?", "Run now?")),
+                        PanelRowSpec(id="r_info", label=Text("版本", "Version"), kind="info", value_label_fn="demo_val5"),
+                        PanelRowSpec(id="r_sub1", label=Text("子页", "Sub"), kind="subpage", sub_page="sub_toggle"),
+                        PanelRowSpec(id="r_sub2", label=Text("文件", "Files"), kind="subpage", sub_page="sub_files"),
+                        PanelRowSpec(id="r_sub3", label=Text("说明", "Guide"), kind="subpage", sub_page="sub_info"),
+                    ),
+                    get_fn="demo_g0",
                     short_options=(Text("关", "OFF"),),
                 ),
                 target="photo",
                 after_stock_row=2,
             )
             with tempfile.TemporaryDirectory() as td:
-                out_h = Path(td) / "z52_menu_gen.h"
-                with self.assertRaises(NotImplementedError):
-                    generate_menu_tables_header(img, [fp_spec], out_h, target=Z52_C120_PROFILE)
-                with self.assertRaises(NotImplementedError):
-                    generate_menu_tables_header(img, [decl_sub_spec], out_h, target=Z52_C120_PROFILE)
+                td_p = Path(td)
+                out_h = td_p / "z52_menu_gen.h"
+                generate_menu_tables_header(img, [decl_page], out_h, target=Z52_C120_PROFILE)
+                gen_txt = out_h.read_text(encoding="utf-8")
+                self.assertIn("#define Z52_UI_MENU_USES_POOL", gen_txt)
+                self.assertIn("z52_bind_item_0_r6", gen_txt)
+                self.assertIn("z52_bind_item_0_r7", gen_txt)
+                self.assertIn("z52_bind_item_0_r8", gen_txt)
+                self.assertIn("Z52_PANEL_ROW_NUMBER", gen_txt)
+                self.assertIn("Z52_PANEL_ROW_ACTION", gen_txt)
+                self.assertIn("Z52_PANEL_ROW_INFO", gen_txt)
+                self.assertIn("z52_menu_panel_menu_custom", gen_txt)
+                self.assertIn("z52_menu_sub_photo_exit", gen_txt)
+                if shutil.which("clang"):
+                    assert_aarch64_pure_ro(
+                        self,
+                        [
+                            ROOT / "runtime" / "ui" / "z52_ui_memory.c",
+                            ROOT / "runtime" / "ui" / "z52_view_stack.c",
+                            ROOT / "runtime" / "ui" / "z52_widgets.c",
+                            ROOT / "runtime" / "ui" / "widgets" / "panel.c",
+                            ROOT / "runtime" / "ui" / "widgets" / "file_picker.c",
+                            ROOT / "runtime" / "ui" / "widgets" / "info_viewer.c",
+                            ROOT / "runtime" / "ui" / "z52_menu_kit.c",
+                        ],
+                        include_dirs=[
+                            ROOT / "firmware" / "z52_c120",
+                            ROOT / "runtime" / "core",
+                            ROOT / "runtime" / "services",
+                            ROOT / "runtime" / "drivers",
+                            ROOT / "runtime" / "ui",
+                            td_p,
+                        ],
+                        ram_slots={"gate": (0x0A165F0100, 0x640), "ui_pool": (0x0A16480000, 65536)},
+                    )
 
         # Verify layout.toml SSOT generates z52_memory_map_gen.h macros matching TargetBudgets
         from z52patch.builder import write_memory_map_header

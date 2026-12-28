@@ -245,9 +245,9 @@ typedef struct z52_live_photo_state {
 /* Public feature callbacks */
 void z52_live_photo_tick(void);
 uint32_t z52_live_photo_menu_get(void);
-void z52_live_photo_menu_pick(uint32_t idx);
+int z52_live_photo_menu_pick(uint32_t idx);
 uint32_t z52_live_photo_audio_get(void);
-void z52_live_photo_audio_set(uint32_t idx);
+int z52_live_photo_audio_set(uint32_t idx);
 uint8_t z52_live_photo_is_off(void);
 
 void z52_live_photo_audio_post_before(uint64_t *regs);

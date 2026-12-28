@@ -89,14 +89,8 @@ void        z52_photo_lut_menu_on_open(void);
 const char *z52_photo_lut_menu_option_label(uint32_t row);
 const char *z52_photo_lut_menu_short_label(uint32_t idx);
 uint32_t    z52_photo_lut_strength_menu_get(void);
-void        z52_photo_lut_strength_menu_pick(uint32_t idx);
-void        z52_photo_lut_select_slot(uint32_t row);
-
-uint32_t    z52_photo_lut_mgr_menu_get(void);
-void        z52_photo_lut_mgr_menu_open(void);
-void        z52_photo_lut_mgr_menu_pick(uint32_t row);
-const char *z52_photo_lut_mgr_menu_option_label(uint32_t row);
-const char *z52_photo_lut_mgr_menu_short_label(uint32_t idx);
+int         z52_photo_lut_strength_menu_pick(uint32_t idx);
+int         z52_photo_lut_select_slot(uint32_t row);
 
 void        z52_photo_lut_select_png(const z52_png_select_req_t *req, z52_png_select_res_t *res);
 

@@ -216,7 +216,7 @@ uint32_t z52_false_color_menu_get(void) {
     return (m <= Z52_FC_MODE_MAX) ? m : Z52_FC_MODE_OFF;
 }
 
-void z52_false_color_menu_pick(uint32_t mode) {
+int z52_false_color_menu_pick(uint32_t mode) {
     if (mode > Z52_FC_MODE_MAX) {
         mode = Z52_FC_MODE_OFF;
     }
@@ -234,4 +234,5 @@ void z52_false_color_menu_pick(uint32_t mode) {
     (void)z52_setting_set_false_color_mode(mode);
     st->persist_saves++;
     z52_false_color_tick();
+    return 0;
 }

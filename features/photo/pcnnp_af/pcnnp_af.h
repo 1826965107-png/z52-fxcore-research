@@ -109,17 +109,17 @@ uint32_t z52_pcnnp_apply_xm6_tables(
 uint32_t z52_pcnnp_npu_apply_verified(const z52_pcnnp_verified_model_t *verified);
 void z52_pcnnp_npu_restore_stock(void);
 
-struct z52_widget_page;
+struct z52_page_binding;
 
 void z52_pcnnp_init(void);
 void z52_pcnnp_tick(void);
 uint32_t z52_pcnnp_menu_get(void);
 uint32_t z52_pcnnp_sens_get(void);
-void z52_pcnnp_sens_set(uint32_t step);
+int z52_pcnnp_sens_set(uint32_t step);
 
 /* SD model nested file-selector subpage (pushed from PanelWidget row 1). */
 const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap);
-extern const struct z52_widget_page k_z52_pcnnp_model_page;
+extern const struct z52_page_binding k_z52_pcnnp_model_binding;
 
 void z52_pcnnp_load_before(uint64_t *regs);
 void z52_pcnnp_load_after(uint64_t *regs);

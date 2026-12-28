@@ -396,8 +396,8 @@ void z52_log_lut_menu_open(void) {
     z52_ui_pager_open(&k_log_lut_pager);
 }
 
-void z52_log_lut_menu_pick(uint32_t row) {
-    z52_ui_pager_pick(&k_log_lut_pager, row);
+int z52_log_lut_menu_pick(uint32_t row) {
+    return z52_ui_pager_pick(&k_log_lut_pager, row);
 }
 
 const char *z52_log_lut_menu_option_label(uint32_t row) {

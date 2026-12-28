@@ -152,6 +152,7 @@ class TestMultiMenuAndLogLut(unittest.TestCase):
             assert_aarch64_pure_ro(
                 self,
                 [
+                    ROOT / "runtime" / "ui" / "z52_ui_memory.c",
                     ROOT / "runtime" / "ui" / "z52_menu_kit.c",
                     ROOT / "runtime" / "services" / "z52_crc32.c",
                     LOG_LUT_DIR / "z52_log_lut.c",
@@ -166,7 +167,11 @@ class TestMultiMenuAndLogLut(unittest.TestCase):
                     td_path,
                     LOG_LUT_DIR,
                 ],
-                ram_slots={"gate": (0x0A165F0100, 0x640), "log_lut": (0x0A165F0E00, 1024)},
+                ram_slots={
+                    "gate": (0x0A165F0100, 0x640),
+                    "log_lut": (0x0A165F0E00, 1024),
+                    "ui_pool": (0x0A16480000, 65536),
+                },
             )
 
     def test_full_preset_dry_run_patches_all_three_menus(self) -> None:
@@ -196,11 +201,15 @@ class TestMultiMenuAndLogLut(unittest.TestCase):
                     self.assertIn(va_to_offset(meta["count_va"]), edit_offsets)
                 self.assertIn(va_to_offset(meta["entry_ptr_va"]), edit_offsets)
                 self.assertIn(va_to_offset(meta["refresh_ptr_va"]), edit_offsets)
-            # Active domain-isolated leaf sub-page entry handlers must be hooked
+            # Active domain-isolated leaf sub-page entry + handler[1] exit + MenuApp->on_stop hooks must be installed
             for sub_va in (
                 FW_DATA.SUB_PHOTO_ENTRY_PTR_VA,
+                FW_DATA.SUB_PHOTO_EXIT_PTR_VA,
                 FW_DATA.SUB_ENTRY_PTR_VA,
+                FW_DATA.SUB_EXIT_PTR_VA,
                 FW_DATA.SUB_SETUP_ENTRY_PTR_VA,
+                FW_DATA.SUB_SETUP_EXIT_PTR_VA,
+                FW_DATA.MENU_APP_ON_STOP_PTR_VA,
             ):
                 self.assertIn(va_to_offset(sub_va), edit_offsets)
             # Native 0x113 (Frame size/frame rate) hooks must be installed (0x111 stays stock like z63patch)

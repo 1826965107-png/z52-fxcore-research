@@ -92,5 +92,6 @@ class ShutterSoundFeature(Feature):
                 after_stock_row=2,
                 category="audio",
                 target="camera_sounds",
+                uses_ui_pool=True,
             ),
         ]

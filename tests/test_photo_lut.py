@@ -212,6 +212,9 @@ static inline void z52_gate_arm_from_menu(void) { g_mock_armed = 1; }
                 "    volatile uint8_t *dp = (volatile uint8_t *)d; const volatile uint8_t *sp = (const volatile uint8_t *)s;\n"
                 "    for (size_t i = 0; i < n; i++) dp[i] = sp[i];\n"
                 "}\n"
+                "static inline void z52_mem_zero(void *d, size_t n) {\n"
+                "    uint8_t *dp = (uint8_t *)d; for (size_t i = 0; i < n; i++) dp[i] = 0u;\n"
+                "}\n"
                 "#endif\n",
                 encoding="utf-8",
             )
@@ -416,7 +419,14 @@ int main(void) {
             run_res = compile_and_run_host_c(
                 self,
                 [mipu_c, mipu_still_c, str_c, uikit_c, PHOTO_LUT_DIR / "photo_lut.c", harness_c],
-                include_dirs=[mock_inc, RUNTIME_DIR / "drivers", RUNTIME_DIR / "ui", PHOTO_LUT_DIR],
+                include_dirs=[
+                    mock_inc,
+                    RUNTIME_DIR / "core",
+                    RUNTIME_DIR / "services",
+                    RUNTIME_DIR / "drivers",
+                    RUNTIME_DIR / "ui",
+                    PHOTO_LUT_DIR,
+                ],
                 extra_flags=("-Wall", "-Wextra", "-Werror", "-DZ52_I18N_HOST_TEST"),
                 work_dir=td_path,
                 include_runtime=False,
