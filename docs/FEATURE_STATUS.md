@@ -21,7 +21,7 @@
 | `false_color` | ARRI IRE / SmallHD IRE 实时取景伪色（60 FPS） | 通过 | 通过 | 通过 | [ISP](reference/ISP_COLOR.md#伪色与-jpeg) |
 | `shutter_sound` | 16 槽电子快门音（3 内置 + 机内 `.wav` 转 `.ZSM`，静音模式与 `AUDIOAPL` 录音态自动旁路防 `SHTSND` 死锁） | 通过 | — | 通过（含 500 ms 机内 WAV 导入、静音旁路与实况录音态防 `SHTSND` 死锁/自动恢复） | [PITFALLS](PITFALLS.md#p-aud-01-电子快门无声) |
 | `nraw_opengate` | FX 4K/6K 16:9 与 3:2 OpenGate N-RAW、4 档码率、兼容保存与 MP4 代理 SAR | 通过 | 通过 | 通过 | [传感器](reference/SENSOR_VIDEO.md) |
-| `h265_opengate` (`debug`) | **（`debug` 档）** FX H.265 8/10-bit `3840×2560` 3:2 OpenGate（24/25/30p，Pool 0x50 4 槽环 + NCTG 0x101 + 槽 18 6K 过采样待机 3:2 预览 + 0 新增槽机内 MoviePlay 3:2 回放桥） | 通过 | — | 部分通过（FX 10-bit 30p `3840×2560` 实录、无闪屏 3:2 待机预览与机内 3:2 回放已实机验证；Slot 77 回放精准门控、8-bit / 24p / 25p / DX 自动拦截与 `live_photo` 切换共存待实机复核） | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
+| `h265_opengate` (`debug`) | **（`debug` 档）** FX H.265 8/10-bit `3840×2560` 3:2 OpenGate（24/25/30p，Pool 0x50 4 槽环 + NCTG 0x101 + 槽 18 6K 过采样待机 3:2 预览 + 0 新增槽经 `z52_w5_dec_cb` 仲裁的机内 MoviePlay 3:2 回放桥） | 通过 | — | 部分通过（FX 10-bit 30p `3840×2560` 实录成片与 `NCTG[0x0101]`、无闪屏 3:2 待机预览、机内 MoviePlay 3:2 回放及与 `live_photo` 双向切换共存已实机验证；8-bit / 24p / 25p / DX 自动拦截待实机复核） | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
 | `raw_precapture` | C15/C30 零重压缩 HE RAW 预拍，联动原生画质、释放模式与 d3 | 通过 | 通过（无写卡） | 通过 | [静照](reference/STILL_CAPTURE.md) |
 | LiveView HUD | OpenGate 原生图标与槽 43 公共 PNG 服务（曲线名、`(FC)`/`(LUT)`、`[PC] LUT`） | 通过 | 通过 | 通过 | [菜单](reference/UI_MENU.md#liveview-hud-与原生菜单解锁隐藏开发指南可复用接口) |
 | `ptp_debug` (`debug`) | FXP2 USB/PTP 调试、`VBAR_EL1` 兜底/黑匣子、日志流、3 核 HW WP/BP、2×256 KiB 异步 SD I/O、`shell` 与 GDB RSP | 通过 | 通过 | 通过（FXCore 重构后 `--wpd` `shell`/GDB/8 MiB 吞吐实机全通；热拔卡与录像写保护未在实机触发） | [调试工具链](DEBUG_TOOLING.md) |
@@ -66,7 +66,7 @@
 | Loader 逻辑槽 | 128 槽 | `release`: 62 槽（109+9 点）；`debug`: 76 槽（144+9 点） | 52–66 槽 | `sd_mount_state` 6 点为 0 槽被动服务；`debug` 新增槽 `70..77`（`h265_opengate`） |
 | Loader 代码洞（`0x408D4000..0x408FFFFF`） | 180,224 B | `release`: 33,124 B；`debug`: 34,740 B | 145,484–147,100 B | `release` 常驻逐字节零漂移；`debug` 需重刷 `0xdd844dcc` `.bi` |
 | Loader 状态页（`+0xF000`） | 4,096 B | 2,480 B | 1,616 B | `st`/`ticks`/`hooks[128][2]`/`api`/`mount_gen` |
-| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 46,464 B；`debug`: 46,928 B | 6,064–6,528 B | 禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
+| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 46,528 B；`debug`: 47,040 B | 5,952–6,464 B | 含按需 64 B `w5_dec_cb` 仲裁槽；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
 | 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | 114,688 B | 0 B | `shutter_sound` 96 KiB + `live_photo` 16 KiB（后续新增模块自动落入 `patch_ext`）；顶 16 KiB（`0x0A1659C000`）为 UI 共享区与 ViewStack |
 | 补丁扩容 RAM（`0x0A164C0000..0x0A1657FFFF`） | 768 KiB | `release`: 0 B；`debug`: `ptp_debug` 37 KiB + `observer` 64 KiB + SD 512 KiB | 功能区 155–256 KiB | 有效代码上限 `1.75 MiB`，零常驻 Loader 修改 |
 | 共享 LUT 池（`0x0A165A0000..0x0A165DFFFF`） | 256 KiB | 192 KiB | 64 KiB | 照片 16 槽 + 拟合区 + 视频当前槽/暂存 + 临时区 |
