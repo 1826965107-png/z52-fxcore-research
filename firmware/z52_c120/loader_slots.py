@@ -721,6 +721,23 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
         "hooks": ("hv_rate_0", "hv_rate_1", "hv_rate_2", "hv_rate_3"),
         "profiles": ("debug",),
     },
-    # ---- Reserved slot IDs (not yet instantiated in frozen release/debug loaders; PR #6) ----
-    #   78..79 : pcnnp_af (pcnnp_load, xm6_elf_load)
+    # ---- Debug-only PCNNP AI Subject Detection & CEVA-XM6 ELF loader (IDs 78..79; 3 physical sites, excluded from release) ----
+    {
+        "id": 78,
+        "name": "pcnnp_load",
+        "mode": "shared",
+        "tramp_kind": "call",
+        "orig_sym": "fw_pcnnp_load",
+        "hooks": ("pcnnp_load_0", "pcnnp_load_1"),
+        "profiles": ("debug",),
+    },
+    {
+        "id": 79,
+        "name": "xm6_elf_load",
+        "mode": "single",
+        "tramp_kind": "call",
+        "orig_sym": "fw_xm6_elf_load",
+        "hooks": ("xm6_elf_load",),
+        "profiles": ("debug",),
+    },
 )

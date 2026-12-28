@@ -8,10 +8,18 @@
 
 | 项 | 值 |
 | --- | --- |
-| 日期 / 分支 | 2026-12-28（`main` 分支 · PR #5 `h265_opengate` `--profile debug` 合入 + Wave5 回放回调仲裁与 MoviePlay 回放旁路修复） |
-| 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：`release` 逐字节零漂移 `loader_id = 0xa0ec6e4a`（62 / 128 逻辑槽，109+9 点，cave `33,124 / 180,224 B`，免重刷 `.bi`）；`debug` 新增槽 `70..77`，`loader_id = 0xdd844dcc`（76 / 128 槽，144+9 点，cave `34,740 / 180,224 B`，须重刷 `debug` `.bi`） |
-| 动态补丁 (`release full` / `debug full`) | `release full`（9 动态模块，免重刷 Loader）：`485,592 B`（`code = 485,528 B, data = 0 B, bss = 0 B`，`crc32 = 0x76d2adf0`），9 个周期任务，89 个单入口槽-阶段（96 回调），13 菜单，13 SNOR 设置，25 处 `.data` 修正；`debug full`（+ `h265_opengate`, `ptp_debug`, `observer`）：`564,744 B`（`code = 564,680 B, data = 0 B, bss = 0 B`，`crc32 = 0xaba1064e`），10 个周期任务，112 个单入口槽-阶段（140 回调），14 菜单，14 SNOR 设置，25 处 `.data` 修正 |
-| 验证 | **宿主**：`tools/selftest.py` 全通过（含 `test_h265_opengate.py` 58 挂点原厂 ROM 契约 / `z52_w5_dec_cb` 仲裁 / AArch64 Pure-RO、`test_lv_pipeline_and_cleanup.py` MoviePlay 回放旁路、`release` 62/109 逐字节零漂移与 `check_docs` 0 问题）；**QEMU**：`h265_opengate` 暂未单补 QEMU 回归（既有 USB/IP 与实况 QEMU 回归未受影响）；**实机**：Nikon Z5 II C1.20（`0xaba1064e`）实机已验证 H.265 10-bit 30p `3840×2560` 成片（HEVC SPS + `NCTG[0x0101]` 均 `3840×2560`）、无闪屏真实 3:2 待机预览、机内 3:2 ↔ `◎ LIVE` 双向流畅回放零卡死、以及视频拨杆开槽 04 3D LUT 回放 `◎ LIVE` 不再误叠滤镜；8-bit / 24p / 25p / DX 自动拦截待实机复核 |
+| 日期 / 分支 | 2026-12-28 · PR #6 合入 `main`（PCNNP AF，仅 `--profile debug`） |
+| 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：`release` 逐字节零漂移 `loader_id = 0xa0ec6e4a`（62 / 128 逻辑槽，109+9 点，cave `33,124 / 180,224 B`，免重刷 `.bi`）；`debug` 含槽 `70..79`，`loader_id = 0x610d9399`（78 / 128 槽，147+9 点，cave `34,932 / 180,224 B`，已配对此 ID 可仅换补丁） |
+| 动态补丁 (`release full` / `debug full`) | `release full`（9 动态模块，免重刷 Loader）：`485,592 B`（`code = 485,528 B, data = 0 B, bss = 0 B`，`crc32 = 0x76d2adf0`），9 个周期任务，89 个单入口槽-阶段（96 回调），13 菜单，13 SNOR 设置，25 处 `.data` 修正；`debug full`（+ `pcnnp_af`, `h265_opengate`, `ptp_debug`, `observer`）：`581,352 B`（`code = 581,288 B, data = 0 B, bss = 0 B`，`crc32 = 0x51f0fcda`），11 个周期任务，116 个单入口槽-阶段（144 回调），15 菜单，15 SNOR 设置，25 处 `.data` 修正 |
+| 验证 | **宿主**：`selftest.py` 226 项全过（覆盖 ROM 3 挂点/10 槽描述符/XM6 AI ELF 活动段与 `.data.external.clone` 契约、纯验证器、Pure-RO/`dc civac`/栈帧 `<1 KiB` 与双档常驻零漂移）。**QEMU**：`0x51f0fcda` 已验三档切换、`.data.external.clone` 同步与模拟 `crt0` 重启、GDB 篡改双表冲突保护、QSD2 三样本选中即时刷新（`req=1/fin=1/busy=0`、`0x5/0x1/0x4/0x2`）及照片/视频切换。**实机**：Z5 II C1.20（`0x610d9399` + 本版 `0x51f0fcda`）已全量通过高敏→视频实录/回放→拨回照片→防误→SD 校验无冲突与双段字节还原（`xm6_patch_count=3, xm6_foreign=0`、`task_313` 栈峰值 `2160 / 4096 B`、黑匣子零异常），结合同机前测（高敏检出低于 941 的 `832/908/931` 框及临时 `999` 反证、冷启/暖唤醒、10 槽混合/单槽 Z8M1 `CRC OK`/第三方 PCNNP-754 `格式通过`/取消/热拔卡 `卡已变更`）完成闭环，见[测试指南](TESTING.md#pcnnp-af)。 |
+
+### PCNNP AF（PR #6）
+
+- [PCNNP AF](../features/photo/pcnnp_af/feature.py) 仅进 `debug`，沿用 `0x610d9399` 常驻（`release` `0xa0ec6e4a` 零漂移）。切档和恢复前对 XM6 活动段（`.data.external`）及 `crt0` 备份段（`.data.external.clone`）均执行 `dc civac` 刷新与双表一致性校验，备份段非零时先写备份段再写活动段，根除照片↔视频切换触发 XM6 `crt0_init_data_sections` 覆回原厂表与误报 `冲突` 的真机缺陷；SD 只读校验在独立后台任务中绑定来源卷与挂载代次，区分格式、原厂一致与 Z8M1 CRC，选中“SD 模型校验 (只读)”时通过 `z52_pcnnp_notify_and_wait` 唤醒并限时等待使父菜单即时刷新短标签；移除未验证的 NPU 写入、回滚、写开关与 QSD1 死路径，QEMU 只保留 `pcnnp-status`。收口阶段拆分纯头验证器 [pcnnp_validate.c](../features/photo/pcnnp_af/pcnnp_validate.c)、复用 [z52_mem.h](../runtime/core/z52_mem.h) 原语，并将 [test_pcnnp_af.py](../tests/test_pcnnp_af.py) 清理为符合 `AGENTS.md` 的零 mock ROM/纯验证器/Pure-RO 契约集。
+
+### PR #5 实机基线
+
+Nikon Z5 II C1.20（`0xaba1064e`）实机已验证 H.265 10-bit 30p `3840×2560` 成片（HEVC SPS + `NCTG[0x0101]` 均 `3840×2560`）、无闪屏真实 3:2 待机预览、机内 3:2 ↔ `◎ LIVE` 双向流畅回放零卡死、以及视频拨杆开槽 04 3D LUT 回放 `◎ LIVE` 不再误叠滤镜；8-bit / 24p / 25p / DX 自动拦截待实机复核。
 
 ### FXCore（冻结 ABI v3）
 

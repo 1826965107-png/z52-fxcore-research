@@ -111,6 +111,7 @@ FORBIDDEN_RESIDENT_SYMBOL_PREFIXES: tuple[str, ...] = (
     "z52_og_",
     "z52_nraw_",
     "z52_hv_",
+    "z52_pcnnp_",
     "z52_raw_precap_",
     "z52_lv_pipe_",
     "z52_menu_",

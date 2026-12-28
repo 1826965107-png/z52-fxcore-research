@@ -17,6 +17,7 @@ Usage:
   python3 tools/z52_ctl.py log-lut-status | log-lut-set <off|rec709|1..16|slot1..slot16|force=0|1|rescan> [...]
   python3 tools/z52_ctl.py nraw-status | nraw-set <normal|basic|low|fine|4k16x9|4k3x2|6k16x9|6k3x2|force=0|1> ...
   python3 tools/z52_ctl.py h265-og-status
+  python3 tools/z52_ctl.py pcnnp-status
   python3 tools/z52_ctl.py loader-status | loader-inject <path-to-WL.PATCH>
   python3 tools/z52_ctl.py vfs-status | vfs-stage [--dir <sd_root>] [--clear] [<rel_path>=<local_file> ...]
 """
@@ -662,6 +663,32 @@ def _cmd_h265_og_status(ctx: _CtlCtx) -> None:
     })
 
 
+def _cmd_pcnnp_status(ctx: _CtlCtx) -> None:
+    va = resolve_feature_ram_va(ctx.manifest, "pcnnp_af")
+    with ctx.qmp() as qmp:
+        w = qmp.read_words(va, 45)
+        if len(w) != 45 or w[:2] != [0x5A353250, 4]:
+            raise SystemExit("ERROR: expected initialized PCNNP v4 state")
+        snor = decode_persist_word(qmp.read_words(PERSIST_WORD2_VA, 1)[0])
+    errors = struct.pack("<3I", *w[42:45])[:10]
+    _dump_json({
+        "ram_va": hex(va), "version": w[1], "mode": w[2], "applied_mode": w[3],
+        "persist_loaded": bool(w[4]), "persist_error": bool(w[15]),
+        "snor_mode": (snor["payload_int"] >> 3) & 3 if snor["valid"] else None,
+        "xm6_elf_loaded": bool(w[5]), "xm6_backup_ready": bool(w[6]),
+        "xm6_patch_count": w[7], "xm6_foreign": bool(w[8]),
+        "pcnnp_load_calls": w[9], "pcnnp_load_completed": w[10], "load_step_skips": w[11],
+        "xm6_busy": bool(w[12]), "xm6_inflight": w[13], "xm6_reload_pending": bool(w[14]),
+        "xm6_animal_eff_va": hex(w[16] | w[17] << 32),
+        "xm6_vehicle_eff_va": hex(w[18] | w[19] << 32),
+        "sd_request": w[20], "sd_finished": w[21], "sd_busy": w[22], "sd_slot": w[23],
+        "sd_format_mask": hex(w[24]), "sd_crc_mask": hex(w[25]), "sd_reject_mask": hex(w[26]),
+        "last_error": w[27], "sd_drive": chr(w[28]) if w[28] in (65, 66, 81) else None,
+        "sd_mount_gen": w[29], "sd_rec_skips": w[30], "sd_stock_mask": hex(w[31]),
+        "sd_slot_bytes": w[32:42], "sd_slot_err": list(errors),
+    })
+
+
 def _cmd_nraw_status(ctx: _CtlCtx) -> None:
     nr_va = resolve_feature_ram_va(ctx.manifest, "nraw_opengate")
     with ctx.qmp() as qmp:
@@ -978,6 +1005,7 @@ _HANDLERS: dict[str, Callable[[_CtlCtx], None]] = {
     "nraw-status": _cmd_nraw_status,
     "nraw-set": _cmd_nraw_set,
     "h265-og-status": _cmd_h265_og_status,
+    "pcnnp-status": _cmd_pcnnp_status,
     "log-lut-status": _cmd_log_lut_status,
     "log-lut-set": _cmd_log_lut_set,
     "loader-status": _cmd_loader_status,

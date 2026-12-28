@@ -46,16 +46,16 @@ class TestLoaderBoundary(unittest.TestCase):
         self.assertEqual(LOADER_MAX_SLOTS, 128)
         self.assertEqual(len(rel_slots), 62)
         self.assertEqual(len(rel_sites), 109)
-        self.assertEqual(len(dbg_slots), 76)
-        self.assertEqual(len(dbg_sites), 144)
-        self.assertEqual(len(LOADER_HOOK_SLOTS), 76)
-        self.assertEqual(len(LOADER_CALL_SITES), 144)
+        self.assertEqual(len(dbg_slots), 78)
+        self.assertEqual(len(dbg_sites), 147)
+        self.assertEqual(len(LOADER_HOOK_SLOTS), 78)
+        self.assertEqual(len(LOADER_CALL_SITES), 147)
 
         ids = [s.id for s in rel_slots]
         self.assertEqual(ids, sorted(ids))
         self.assertEqual(len(set(ids)), 62)
         self.assertEqual(compute_slot_valid_mask(rel_slots).bit_count(), 62)
-        self.assertEqual(LOADER_VALID_SLOT_MASK.bit_count(), 76)
+        self.assertEqual(LOADER_VALID_SLOT_MASK.bit_count(), 78)
 
         # Slot 19 must call stock og_plan_type_mov directly (no resident 6K fallback)
         slot19 = LOADER_SLOT_BY_ID[19]

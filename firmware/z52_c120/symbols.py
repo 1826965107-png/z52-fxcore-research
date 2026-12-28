@@ -280,6 +280,10 @@ FW_FUNCS: dict[str, int] = {
     "fw_hv_eb14":                     0x4103E894,  # Sensor RAW source pair leaf (table 0x28CC)
     "fw_hv_rate":                     0x402FCEAC,  # H.264/H.265 36B rate-row selector (key, dst)
     "fw_hv_nctg_101":                 0x406DB824,  # NCTG tag 0x101 getter (stock .data ptr @ 0x0A02987EF0)
+
+    # PCNNP AI Subject Detection & CEVA-XM6 ELF loader verified ROM callees (--profile debug; Slots 78..79)
+    "fw_pcnnp_load":                  0x40C9B680,  # PCNNP model DMA loader (steps 0..14)
+    "fw_xm6_elf_load":                0x40C92E64,  # CEVA-XM6 ELF loader (elf_rom, int_dst, ext_dst)
 }
 for _vbar_off in range(0, 0x800, 0x80):
     FW_FUNCS[f"fw_vbar_slot_{_vbar_off:03x}"] = STOCK_VBAR_VA + _vbar_off
@@ -457,6 +461,10 @@ FW_HOOKS: dict[
     "hv_rate_1":        (0x402FDCA8, FW_FUNCS["fw_hv_rate"], "bl"),
     "hv_rate_2":        (0x402FE454, FW_FUNCS["fw_hv_rate"], "bl"),
     "hv_rate_3":        (0x40300A58, FW_FUNCS["fw_hv_rate"], "bl"),
+    # Verified PCNNP AI Subject Detection & CEVA-XM6 ELF loader hook sites (--profile debug; Slots 78..79; 3 sites)
+    "pcnnp_load_0":     (0x40C9ADB8, FW_FUNCS["fw_pcnnp_load"], "bl"),
+    "pcnnp_load_1":     (0x40C9B580, FW_FUNCS["fw_pcnnp_load"], "bl"),
+    "xm6_elf_load":     (0x40C92CC4, FW_FUNCS["fw_xm6_elf_load"], "bl"),
 }
 
 OG_PLAN_EXTRA_SITES: tuple[tuple[int, str], ...] = ((FW_HOOKS["og_plan_1"][0], "b_call"),)

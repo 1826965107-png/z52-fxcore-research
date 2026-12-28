@@ -122,6 +122,16 @@ TCG 按键参考时长（完成条件始终以状态变化为准）：
   3. **`0x111` 视频文件类型切换提示框**：选中 N-RAW 按 `ok` 会弹 2–3s 提示框，轮询 `video_entry_cnt > before` 最多 `9s`，超时再补按一次 `ok`；
   4. **未知行位探测（如 `0x2D5` 照相机声音）**：按 `right` 前记 `open_custom_cnt`，未递增则 `left + down` 试下一行。
 
+### PCNNP AF
+
+`debug full` 下进入照片菜单的 AI 识别增强，依次选高敏、防误、标准。用同版清单和 `tools/z52_ctl.py pcnnp-status` 观察状态 v4，核对 `applied_mode` 为 1、2、0。两张表（及 XM6 `crt0` 填充后的 `.data.external.clone` 备份段）均须符合上次成功写入的档位，切档时先写备份段再写活动段并执行 `dc civac`，保证照片↔视频切换重启 XM6 后不回退原厂也不误报冲突。仅在 QEMU 将高敏动物表首项 820 改为 777，再选防误和标准，应保持 777，车辆表与备份表不变，`xm6_foreign=1`。出现冲突后停止写表，等待原厂重新加载 AI ELF 或冷启。
+
+在加载补丁的卡上放置 `Z52/PCNNP/SLOT00.PCN` 至 `SLOT09.PCN`（可缺项）。显式选“SD 模型校验 (只读)”唤醒后台扫描并限时等待完成，恢复标准阈值，退出回父菜单即刷新最终短标签（超时未完则显示校验中，可切出重进或读 `sd_finished`、`sd_busy`、`last_error` 和逐槽 `sd_slot_err`）。开机仅恢复选项。任务遇到换卡、录制或切离 SD 时作废本轮结果。卡变更后应冷启重新绑定。
+
+- 使用本地原厂副本时，从每槽头部 `+0x28` 读取实际长度，先确认在槽内。原始 PCNNP 的 `sd_format_mask` 表示格式和填充通过，`sd_stock_mask` 表示与该槽原厂文件逐字节相同。Z8M1 的 `sd_crc_mask` 表示头和负载 CRC 均通过。两者均不会写入 NPU。
+- QSD2 放入原厂槽 0、破坏魔数的槽 1、CRC 正确的 Z8M1 槽 2。即使 `pcnnp_load_calls=0`，格式、原厂、CRC、拒绝四个掩码也应分别为 `0x5/0x1/0x4/0x2`，槽 1 报错 2。任一文件被拒绝时菜单显示失败。
+- 实机用同版 manifest 的 PTP `watch ram.pcnnp_af --struct z52_pcnnp_af_state_t --count 1`。对比同一主体的识别框，检查暖唤醒、照片与视频切换、实卡扫描和 H.265/N-RAW 实录回放。A53 读回无法证明 XM6 已使用新阈值。
+
 ## QEMU 自动化与原始启动参数
 
 日常使用 [qemu/run_z52.sh](../qemu/run_z52.sh)（硬件差异见 [FIRMWARE_FORMAT](reference/FIRMWARE_FORMAT.md#qemu-机型适配与硬件差异)）。启动前确保无其他 QEMU 实例；仅缺副本或传 `--reset-settings` 时覆盖 `snor_run.bin`。手工启动判据：`z52_run.log` 出现 `"direct input (live view)"` 后再等约 `3.5s`。

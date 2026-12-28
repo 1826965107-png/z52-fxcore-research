@@ -74,8 +74,7 @@ SNOR_KEY_LAYOUT: dict[str, dict[str, int]] = {
     "live_photo.audio_off": {"word": 2, "shift": 0, "mask": 0x1, "encoding_version": 1},
     # bit 1: free (retired live_photo.shutter_mute_off, key_id 0x0803)
     "h265_opengate.mode": {"word": 2, "shift": 2, "mask": 0x1, "encoding_version": 1},
-    # Reserved for PR #6 (not yet registered):
-    #   bits 3..4  : pcnnp_af.mode      (shift=3, mask=0x3)
+    "pcnnp_af.mode": {"word": 2, "shift": 3, "mask": 0x3, "encoding_version": 1},
     #   bits 5..7  : free (3 bits)
     "nraw_opengate.restore_tag": {"word": 2, "shift": 8, "mask": 0x1F, "encoding_version": 1},
     # Word 3 (0x0F2C)
