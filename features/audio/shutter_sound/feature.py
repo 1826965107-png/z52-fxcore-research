@@ -18,7 +18,6 @@ class ShutterSoundFeature(Feature):
     requires = ("gate",)
     c_sources = (
         ROOT / "runtime" / "services" / "z52_fs.c",
-        ROOT / "runtime" / "services" / "z52_fs_replace.c",
         ROOT / "runtime" / "services" / "z52_crc32.c",
         ROOT / "runtime" / "services" / "z52_str.c",
         ROOT / "runtime" / "ui" / "z52_ui_kit.c",
@@ -27,7 +26,11 @@ class ShutterSoundFeature(Feature):
     )
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_shutter_sound_tick"
+    uses_asset_svc = True
     ram_bytes = 98304  # z52_shutter_sound_ram_t (96 KiB: up to 500 ms PCM + 13-slot WAV metadata)
+    extra_ram_slots = (
+        ("shutter_work", 98304, 64, "patch_ext"),  # Isolated 96 KiB WAV import/staging buffer
+    )
 
     def settings(self) -> tuple[SettingSpec, ...]:
         return (
@@ -41,6 +44,25 @@ class ShutterSoundFeature(Feature):
                 min_val=0,
                 max_val=16,
                 snor_bias=1,
+            ),
+            SettingSpec(
+                key_id=0x0402,
+                key="shutter_sound.witness",
+                c_name="shutter_sound_witness",
+                value_type="u8",
+                storage="snor",
+                default=0,
+                min_val=0,
+                max_val=3,
+            ),
+            SettingSpec(
+                key_id=0x0403,
+                key="shutter_sound.recovery",
+                c_name="shutter_sound_recovery",
+                value_type="bytes",
+                storage="card",
+                default=b"",
+                max_len=64,
             ),
         )
 

@@ -58,6 +58,10 @@ if TYPE_CHECKING:
 VALID_BUILD_MODES: tuple[str, ...] = ("static", "dynamic")
 W5_DEC_CB_RAM_BYTES = 64
 W5_DEC_CB_RAM_ALIGN = 64
+FILE_BROWSE_RAM_BYTES = 256
+FILE_BROWSE_RAM_ALIGN = 64
+ASSET_SVC_RAM_BYTES = 2048
+ASSET_SVC_RAM_ALIGN = 64
 RUNTIME_DIR = ROOT / "runtime"
 RUNTIME_SERVICES_DIR = RUNTIME_DIR / "services"
 RUNTIME_DRIVERS_DIR = RUNTIME_DIR / "drivers"
@@ -855,16 +859,37 @@ def _stage_allocate_resources(
             raise ValueError(f"Feature '{feat.name}' has invalid ram_arena={feat_arena!r}")
         if feat.ram_bytes > 0 and feat_arena == "patch_ext":
             _reserve_ram(feat.name, feat.ram_bytes, feat.ram_align, arena="patch_ext")
+        for slot_name, slot_size, slot_align, slot_arena in getattr(feat, "extra_ram_slots", ()):
+            if slot_arena not in ("auto", "primary", "ext", "patch_ext"):
+                raise ValueError(
+                    f"Feature '{feat.name}' extra slot '{slot_name}' has invalid arena={slot_arena!r}"
+                )
+            if slot_size > 0 and slot_arena == "patch_ext":
+                _reserve_ram(slot_name, slot_size, slot_align, arena="patch_ext")
     for feat in active_for_hooks_png:
         feat_arena = str(getattr(feat, "ram_arena", "auto"))
         if feat.ram_bytes > 0 and feat_arena != "patch_ext":
             _reserve_ram(feat.name, feat.ram_bytes, feat.ram_align, arena=feat_arena)
+        for slot_name, slot_size, slot_align, slot_arena in getattr(feat, "extra_ram_slots", ()):
+            if slot_size > 0 and slot_arena != "patch_ext":
+                _reserve_ram(slot_name, slot_size, slot_align, arena=slot_arena)
+    has_file_browse = any(
+        ("file_picker" in ana.reachable_kinds or "asset_manager" in ana.reachable_kinds)
+        for ana in analyses
+    ) or any(bool(getattr(f, "uses_asset_svc", False)) for f in active_for_hooks_png)
+    has_asset_svc = any(
+        "asset_manager" in ana.reachable_kinds for ana in analyses
+    ) or any(bool(getattr(f, "uses_asset_svc", False)) for f in active_for_hooks_png)
     if has_png:
         _reserve_ram("png_service", PNG_SERVICE_RAM_BYTES, PNG_SERVICE_RAM_ALIGN)
-    if has_card_settings:
+    if has_card_settings or has_asset_svc:
         _reserve_ram("card_cfg", CARD_CFG_RAM_BYTES, CARD_CFG_RAM_ALIGN)
     if has_w5_dec_cb:
         _reserve_ram("w5_dec_cb", W5_DEC_CB_RAM_BYTES, W5_DEC_CB_RAM_ALIGN)
+    if has_file_browse:
+        _reserve_ram("file_browse", FILE_BROWSE_RAM_BYTES, FILE_BROWSE_RAM_ALIGN)
+    if has_asset_svc:
+        _reserve_ram("asset_svc", ASSET_SVC_RAM_BYTES, ASSET_SVC_RAM_ALIGN)
 
     planned_ui_pool = PlannedUiPool(
         consumed=uses_ui_pool,
@@ -987,6 +1012,8 @@ def _stage_collect_sources(
     has_settings: bool,
     has_card_settings: bool,
     has_w5_dec_cb: bool = False,
+    has_file_browse: bool = False,
+    has_asset_svc: bool = False,
 ) -> tuple[list[PlannedSource], list[Path]]:
     """Stage 4: Collect linked/resident/excluded C sources and deduplicated include dirs."""
     planned_sources: list[PlannedSource] = []
@@ -1058,7 +1085,7 @@ def _stage_collect_sources(
                 "settings",
                 "Linked into WL.PATCH for typed settings descriptor table & helpers",
             )
-        if has_card_settings:
+        if has_card_settings or has_asset_svc:
             _add_linked(
                 RUNTIME_SERVICES_DIR / "z52_crc32.c",
                 "crc32",
@@ -1068,6 +1095,28 @@ def _stage_collect_sources(
                 RUNTIME_SERVICES_DIR / "z52_card_cfg.c",
                 "card_cfg",
                 "Linked into WL.PATCH for dual-copy on-card configuration service",
+            )
+        if has_file_browse:
+            _add_linked(
+                RUNTIME_SERVICES_DIR / "z52_crc32.c",
+                "crc32",
+                "Linked into WL.PATCH for FileRef / directory identity hashing",
+            )
+            _add_linked(
+                RUNTIME_SERVICES_DIR / "z52_str.c",
+                "str_service",
+                "Linked into WL.PATCH for bounded UTF-8/path helpers",
+            )
+            _add_linked(
+                RUNTIME_SERVICES_DIR / "z52_file_browse.c",
+                "file_browse",
+                "Linked into WL.PATCH for read-only subdirectory browser & FileRef",
+            )
+        if has_asset_svc:
+            _add_linked(
+                RUNTIME_SERVICES_DIR / "z52_asset_svc.c",
+                "asset_svc",
+                "Linked into WL.PATCH for managed asset transactions, recovery & in-use protection",
             )
         for feat in resolved:
             if getattr(feat, "static_only", False):
@@ -1122,7 +1171,7 @@ def _stage_collect_sources(
                 "settings",
                 "Linked into static image for typed settings descriptor table & helpers",
             )
-        if has_card_settings:
+        if has_card_settings or has_asset_svc:
             _add_linked(
                 RUNTIME_SERVICES_DIR / "z52_crc32.c",
                 "crc32",
@@ -1132,6 +1181,28 @@ def _stage_collect_sources(
                 RUNTIME_SERVICES_DIR / "z52_card_cfg.c",
                 "card_cfg",
                 "Linked into static image for dual-copy on-card configuration service",
+            )
+        if has_file_browse:
+            _add_linked(
+                RUNTIME_SERVICES_DIR / "z52_crc32.c",
+                "crc32",
+                "Linked into static image for FileRef / directory identity hashing",
+            )
+            _add_linked(
+                RUNTIME_SERVICES_DIR / "z52_str.c",
+                "str_service",
+                "Linked into static image for bounded UTF-8/path helpers",
+            )
+            _add_linked(
+                RUNTIME_SERVICES_DIR / "z52_file_browse.c",
+                "file_browse",
+                "Linked into static image for read-only subdirectory browser & FileRef",
+            )
+        if has_asset_svc:
+            _add_linked(
+                RUNTIME_SERVICES_DIR / "z52_asset_svc.c",
+                "asset_svc",
+                "Linked into static image for managed asset transactions, recovery & in-use protection",
             )
         if planned_menus:
             _add_linked(
@@ -1212,6 +1283,8 @@ def plan_build(
         has_card_settings=has_card_settings,
         has_w5_dec_cb=has_w5_dec_cb,
     )
+    has_file_browse = any(slot.owner == "file_browse" for slot in ram_slots_ordered)
+    has_asset_svc = any(slot.owner == "asset_svc" for slot in ram_slots_ordered)
     planned_sources, inc_dirs = _stage_collect_sources(
         resolved,
         resident_paths,
@@ -1221,6 +1294,8 @@ def plan_build(
         has_settings=bool(resolved_settings),
         has_card_settings=has_card_settings,
         has_w5_dec_cb=has_w5_dec_cb,
+        has_file_browse=has_file_browse,
+        has_asset_svc=has_asset_svc,
     )
 
     return BuildPlan(

@@ -2,7 +2,7 @@
 #define Z52_CUBE_FIT_H
 
 #include <stdint.h>
-#include "z52_fs.h"
+#include "z52_asset_svc.h"
 #include "z52_lut_io.h"
 #include "z52_isp_mipu.h"
 
@@ -87,26 +87,36 @@ enum {
 void z52_cube_bake_video_3dlut(const uint8_t *rgb17, uint32_t slot, z52_video_3dlut_t *out_v3d);
 void z52_cube_fit_mipu_grades(const uint8_t *rgb17, z52_mipu_grade_t out_grades[4]);
 
-/* Video LUT managed library I/O (SD:/IMPORT/VIDEO .cube -> SD:/Z52/LIB/VIDEO/Sxx.ZVL) */
-int32_t z52_zvl_import_cube(
-    const z52_fs_dir_item_t *item,
-    char                     src_drive,
-    uint32_t                 slot,
-    z52_zvl_header_t        *out_hdr,
-    z52_video_3dlut_t       *out_v3d);
+/* Video LUT pure candidate builder & buffer validator (official I/O owned by z52_asset_svc) */
+int32_t z52_zvl_build_candidate(
+    const z52_file_ref_t *ref,
+    uint32_t              slot,
+    const z52_asset_io_t *io,
+    uint8_t              *out_buf,
+    uint32_t              out_cap,
+    uint32_t             *out_len,
+    z52_zvl_header_t     *out_hdr);
 
-int32_t z52_zvl_load_slot(uint32_t slot, z52_zvl_header_t *out_hdr, z52_video_3dlut_t *out_v3d);
-int32_t z52_zvl_delete_slot(uint32_t slot);
+int32_t z52_zvl_validate_and_decode(
+    const uint8_t     *raw,
+    uint32_t           raw_len,
+    uint32_t           expected_slot,
+    z52_zvl_header_t  *out_hdr,
+    z52_video_3dlut_t *out_v3d);
 
-/* Photo LUT managed library I/O (SD:/IMPORT/PHOTO .cube -> SD:/Z52/LIB/PHOTO/Sxx.ZPL) */
-int32_t z52_zpl_import_cube(
-    const z52_fs_dir_item_t *item,
-    char                     src_drive,
-    uint32_t                 slot,
-    z52_zpl_header_t        *out_hdr,
-    z52_mipu_grade_t         out_grades[4]);
+/* Photo LUT pure candidate builder & buffer validator (official I/O owned by z52_asset_svc) */
+int32_t z52_zpl_build_candidate(
+    const z52_file_ref_t *ref,
+    const z52_asset_io_t *io,
+    uint8_t              *out_buf,
+    uint32_t              out_cap,
+    uint32_t             *out_len,
+    z52_zpl_header_t     *out_hdr);
 
-int32_t z52_zpl_load_slot(uint32_t slot, z52_zpl_header_t *out_hdr, z52_mipu_grade_t out_grades[4]);
-int32_t z52_zpl_delete_slot(uint32_t slot);
+int32_t z52_zpl_validate_and_decode(
+    const uint8_t    *raw,
+    uint32_t          raw_len,
+    z52_zpl_header_t *out_hdr,
+    z52_mipu_grade_t  out_grades[4]);
 
 #endif /* Z52_CUBE_FIT_H */

@@ -170,6 +170,9 @@ class TestMultiMenuAndLogLut(unittest.TestCase):
                 ram_slots={
                     "gate": (0x0A165F0100, 0x640),
                     "log_lut": (0x0A165F0E00, 1024),
+                    "card_cfg": (0x0A165F2000, 2048),
+                    "file_browse": (0x0A165F2800, 256),
+                    "asset_svc": (0x0A165F2900, 2048),
                     "ui_pool": (0x0A16480000, 65536),
                 },
             )

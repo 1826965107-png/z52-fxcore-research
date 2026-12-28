@@ -487,7 +487,13 @@ class TestAArch64CompileAndBuild(unittest.TestCase):
                 self,
                 sources,
                 include_dirs=[td_p, *RUNTIME_INC_DIRS, FW_DIR, LOG_LUT_DIR],
-                ram_slots={"gate": (0x0A165F0100, 0x640), "log_lut": (0x0A165F0E00, 1024)},
+                ram_slots={
+                    "gate": (0x0A165F0100, 0x640),
+                    "log_lut": (0x0A165F0E00, 1024),
+                    "card_cfg": (0x0A165F2000, 2048),
+                    "file_browse": (0x0A165F2800, 256),
+                    "asset_svc": (0x0A165F2900, 2048),
+                },
             )
 
     def test_build_wl_patch_end_to_end_and_pure_ro_enforcement(self) -> None:

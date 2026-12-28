@@ -177,17 +177,18 @@ typedef struct z52_widget_list {
     const char               *(*get_short_label)(uint32_t val);
 } z52_widget_list_t;
 
-/* ---- 4. Reusable SD FilePicker Widget ---- */
+/* ---- 4. Reusable SD FilePicker Widget (page_arena subdirectory & pagination) ---- */
 
 typedef struct z52_widget_file_picker {
     z52_bilingual_text_t      title;
     const char               *dir;
     const char               *ext_filter;
-    z52_bilingual_text_t      fixed_first_item; /* Optional fixed row 0 (e.g. "Stock (ROM)") */
+    z52_bilingual_text_t      fixed_first_item; /* Optional fixed row 0 at depth 0 (e.g. "Stock (ROM)") */
     z52_view_result_t       (*on_file_picked)(
-        uint32_t idx, const z52_fs_dir_item_t *item, char drive, const void *user_ctx);
+        uint32_t idx, const z52_file_ref_t *ref, const void *user_ctx);
     const z52_page_binding_t *next_binding;     /* Optional declarative next page pushed on pick */
     const void               *user_ctx;
+    const z52_browse_io_t    *browse_io;        /* NULL in firmware -> native fw_fs / QSD2 */
 } z52_widget_file_picker_t;
 
 /* ---- 5. Multi-Layer Asset Manager Orchestrator ---- */
@@ -195,6 +196,7 @@ typedef struct z52_widget_file_picker {
 typedef struct z52_widget_asset_mgr {
     z52_bilingual_text_t        title;
     const z52_asset_mgr_desc_t *desc;
+    const z52_browse_io_t      *browse_io;      /* NULL in firmware -> native fw_fs / QSD2 */
 } z52_widget_asset_mgr_t;
 
 /* ---- 6. Read-Only Wrapped InfoViewer Widget ---- */
@@ -217,9 +219,10 @@ extern const z52_widget_page_t k_z52_widget_am_home_page;
 extern const z52_widget_page_t k_z52_widget_info_viewer_page;
 
 /* Reusable FilePicker helpers (runtime/ui/widgets/file_picker.c) */
-uint32_t z52_ui_file_picker_scan(const char *dir, const char *ext_filter);
 void     z52_ui_file_picker_format_name(const char *name, char *buf, uint32_t cap);
-void     z52_ui_file_picker_format_dir(const char *dir, char *buf, uint32_t cap);
+void     z52_ui_file_picker_format_dir(char drive, const char *root_dir, const char *sub_dir, char *buf, uint32_t cap);
+/* Retrieve independent copied FileRef from an active FilePicker frame (NULL if none picked). */
+const z52_file_ref_t *z52_ui_file_picker_last_ref(const z52_view_stack_t *vs, const z52_view_frame_t *frame);
 
 /* Parent-row right-column summary formatters (one per widget type) */
 const char *z52_widget_choice_parent_value(const void *cfg, uint32_t lang, char *buf, uint32_t cap);

@@ -13,7 +13,7 @@
 - **视频监看 `.ZVL`**（`20,036 B`，`Z52/LIB/VIDEO/S02..S16.ZVL`）：64 B 头（魔数 `"ZVL1"`、`version=3`、名称、短名与 IEEE CRC32）+ 19,972 B `z52_video_3dlut_t`（256 B 全分辨率中性轴 `y1d` + 17³ `{dy, Cb', Cr', 0}` 四面体 3D 表，固定 Log `[64..192]` 色度窗，导入无需手选输入曲线）。仅在视频 Log 色调模式（`z52_disp_va_is_video_log_tone()`，与原厂 `0x403A9A70` 一致）下生效，切到 H.264 / H.265 8-bit / SDR / HLG 自动暂停。槽 `01: Rec.709` 走 0% CPU 硬件 DISP View Assist；自定义槽 `S02..S16` 直接走 4×2 色度子网格 17³ NEON 四面体 3D LUT（复用 `+0xA60` 1 帧保留管线，DISP Mode-1 切 LCD `enB=1,enA=1` 恒等直通 + EVF 原厂 OLED 校准，槽 17 仅重定向不二次处理像素，开启伪色或切回照片档时自动让位并恢复 DISP）。视频档开启 Log 自定义槽时，Log/代理视频回放因同样经 8-bit NV12/NV16 与 `disp_state <= 1` 进入 DISP 直通表（`PB 0x4167EB80`），会同步套用当前 17³ 3D LUT（回放旧 SDR 视频时可临时关闭 `Video Log LUT` 或拨回照片档还原）。
 - **照片 2A `.ZPL`**（`3,264 B`，`Z52/LIB/PHOTO/S01..S16.ZPL`）：64 B 头（魔数 `"ZPL1"`、名称、短名、`base_profile=1` 与 IEEE CRC32）+ 4 × 800 B EXPEED 7 MIPU 2A 硬件参数（`25% / 50% / 75% / 100%` 四档强度）。切换槽位时直接加载进共享 LUT 池（照片每槽 4 KiB），运行时零拟合。
 
-照片、视频和声音库文件经 [z52_fs_replace.c](../../runtime/services/z52_fs_replace.c) 写入。按 A、B 读序寻找已有槽，新建使用源卡。使用原厂整文件写法（`0x40C076C8` 的 `0x301`），关闭后检查长度和内容，成功才提交 RAM。原地写入遇掉电或短写时旧库文件可能损坏。QSD2 仅模拟成功，不写回虚拟目录。
+照片、视频和声音库文件由各纯候选编解码器在调用方提供的有界工作区内生成完整候选字节流后，统一经 [z52_asset_svc.c](../../runtime/services/z52_asset_svc.c) 锁定单一目标卷与 `(mount_gen, 128-bit SD CID)` 执行两阶段保留旧副本替换与 512 B 流式回读复核（含 `Sxx.JRN` 崩溃恢复证据，遵守 `P-FS-01` 且严禁跨卡写入/覆盖在用槽位），成功后由业务功能提交缓存与恢复记录；QSD2 仅用于虚拟只读浏览与目录/代次测试，不能证明物理 FAT 持久化。
 
 | 对比维度 | 方案 A：ISP `MIPU_LV` (`0x15140000`)（已采用） | 方案 B：DISP Direct Input Mode-0 (`0x402D9620`) |
 |---|---|---|

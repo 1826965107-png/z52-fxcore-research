@@ -29,7 +29,6 @@ class VideoLogLutFeature(Feature):
     requires = ("gate", "log")
     c_sources = (
         ROOT / "runtime" / "services" / "z52_fs.c",
-        ROOT / "runtime" / "services" / "z52_fs_replace.c",
         ROOT / "runtime" / "services" / "z52_crc32.c",
         ROOT / "runtime" / "services" / "z52_str.c",
         ROOT / "runtime" / "drivers" / "z52_osd.c",
@@ -41,6 +40,7 @@ class VideoLogLutFeature(Feature):
     )
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_log_lut_tick"
+    uses_asset_svc = True
     ram_bytes = 1024
 
     def menu_items(self) -> list[PageSpec]:
@@ -130,6 +130,25 @@ class VideoLogLutFeature(Feature):
                 default=0,
                 min_val=0,
                 max_val=16,
+            ),
+            SettingSpec(
+                key_id=0x0302,
+                key="log_lut.witness",
+                c_name="log_lut_witness",
+                value_type="u8",
+                storage="snor",
+                default=0,
+                min_val=0,
+                max_val=3,
+            ),
+            SettingSpec(
+                key_id=0x0303,
+                key="log_lut.recovery",
+                c_name="log_lut_recovery",
+                value_type="bytes",
+                storage="card",
+                default=b"",
+                max_len=64,
             ),
         )
 

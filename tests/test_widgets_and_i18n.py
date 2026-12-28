@@ -128,20 +128,47 @@ static uint32_t g_lang = 1u; /* 1=EN, 8=ZH */
 uint32_t z52_ui_effective_lang(void) { return g_lang; }
 
 #include "z52_widgets.h"
+#include "z52_asset_svc.h"
 
-/* Stubs for FS used by AssetManagerWidget */
+/* Stubs for FS & Browse I/O used by FilePicker & AssetManagerWidget */
 static uint32_t g_mock_mount_gen = 1u;
 int z52_fs_is_mounted(void) { return (g_mock_mount_gen & 1u) != 0u; }
 uint32_t z52_fs_mount_gen(char drive) { (void)drive; return g_mock_mount_gen; }
 int32_t z52_fs_mkdir_p(const char *p, char d) { (void)p; (void)d; return 0; }
+static uint32_t mock_bio_drive_count(void *u) { (void)u; return 1u; }
+static char mock_bio_drive_at(void *u, uint32_t i) { (void)u; return (i == 0u) ? 'A' : '\0'; }
+static uint32_t mock_bio_mount_gen(void *u, char d) { (void)u; return (d == 'A') ? g_mock_mount_gen : 0u; }
+static int mock_bio_read_cid(void *u, char d, uint8_t cid[16]) { (void)u; (void)d; memset(cid, 0x22, 16u); return 1; }
+static int mock_bio_is_rec(void *u) { (void)u; return 0; }
+static int mock_bio_dir_exists(void *u, char d, uint32_t g, const char *rel) { (void)u; (void)d; (void)g; (void)rel; return 1; }
+static int32_t mock_bio_enum_dir(void *u, char d, uint32_t g, const char *rel, z52_browse_emit_fn_t emit, void *ectx) {
+    (void)u; (void)d; (void)g;
+    if (rel && strstr(rel, "PRESETS") != NULL) {
+        z52_browse_raw_entry_t e0 = { "alpha_q_very_long_lut_filename_v1.cfg", "ALPHA1.CFG", 512u, 0u, 0u, 1u, 0u };
+        z52_browse_raw_entry_t e1 = { "beta_warm_2383.cfg", "BETA.CFG", 512u, 0u, 0u, 1u, 0u };
+        z52_browse_raw_entry_t e2 = { "gamma_bw.cfg", "GAMMA.CFG", 512u, 0u, 0u, 1u, 0u };
+        emit(ectx, &e0); emit(ectx, &e1); emit(ectx, &e2);
+    } else {
+        z52_browse_raw_entry_t e0 = { "alpha_q_very_long_lut_filename_v1.cube", "ALPHA1.CUB", 512u, 0u, 0u, 1u, 0u };
+        z52_browse_raw_entry_t e1 = { "beta_warm_2383.cube", "BETA.CUB", 512u, 0u, 0u, 1u, 0u };
+        z52_browse_raw_entry_t e2 = { "gamma_bw.cube", "GAMMA.CUB", 512u, 0u, 0u, 1u, 0u };
+        emit(ectx, &e0); emit(ectx, &e1); emit(ectx, &e2);
+    }
+    return Z52_ASSET_OK;
+}
+static const z52_browse_io_t k_mock_browse_io = {
+    .drive_count  = mock_bio_drive_count,
+    .drive_at     = mock_bio_drive_at,
+    .mount_gen    = mock_bio_mount_gen,
+    .read_cid     = mock_bio_read_cid,
+    .is_recording = mock_bio_is_rec,
+    .dir_exists   = mock_bio_dir_exists,
+    .enum_dir     = mock_bio_enum_dir,
+};
 int32_t z52_fs_list_dir(
     const char *dir, const char *ext, z52_fs_dir_item_t *out, uint32_t max_items, uint32_t *out_cnt, char *out_drive) {
-    (void)dir; (void)ext;
-    assert(max_items >= 3u);
-    strcpy(out[0].name, "alpha_q_very_long_lut_filename_v1.cube");
-    strcpy(out[1].name, "beta_warm_2383.cube");
-    strcpy(out[2].name, "gamma_bw.cube");
-    *out_cnt = 3u;
+    (void)dir; (void)ext; (void)out; (void)max_items;
+    *out_cnt = 0u;
     *out_drive = 'A';
     return 0;
 }
@@ -232,10 +259,10 @@ static const z52_page_binding_t k_panel_bind = {
 static uint32_t g_fp_picked_cnt = 0u;
 static char g_fp_picked_name[32] = {0};
 static z52_view_result_t mock_fp_picked(
-    uint32_t idx, const z52_fs_dir_item_t *item, char drive, const void *user_ctx) {
-    (void)idx; (void)drive; (void)user_ctx;
+    uint32_t idx, const z52_file_ref_t *ref, const void *user_ctx) {
+    (void)idx; (void)user_ctx;
     g_fp_picked_cnt++;
-    if (item) z52_ui_strlcpy(g_fp_picked_name, item->name, sizeof(g_fp_picked_name));
+    if (ref) z52_ui_strlcpy(g_fp_picked_name, ref->display_name, sizeof(g_fp_picked_name));
     z52_view_result_t r = {0};
     r.op = Z52_VIEW_RES_POP;
     r.dirty_mask = Z52_VIEW_DIRTY_FULL;
@@ -247,28 +274,35 @@ static const z52_widget_file_picker_t k_fp_w = {
     .ext_filter = ".cfg",
     .on_file_picked = mock_fp_picked,
     .user_ctx = NULL,
+    .browse_io = &k_mock_browse_io,
 };
 static const z52_page_binding_t k_fp_bind = {
-    &k_z52_widget_file_picker_page.base, &k_fp_w, 2u, 20u, Z52_NAV_POP, 0u, 0u
+    &k_z52_widget_file_picker_page.base, &k_fp_w, 2u, 20u, Z52_NAV_POP,
+    Z52_BIND_F_CARD_BOUND | Z52_BIND_F_USES_UI_POOL, 0u
 };
 
 /* Mock Multi-Layer AssetManager */
 static uint8_t g_slot_occ[17] = {0};
 static uint32_t g_import_calls = 0u;
 static uint32_t g_delete_calls = 0u;
-static int mock_am_info(uint32_t s, char *buf, uint32_t cap) {
+static int mock_am_info(
+    uint32_t s, char drive, char *buf, uint32_t cap, uint32_t *crc_out, uint32_t *sz_out) {
+    (void)drive;
+    if (crc_out) *crc_out = g_slot_occ[s] ? (0x1000u + s) : 0u;
+    if (sz_out) *sz_out = g_slot_occ[s] ? 3264u : 0u;
     if (!g_slot_occ[s]) return 0;
     if (buf && cap > 0u) z52_ui_strlcpy(buf, "ExistingLUT", cap);
     return 1;
 }
-static int32_t mock_am_import(const z52_fs_dir_item_t *it, char drv, uint32_t s, uint32_t opt) {
-    (void)it; (void)drv; (void)opt;
-    g_slot_occ[s] = 1u;
+static int32_t mock_am_import(
+    const z52_file_ref_t *ref, const z52_slot_ref_t *sref, uint32_t opt) {
+    (void)ref; (void)opt;
+    g_slot_occ[sref->slot] = 1u;
     g_import_calls++;
     return 0;
 }
-static int32_t mock_am_delete(uint32_t s) {
-    g_slot_occ[s] = 0u;
+static int32_t mock_am_delete(const z52_slot_ref_t *sref) {
+    g_slot_occ[sref->slot] = 0u;
     g_delete_calls++;
     return 0;
 }
@@ -277,6 +311,7 @@ static const z52_import_option_t k_am_opts[2] = {
     {"S-Log3", 1u, "S-Log3"},
 };
 static const z52_asset_mgr_desc_t k_am_desc = {
+    .asset_class = Z52_ASSET_CLASS_PHOTO_LUT,
     .import_dir = "IMPORT\\PHOTO",
     .ext_filter = ".cube",
     .slot_min = 1u,
@@ -290,10 +325,11 @@ static const z52_asset_mgr_desc_t k_am_desc = {
     .option_count = 2u,
 };
 static const z52_widget_asset_mgr_t k_am_w = {
-    {"导入照片 LUT", "Import Photo LUT"}, &k_am_desc
+    {"导入照片 LUT", "Import Photo LUT"}, &k_am_desc, &k_mock_browse_io
 };
 static const z52_page_binding_t k_am_bind = {
-    &k_z52_widget_am_home_page.base, &k_am_w, 3u, 30u, Z52_NAV_STAY, 0u, 0u
+    &k_z52_widget_am_home_page.base, &k_am_w, 3u, 30u, Z52_NAV_STAY,
+    Z52_BIND_F_CARD_BOUND | Z52_BIND_F_USES_UI_POOL, 0u
 };
 
 static int send_evt(z52_view_stack_t *vs, uint32_t fw_evt, int16_t delta) {
@@ -421,7 +457,7 @@ int main(void) {
     assert(send_evt(vs, Z52_FW_EVT_OK, 0) == Z52_VIEW_EVT_CONSUMED);
     assert(vs->depth == 4u && vs->edit.mode == Z52_VIEW_EDIT_CONFIRM && g_import_calls == 0u);
     assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &snap));
-    assert(strstr(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "确认覆盖 S01?"));
+    assert(strstr(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "确认覆盖 A 卡 - S01?"));
     /* Left cancels confirm ONLY (stays at depth 4, 0 commits!) */
     assert(send_evt(vs, Z52_FW_EVT_LEFT, 0) == Z52_VIEW_EVT_CONSUMED);
     assert(vs->depth == 4u && vs->edit.mode == Z52_VIEW_EDIT_NONE && g_import_calls == 0u);
@@ -440,7 +476,7 @@ int main(void) {
     assert(send_evt(vs, Z52_FW_EVT_OK, 0) == Z52_VIEW_EVT_CONSUMED); /* -> Commit & POP_TO Home */
     assert(g_import_calls == 1u && vs->depth == 1u);
     assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &snap));
-    assert(strcmp(snap.title, "已保存 S01") == 0);
+    assert(strcmp(snap.title, "已保存 A 卡 - S01") == 0);
 
     /* P0-1 regression: Moving cursor off confirming row (S01 -> S02) then pressing OK MUST drop stale confirm
      * with ZERO commits and NEVER fall through to execute another row! */
@@ -569,14 +605,13 @@ int main(void) {
         vs->frames[0].selected_item_id = 2u; /* row 1 stable row_id */
 
         /* Compose Panel (Layer 0) -> standalone FilePicker (Layer 1) -> pick pops cleanly back to Layer 0 */
-        assert(z52_ui_file_picker_scan(k_fp_w.dir, k_fp_w.ext_filter) == 3u);
         assert(z52_view_push(vs, &k_fp_bind, 1u) == Z52_VIEW_OK);
         assert(vs->depth == 2u);
         assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &snap));
         assert(strcmp(snap.title, "选择配置") == 0 && snap.row_count == 3u && (snap.input_caps & Z52_UI_CAP_BACK) != 0u);
         vs->frames[1].row = 1u;
         assert(send_evt(vs, Z52_FW_EVT_OK, 0) == Z52_VIEW_EVT_CONSUMED);
-        assert(g_fp_picked_cnt == 1u && strcmp(g_fp_picked_name, "beta_warm_2383.cube") == 0);
+        assert(g_fp_picked_cnt == 1u && strcmp(g_fp_picked_name, "beta_warm_2383.cfg") == 0);
         assert(vs->depth == 1u && vs->frames[0].row == 1u);
     }
 
@@ -620,7 +655,9 @@ int main(void) {
                     ROOT / "runtime" / "ui" / "widgets" / "file_picker.c",
                     ROOT / "runtime" / "ui" / "widgets" / "asset_mgr.c",
                     ROOT / "runtime" / "ui" / "widgets" / "info_viewer.c",
+                    ROOT / "runtime" / "services" / "z52_crc32.c",
                     ROOT / "runtime" / "services" / "z52_str.c",
+                    ROOT / "runtime" / "services" / "z52_file_browse.c",
                     ROOT / "runtime" / "ui" / "z52_ui_kit.c",
                     src,
                 ],
@@ -629,7 +666,7 @@ int main(void) {
                     ROOT / "runtime" / "ui",
                     ROOT / "runtime" / "services",
                 ],
-                extra_flags=("-Wall", "-Wextra", "-Werror", "-DZ52_I18N_HOST_TEST"),
+                extra_flags=("-Wall", "-Wextra", "-Werror", "-DZ52_I18N_HOST_TEST", "-DZ52_FILE_BROWSE_HOST_STANDALONE"),
                 work_dir=td_p,
                 include_runtime=False,
                 include_fw=False,

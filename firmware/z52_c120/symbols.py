@@ -172,6 +172,7 @@ FW_FUNCS: dict[str, int] = {
     "fw_fs_stat":         0x402E423C,  # int32_t (path, stat_buf_0x240) -> 0 (u64 size @ +0x218)
     "fw_fs_mkdir":        0x402E4338,  # int32_t (path) -> 0
     "fw_fs_rmdir":        0x402E4388,  # int32_t (path) -> 0
+    "fw_fs_get_free_space": 0x402E43D4,  # int32_t ("A:", &bytes_per_cluster, &total_clusters, &free_clusters) -> 0
     "fw_fs_enum_dir":     0x402E44E4,  # int32_t (dir_path, attr_mask, cb(const void *entry)) -> 0 / 0x80000030
     "fw_fs_dir_exists":   0x402E45A8,  # int32_t (path) -> 0 if exists
     "fw_fs_file_exists":  0x402E45F4,  # int32_t (path) -> >= 0 if exists
@@ -774,6 +775,11 @@ FW_DATA = SimpleNamespace(
     RTOS_MAX_TSKID_VA=0x0A02BC3488,
     RTOS_TCB_PTR_TABLE_VA=0x0A04C31110,
     SD_SLOT_INIT_DONE_VA=0x0A04A7F980,
+    SD_CID_A_VA=0x0A02E5E928,          # CARDPS0 Slot A 128-bit HW SD CID (0x0A02E5E918 + 1*0x10; zeroed on eject)
+    SD_CID_B_BASE_VA=0x0A02E5EF48,     # CARDPS1 Slot B device table base (+ dev1*0x108 + 0x1C -> 128-bit HW SD CID)
+    SD_CID_B_STRIDE=0x108,
+    SD_CID_B_OFF=0x1C,
+    SD_SLOT_B_DEV_VA=0x0A0280EF88,     # int32_t: -1 when Slot B absent, 0..3 active device index
     MOVIE_REC_STATE_VA=0x0A03D1C07C,
     SD_STATUS_OK=0x04320080,
     FS_STAT_SIZE_OFF=0x218,

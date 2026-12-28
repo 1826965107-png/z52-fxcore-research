@@ -141,14 +141,13 @@ void     z52_cf_copy_bytes(void *dst, const void *src, uint32_t len);
 int      z52_cf_solve3x3(const float A[3][3], const float b[3], float out[3]);
 void     z52_cf_eval_rgb17(const uint8_t *rgb17, float r, float g, float b,
                            float *or_, float *og, float *ob);
-int32_t  z52_cf_stream_parse_cube(
-    const char              *sub_dir,
-    const z52_fs_dir_item_t *item,
-    char                     drive,
-    uint8_t                 *rgb17_out,
-    char                    *title_out,
-    uint32_t                 title_cap,
-    uint16_t                *size_out);
+int32_t  z52_cf_stream_parse_cube_ref(
+    const z52_file_ref_t *ref,
+    const z52_asset_io_t *io,
+    uint8_t              *rgb17_out,
+    char                 *title_out,
+    uint32_t              title_cap,
+    uint16_t             *size_out);
 void     z52_cf_choose_name(
     const char *cube_title,
     const char *filename,

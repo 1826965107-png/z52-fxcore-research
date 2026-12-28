@@ -288,6 +288,7 @@ class TargetProfile:
     stock_eg_filename: str = ""
     eg_prefix: str = ""
     eg_version: str = ""
+    manageable_drives: tuple[str, ...] = ("A", "B")
 
     def __post_init__(self) -> None:
         if not isinstance(self.id, str) or not self.id.strip():
@@ -593,6 +594,7 @@ def make_mock_target_profile(
         stock_eg_filename=base.stock_eg_filename,
         eg_prefix=base.eg_prefix,
         eg_version=base.eg_version,
+        manageable_drives=base.manageable_drives,
     )
 
 
@@ -628,6 +630,7 @@ def build_target_profile_from_spec(spec: Mapping[str, object]) -> TargetProfile:
         png_asset_hook_keys=spec["png_asset_hook_keys"],  # type: ignore[arg-type]
         png_icon_groups=spec["png_icon_groups"],  # type: ignore[arg-type]
         snor_words=spec.get("snor_words", {}),  # type: ignore[arg-type]
+        manageable_drives=tuple(spec.get("manageable_drives", ("A", "B"))),  # type: ignore[arg-type]
         snor_key_layout=spec.get("snor_key_layout", {}),  # type: ignore[arg-type]
         settings_retired_key_ids=frozenset(spec.get("settings_retired_key_ids", ())),  # type: ignore[arg-type]
         capabilities=spec["capabilities"],  # type: ignore[arg-type]

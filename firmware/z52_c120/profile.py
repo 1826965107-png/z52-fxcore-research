@@ -51,6 +51,7 @@ Z52_C120_CAPABILITIES: frozenset[str] = frozenset(
         "loader_v3",
         "snor_settings",
         "card_cfg",
+        "hw_sd_cid",
         # C1.20-specific hardware / ROM bindings (explicitly gated so non-C1.20 targets never enable silently)
         "c120_gate_core",
         "c120_lv_pipe",
@@ -99,5 +100,6 @@ Z52_C120_TARGET_SPEC: dict[str, object] = {
     "snor_key_layout": SNOR_KEY_LAYOUT,
     "settings_retired_key_ids": SETTINGS_RETIRED_KEY_IDS,
     "capabilities": Z52_C120_CAPABILITIES,
+    "manageable_drives": ("A", "B"),
     "budgets": Z52_C120_BUDGETS_SPEC,
 }

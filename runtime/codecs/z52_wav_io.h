@@ -2,7 +2,7 @@
 #define Z52_WAV_IO_H
 
 #include <stdint.h>
-#include "z52_fs.h"
+#include "z52_asset_svc.h"
 
 /*
  * Pure-RO In-Camera WAV -> .ZSM Shutter Sound Importer & Library Reader.
@@ -55,33 +55,30 @@ _Static_assert(sizeof(z52_zsm_header_t) == Z52_ZSM_HDR_SIZE, "z52_zsm_header_t m
 void z52_zsm_slot_path(uint32_t slot, char *out, uint32_t cap);
 
 /*
- * Stream-parse a .wav file from SD:/IMPORT/SOUND/<item->name>, resample up to
- * 500 ms (96,000 B) of 48 kHz 16-bit stereo with 98% peak normalization and
- * trailing-silence trim into caller-provided zsm_staging (Z52_ZSM_FILE_SIZE_MAX B),
- * and write SD:/Z52/LIB/SOUND/Sxx.ZSM. Never modifies or deletes the source WAV.
+ * Pure candidate builder: stream-parses a locked FileRef .wav via z52_asset_svc,
+ * resamples up to 500 ms (96,000 B) 48 kHz 16-bit stereo with 98% peak normalization,
+ * trailing-silence trim, and 64-frame fade-out into caller-provided isolated buffer
+ * `zsm_out` (>= Z52_ZSM_FILE_SIZE_MAX B). NEVER writes SD or touches playback PCM!
  */
-int32_t z52_wav_import_to_slot(
-    const z52_fs_dir_item_t *item,
-    char                     src_drive,
-    uint32_t                 slot,
-    uint8_t                 *zsm_staging,
-    char                    *out_name,
-    uint32_t                 out_name_cap,
-    char                    *out_short,
-    uint32_t                 out_short_cap);
+int32_t z52_wav_build_candidate(
+    const z52_file_ref_t *ref,
+    const z52_asset_io_t *io,
+    uint8_t              *zsm_out,
+    uint32_t              zsm_cap,
+    uint32_t             *out_len,
+    z52_zsm_header_t     *out_hdr);
 
-/* Read only the 64-byte header of a managed .ZSM slot (fast metadata scan). */
-int32_t z52_zsm_read_header(uint32_t slot, z52_zsm_header_t *out_hdr);
-
-/* Load and CRC-verify a managed .ZSM slot (up to 96,000 B PCM) into zsm_staging
- * (header at +0, PCM payload at +64). Writes actual PCM byte length to *out_pcm_bytes. */
-int32_t z52_zsm_load_slot(
-    uint32_t          slot,
-    uint8_t          *zsm_staging,
-    uint32_t         *out_pcm_bytes,
+/* Pure .ZSM header validator (fast metadata check; zero SD I/O). */
+int32_t z52_zsm_validate_header(
+    const uint8_t    *raw,
+    uint32_t          raw_len,
     z52_zsm_header_t *out_hdr);
 
-/* Delete managed .ZSM file for `slot` (never touches SD:/IMPORT/SOUND/). */
-int32_t z52_zsm_delete_slot(uint32_t slot);
+/* Pure .ZSM full-file validator & decoder (checks header + exact size + PCM CRC32). */
+int32_t z52_zsm_validate_and_decode(
+    const uint8_t    *raw,
+    uint32_t          raw_len,
+    z52_zsm_header_t *out_hdr,
+    uint32_t         *out_pcm_bytes);
 
 #endif /* Z52_WAV_IO_H */

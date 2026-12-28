@@ -609,10 +609,10 @@ WIDGET_METADATA: dict[str, WidgetMeta] = {
         required_capabilities=("native_menu",),
         uses_scroll_pool=True,
         uses_vg=False,
-        # Retained: 64-entry page dir table (8 KiB) + path stack (512 B) + current path/FileRef (512 B)
+        # Retained: 56-entry page dir table (~5.2 KiB) + path stack (512 B) + current path/FileRef (512 B)
         retained_arena_bytes=9216,
         # Active scratch: sort buffer + UTF-8/name normalization temporaries
-        active_scratch_bytes=4096,
+        active_scratch_bytes=6144,
     ),
     "asset_manager": WidgetMeta(
         kind="asset_manager",
@@ -624,9 +624,9 @@ WIDGET_METADATA: dict[str, WidgetMeta] = {
         required_capabilities=("native_menu",),
         uses_scroll_pool=True,
         uses_vg=False,
-        # Home page retained (FilePicker/Options/Slots internal layers accounted explicitly in analyzer)
-        retained_arena_bytes=512,
-        active_scratch_bytes=512,
+        # Home page retained: z52_am_home_inst_t (~1.2 KiB; FilePicker/Options/Slots accounted below)
+        retained_arena_bytes=2048,
+        active_scratch_bytes=1024,
     ),
     "info_viewer": WidgetMeta(
         kind="info_viewer",
@@ -824,6 +824,7 @@ def analyze_page_tree(
             uses_ui_pool = True
         elif isinstance(widget, FilePickerWidget):
             max_capacity = max(max_capacity, min(list_capacity, widget.capacity))
+            uses_ui_pool = True
             if widget.next_page is not None:
                 child = _resolve_child(widget.next_page, path)
                 if child.id in active_ids:
@@ -843,6 +844,7 @@ def analyze_page_tree(
                 )
         elif isinstance(widget, AssetManagerWidget):
             max_capacity = max(max_capacity, min(list_capacity, widget.capacity))
+            uses_ui_pool = True
             # Internal ViewStack layers: Home (current) -> FilePicker -> [Options] -> Slots (Confirm is modal: 0 layers)
             fp_meta = WIDGET_METADATA["file_picker"]
             home_retained = ancestors_retained + meta.retained_arena_bytes

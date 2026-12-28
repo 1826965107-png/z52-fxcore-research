@@ -211,10 +211,16 @@ extern void     fw_font_align(uint32_t language, uint32_t label, uint8_t *h, uin
 #define FW_FS_O_REPLACE           0x301u
 #define FW_FS_O_CREAT_WRONLY      0x101u
 #define FW_FS_ATTR_NONE           0x00u
+#define FW_FS_ATTR_READONLY       0x01u
+#define FW_FS_ATTR_SUBDIR         0x10u
 #define FW_FS_ATTR_ARCHIVE        0x20u
+#define FW_FS_DIR_ATTR_ALL        0x37u  /* ARCHIVE|SUBDIR|SYSTEM|HIDDEN|READONLY (G1 verified) */
 #define FW_FS_STAT_BUF_SIZE       0x240u
+#define FW_FS_ENTRY_LFN_OFF       0x0Eu  /* UTF-16LE LFN (exFAT only; FAT32 skips 0x0F -> 0) */
+#define FW_FS_ENTRY_ATTR_OFF      0x20Eu
 #define FW_FS_STAT_SIZE_LO_OFF    0x218u
 #define FW_FS_STAT_SIZE_HI_OFF    0x21Cu
+#define FW_FS_REL_PATH_MAX        127u   /* P-FS-01 verified limit after "X:\" */
 
 extern int32_t  fw_fs_open(const char *path, uint32_t flags, uint32_t attr);
 extern int32_t  fw_fs_close(int32_t fd);
@@ -226,6 +232,11 @@ extern int32_t  fw_fs_unlink(const char *path);
 extern int32_t  fw_fs_stat(const char *path, void *stat_buf_0x240);
 extern int32_t  fw_fs_mkdir(const char *path);
 extern int32_t  fw_fs_rmdir(const char *path);
+extern int32_t  fw_fs_get_free_space(
+    const char *drive_colon,
+    uint32_t *out_cluster_bytes,
+    uint32_t *out_total_clusters,
+    uint32_t *out_free_clusters);
 extern int32_t  fw_fs_enum_dir(const char *dir_path, uint8_t attr_mask, int32_t (*cb)(const void *entry));
 extern int32_t  fw_fs_dir_exists(const char *path);
 extern int32_t  fw_fs_file_exists(const char *path);

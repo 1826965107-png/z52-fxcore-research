@@ -71,15 +71,23 @@ class TestTypedSettingsPlanningAndValidation(unittest.TestCase):
         plan_full = plan_build(list(PRESETS["full"]), mode="dynamic", target=Z52_C120_PROFILE)
         plan_shuf = plan_build(list(reversed(PRESETS["full"])) + ["log", "false_color"], mode="dynamic", target=Z52_C120_PROFILE)
         self.assertEqual(plan_full.settings, plan_shuf.settings)
-        self.assertEqual(len(plan_full.settings), 13)
-        self.assertTrue(all(s.spec.storage == "snor" for s in plan_full.settings))
+        self.assertEqual(len(plan_full.settings), 19)
+        snor_full = [s for s in plan_full.settings if s.spec.storage == "snor"]
+        card_full = [s for s in plan_full.settings if s.spec.storage == "card"]
+        self.assertEqual(len(snor_full), 16)
+        self.assertEqual(
+            [s.spec.key for s in card_full],
+            ["log_lut.recovery", "shutter_sound.recovery", "photo_lut.recovery"],
+        )
         self.assertEqual([s.spec.key_id for s in plan_full.settings], sorted(s.spec.key_id for s in plan_full.settings))
-        # Release full has 0 card settings => card_cfg RAM slot is NOT allocated
-        self.assertNotIn("card_cfg", plan_full.ram_slots_dict)
+        # Release full includes asset recovery card settings => card_cfg RAM slot IS allocated
+        self.assertIn("card_cfg", plan_full.ram_slots_dict)
 
         plan_stripped = plan_build(["gate", "log"], mode="dynamic", target=Z52_C120_PROFILE)
         self.assertEqual([s.spec.key for s in plan_stripped.settings], ["log.mode"])
         self.assertEqual(plan_stripped.to_manifest_dict()["settings"][0]["key_id"], "0x0201")
+        # Stripped non-asset build has 0 card settings => card_cfg RAM slot is NOT allocated
+        self.assertNotIn("card_cfg", plan_stripped.ram_slots_dict)
 
     def test_global_snor_bit_overlap_caught_even_when_conflicting_feature_disabled(self) -> None:
         class _OverlapFeature(Feature):

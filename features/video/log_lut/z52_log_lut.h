@@ -37,6 +37,11 @@
 #define Z52_LOG_LUT_HW_VA_M1_SLOT1    1u
 #define Z52_LOG_LUT_HW_VA_PASSTHROUGH 2u
 
+#define Z52_LOG_REC_IDLE              0u /* OFF or Builtin Rec.709 (no card dependency) */
+#define Z52_LOG_REC_PENDING           1u /* Waiting for card mount / idle to verify recovery */
+#define Z52_LOG_REC_VERIFIED          2u /* Active user slot verified on locked (drive, mount_gen, CID) */
+#define Z52_LOG_REC_RESELECT          3u /* Unconfirmed / swapped / stale; prompt user to reselect */
+
 typedef struct z52_log_lut_state {
     uint32_t magic;                                                    /* +0x00 */
     uint32_t version;                                                  /* +0x04 */
@@ -68,13 +73,27 @@ typedef struct z52_log_lut_state {
     uint32_t hw_va_uploads;                                            /* +0x70 */
     uint32_t g14_auto_on;                                              /* +0x74 */
     uint32_t fit_count;                                                /* +0x78 */
-    uint32_t pending_preview;                                                    /* +0x7C */
-    uint32_t slot_crc[Z52_LOG_LUT_SLOT_COUNT];                         /* +0x80 (64 B) */
+    uint32_t pending_preview;                                          /* +0x7C */
+    uint32_t slot_crc[Z52_LOG_LUT_SLOT_COUNT];                         /* +0x80 (64 B: va_crc32) */
     uint8_t  slot_src[Z52_LOG_LUT_SLOT_COUNT];                         /* +0xC0 (16 B) */
     char     slot_names[Z52_LOG_LUT_SLOT_COUNT][Z52_LOG_LUT_NAME_CAP]; /* +0xD0 (384 B) */
     char     slot_shorts[Z52_LOG_LUT_SLOT_COUNT][Z52_LOG_LUT_SHORT_CAP];/* +0x250 (128 B) */
     uint32_t v3d_loaded_slot;                                          /* +0x2D0: slot loaded in VIDEO_3D_VA */
     uint32_t v3d_loaded_crc;                                           /* +0x2D4: CRC of loaded 3D table */
+    /* Phase 3A-3 locked-volume & recovery identity (180 B; total 908 B <= 1024 B) */
+    uint32_t slot_full_crc[Z52_LOG_LUT_SLOT_COUNT];                    /* +0x2D8 (64 B) */
+    uint32_t slot_file_size[Z52_LOG_LUT_SLOT_COUNT];                   /* +0x318 (64 B) */
+    uint8_t  slot_drive[Z52_LOG_LUT_SLOT_COUNT];                       /* +0x358 (16 B) */
+    uint8_t  managed_drive;                                            /* +0x368 */
+    uint8_t  active_drive;                                             /* +0x369 */
+    uint8_t  active_has_cid;                                           /* +0x36A */
+    uint8_t  recovery_state;                                           /* +0x36B: Z52_LOG_REC_* */
+    uint32_t managed_mount_gen;                                        /* +0x36C */
+    uint32_t active_mount_gen;                                         /* +0x370 */
+    uint32_t active_full_crc;                                          /* +0x374 */
+    uint8_t  snor_witness;                                             /* +0x378 */
+    uint8_t  _pad1[3];                                                 /* +0x379..+0x37B */
+    uint8_t  active_cid[16];                                           /* +0x37C..+0x38B */
 } z52_log_lut_state_t;
 
 _Static_assert(sizeof(z52_log_lut_state_t) <= 1024u, "z52_log_lut_state_t must fit in 1024 B");

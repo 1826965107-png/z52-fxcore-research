@@ -471,9 +471,11 @@ class Feature:
     patch_init_fn: str | None = None  # Private RAM setup before dynamic callbacks become visible
     tick_fn: str | None = None
     uses_w5_dec_cb: bool = False  # Needs shared Wave5 MoviePlay decoder CB arbitrator (0 slots)
+    uses_asset_svc: bool = False  # Needs common managed asset service & subdirectory browser
     ram_bytes: int = 0
     ram_align: int = 64
     ram_arena: str = "auto"  # "auto" | "primary" | "ext" | "patch_ext"
+    extra_ram_slots: tuple[tuple[str, int, int, str], ...] = ()  # (slot_name, size, align, arena)
 
     def text_slot_requests(self) -> tuple[tuple[str, int], ...]:
         """Declarative extra dynamic text slot requests allocated once in BuildPlan."""

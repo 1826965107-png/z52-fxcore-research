@@ -67,6 +67,8 @@ SNOR_WORDS: dict[int, dict[str, object]] = {
 SNOR_KEY_LAYOUT: dict[str, dict[str, int]] = {
     # Word 1 (0x0F0B)
     "false_color.mode": {"word": 1, "shift": 0, "mask": 0x3, "encoding_version": 1},
+    "photo_lut.witness": {"word": 1, "shift": 2, "mask": 0x3, "encoding_version": 1},
+    "log_lut.witness": {"word": 1, "shift": 4, "mask": 0x3, "encoding_version": 1},
     "nraw_opengate.quality": {"word": 1, "shift": 6, "mask": 0x3, "encoding_version": 1},
     "log.mode": {"word": 1, "shift": 8, "mask": 0x3, "encoding_version": 1},
     "nraw_opengate.format": {"word": 1, "shift": 10, "mask": 0x3, "encoding_version": 1},
@@ -75,7 +77,8 @@ SNOR_KEY_LAYOUT: dict[str, dict[str, int]] = {
     # bit 1: free (retired live_photo.shutter_mute_off, key_id 0x0803)
     "h265_opengate.mode": {"word": 2, "shift": 2, "mask": 0x1, "encoding_version": 1},
     "pcnnp_af.mode": {"word": 2, "shift": 3, "mask": 0x3, "encoding_version": 1},
-    #   bits 5..7  : free (3 bits)
+    "shutter_sound.witness": {"word": 2, "shift": 5, "mask": 0x3, "encoding_version": 1},
+    # bit 7: free (1 bit)
     "nraw_opengate.restore_tag": {"word": 2, "shift": 8, "mask": 0x1F, "encoding_version": 1},
     # Word 3 (0x0F2C)
     "photo_fx.mist": {"word": 3, "shift": 0, "mask": 0x7, "encoding_version": 1},

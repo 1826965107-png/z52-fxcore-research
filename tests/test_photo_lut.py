@@ -69,7 +69,13 @@ class TestPhotoLutFeature(unittest.TestCase):
                     PHOTO_LUT_DIR,
                     td_path,
                 ],
-                ram_slots={"gate": (0x0A165F0100, 0x640), "photo_lut": (0x0A16580000, 0x400)},
+                ram_slots={
+                    "gate": (0x0A165F0100, 0x640),
+                    "photo_lut": (0x0A16580000, 0x400),
+                    "card_cfg": (0x0A165F2000, 2048),
+                    "file_browse": (0x0A165F2800, 256),
+                    "asset_svc": (0x0A165F2900, 2048),
+                },
                 require_text=True,
             )
 
@@ -165,6 +171,7 @@ static inline void fw_save_settings(void) { g_mock_save_calls++; }
 #include "fw_api.h"
 extern uint8_t g_mock_photo_state[1024];
 extern uint8_t g_mock_isp_mipu_state[4096];
+extern uint8_t g_mock_asset_svc_ram[2048];
 typedef struct { uint32_t save_count; } z52_persist_state_t;
 typedef struct { uint32_t active_mask; uint32_t draw_count; uint64_t fc_alpha_ring[3]; } z52_osd_state_t;
 typedef struct {
@@ -180,6 +187,8 @@ static inline volatile z52_core_ram_t *z52_core_ram(void) { return &g_mock_core_
 #define Z52_RAM_PHOTO_LUT_SIZE 1024u
 #define Z52_RAM_ISP_MIPU_VA    ((uint64_t)(uintptr_t)&g_mock_isp_mipu_state[0])
 #define Z52_RAM_ISP_MIPU_SIZE  4096u
+#define Z52_RAM_ASSET_SVC_VA   ((uint64_t)(uintptr_t)&g_mock_asset_svc_ram[0])
+#define Z52_RAM_ASSET_SVC_SIZE 2048u
 #endif
 """,
                 encoding="utf-8",
@@ -265,6 +274,7 @@ int32_t z52_fs_list_dir(const char *d, const char *e, z52_fs_dir_item_t *o, uint
 static inline int32_t z52_fs_mkdir_p(const char *p, char d) { (void)p; (void)d; return 0; }
 static inline int z52_fs_is_mounted(void) { return 1; }
 static inline int z52_fs_is_recording_active(void) { return 0; }
+static inline uint32_t z52_fs_mount_gen(char d) { return (d == 'A' || d == 'a') ? 1u : 0u; }
 #endif
 """,
                 encoding="utf-8",
@@ -275,15 +285,16 @@ static inline int z52_fs_is_recording_active(void) { return 0; }
 #define Z52_LUT_IO_H
 #include <stdint.h>
 #include "fw_api.h"
-extern uint8_t g_mock_photo_pool[16][4096];
+extern uint8_t g_mock_photo_pool[17][4096];
 #define Z52_LUT_PHOTO_POOL_VA ((uint64_t)(uintptr_t)&g_mock_photo_pool[0][0])
 #define Z52_LUT_SRC_NONE 0u
 #define Z52_LUT_SRC_SD_A 2u
+#define Z52_LUT_SRC_SD_B 3u
+#define Z52_LUT_SRC_QEMU_VFS 4u
 #define Z52_ZLUT_BASE_NEUTRAL 1u
 static inline uint32_t z52_lut_vfs_generation(void) { return 0u; }
-static inline void z52_lut_trilinear_17(const uint8_t *l, uint8_t y, uint8_t cb, uint8_t cr, uint8_t *oy, uint8_t *ocb, uint8_t *ocr) {
-    (void)l; *oy = y; *ocb = cb; *ocr = cr;
-}
+static inline int z52_lut_scratch_try_lock(void) { return 1; }
+static inline void z52_lut_scratch_unlock(void) {}
 #endif
 """,
                 encoding="utf-8",
@@ -293,18 +304,20 @@ static inline void z52_lut_trilinear_17(const uint8_t *l, uint8_t y, uint8_t cb,
 #ifndef Z52_CUBE_FIT_H
 #define Z52_CUBE_FIT_H
 #include <stdint.h>
-#include "z52_fs.h"
+#include "z52_asset_svc.h"
 #include "z52_isp_mipu.h"
 #define Z52_CUBE_OK 0
+#define Z52_CUBE_ERR_BUSY (-2)
 #define Z52_CUBE_ERR_OPEN (-3)
+#define Z52_CUBE_ERR_FORMAT (-4)
+#define Z52_CUBE_ERR_CRC (-6)
 typedef struct z52_zpl_header {
     uint32_t magic; uint16_t version; uint8_t grade_count; uint8_t base_profile;
     uint32_t payload_crc32; uint16_t cube_size; uint16_t flags;
     char name[24]; char short_name[8]; uint32_t reserved[4];
 } z52_zpl_header_t;
-int32_t z52_zpl_import_cube(const z52_fs_dir_item_t *it, char drv, uint32_t slot, z52_zpl_header_t *h, z52_mipu_grade_t g[4]);
-int32_t z52_zpl_load_slot(uint32_t slot, z52_zpl_header_t *h, z52_mipu_grade_t g[4]);
-int32_t z52_zpl_delete_slot(uint32_t slot);
+int32_t z52_zpl_build_candidate(const z52_file_ref_t *ref, const z52_asset_io_t *io, uint8_t *out_buf, uint32_t out_cap, uint32_t *out_len, z52_zpl_header_t *out_hdr);
+int32_t z52_zpl_validate_and_decode(const uint8_t *raw, uint32_t raw_len, z52_zpl_header_t *out_hdr, z52_mipu_grade_t out_grades[4]);
 #endif
 """,
                 encoding="utf-8",
@@ -317,6 +330,7 @@ int32_t z52_zpl_delete_slot(uint32_t slot);
 #include <stdio.h>
 #include <string.h>
 #include "photo_lut.h"
+#include "z52_asset_svc.h"
 #include "z52_isp_mipu.h"
 #include "z52_ui_kit.h"
 #include "z52_cube_fit.h"
@@ -327,11 +341,16 @@ uint32_t g_mock_shoot_mode = 0u, g_mock_disp_va_state = 1u, g_mock_be_active_cnt
 uint8_t  g_mock_ui_ram[0x4000];
 uint8_t  g_mock_photo_state[1024];
 uint8_t  g_mock_isp_mipu_state[4096];
-uint8_t  g_mock_photo_pool[16][4096];
+uint8_t  g_mock_asset_svc_ram[2048];
+uint8_t  g_mock_photo_pool[17][4096];
 z52_core_ram_t g_mock_core_ram;
 int g_mock_armed = 1;
 static int g_slot1_present = 1;
-static int g_deleted_slot = 0;
+static uint16_t g_mock_w1 = 0u;
+int  z52_persist_read_raw(uint16_t *out) { *out = g_mock_w1; return 1; }
+void z52_persist_set_field(uint32_t shift, uint32_t mask, uint32_t val) {
+    g_mock_w1 = (uint16_t)((g_mock_w1 & ~(mask << shift)) | ((val & mask) << shift));
+}
 
 int32_t z52_fs_list_dir(const char *d, const char *e, z52_fs_dir_item_t *o, uint32_t m, uint32_t *c, char *dr) {
     (void)d; (void)e; (void)o; (void)m;
@@ -339,28 +358,89 @@ int32_t z52_fs_list_dir(const char *d, const char *e, z52_fs_dir_item_t *o, uint
     if (dr) *dr = 'A';
     return 0;
 }
-int32_t z52_zpl_import_cube(const z52_fs_dir_item_t *it, char drv, uint32_t slot, z52_zpl_header_t *h, z52_mipu_grade_t g[4]) {
-    (void)it; (void)drv; (void)slot; (void)h; (void)g;
-    return -3;
+char z52_browse_norm_drive(char d) { return (d == 'A' || d == 'a') ? 'A' : '\0'; }
+int32_t z52_browse_detect_drives(const z52_browse_io_t *io, char drives[4], uint32_t gens[4], uint32_t *cnt) {
+    (void)io; drives[0] = 'A'; gens[0] = 1u; *cnt = 1u; return Z52_ASSET_OK;
 }
-int32_t z52_zpl_load_slot(uint32_t slot, z52_zpl_header_t *h, z52_mipu_grade_t g[4]) {
-    if (slot == 1u && g_slot1_present) {
+int z52_browse_read_cid(const z52_browse_io_t *io, char d, uint8_t cid[16]) {
+    (void)io; (void)d; memset(cid, 0xA5, 16u); return 1;
+}
+void z52_asset_ensure_dirs(uint32_t bit, const char *a, const char *b, const z52_browse_io_t *io) {
+    (void)bit; (void)a; (void)b; (void)io;
+}
+int z52_asset_is_slot_write_locked(const z52_asset_svc_ctx_t *c, uint8_t cls, uint32_t s, char d) {
+    (void)c; (void)cls; (void)s; (void)d; return 0;
+}
+uint32_t z52_asset_compute_name_hash(const char *n, const char *sn) { (void)n; (void)sn; return 0x11223344u; }
+int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *c, const z52_asset_io_t *io) { (void)c; (void)io; return Z52_ASSET_OK; }
+int32_t z52_asset_clear_selection(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, const z52_asset_io_t *io) {
+    (void)c; (void)sp; (void)io; return Z52_ASSET_OK;
+}
+int32_t z52_asset_read_slot_file(const z52_asset_spec_t *sp, char drv, uint32_t gen, uint32_t slot,
+    const z52_asset_io_t *io, uint8_t *dst, uint32_t cap, uint32_t *out_len, z52_asset_file_meta_t *out_meta) {
+    (void)sp; (void)drv; (void)gen; (void)io;
+    if (slot == 1u && g_slot1_present && cap >= 64u) {
+        memset(dst, 0, 64u);
+        *out_len = 64u;
+        memset(out_meta, 0, sizeof(*out_meta));
+        out_meta->file_size = 64u;
+        out_meta->full_crc32 = 0xAABBCCDDu;
+        out_meta->payload_crc32 = 0x12345678u;
+        strcpy(out_meta->name, "Kodak 2383");
+        strcpy(out_meta->short_name, "Kodak2");
+        return Z52_ASSET_OK;
+    }
+    return Z52_ASSET_ERR_NOT_FOUND;
+}
+int32_t z52_asset_confirm_selection(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, char drv, uint32_t gen,
+    uint32_t slot, uint8_t prev_w, const z52_asset_io_t *io, uint8_t *work, uint32_t cap,
+    uint8_t *out_w, z52_asset_file_meta_t *out_meta, z52_asset_recovery_rec_t *out_rec) {
+    (void)c; (void)prev_w; (void)io;
+    uint32_t flen = 0u;
+    int32_t rc = z52_asset_read_slot_file(sp, drv, gen, slot, NULL, work, cap, &flen, out_meta);
+    if (rc != Z52_ASSET_OK) return rc;
+    *out_w = 1u;
+    memset(out_rec, 0, sizeof(*out_rec));
+    out_rec->flags = Z52_ASSET_REC_F_HAS_CID;
+    memset(out_rec->cid, 0xA5, 16u);
+    return Z52_ASSET_SEL_OK;
+}
+int32_t z52_asset_recover_selection(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, uint32_t slot, uint8_t w,
+    const z52_asset_io_t *io, uint8_t *work, uint32_t cap, char *od, uint32_t *og, uint8_t cid[16], uint8_t *hc,
+    uint32_t *ol, z52_asset_file_meta_t *om) {
+    (void)c; (void)sp; (void)slot; (void)w; (void)io; (void)work; (void)cap; (void)od; (void)og; (void)cid; (void)hc; (void)ol; (void)om;
+    return Z52_ASSET_RECOVER_RESELECT;
+}
+int32_t z52_asset_exec_import_replace(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, const z52_file_ref_t *fr,
+    const z52_slot_ref_t *sr, uint32_t opt, const z52_asset_io_t *io, uint8_t *wb, uint32_t wc, uint8_t *vb, uint32_t vc, z52_asset_file_meta_t *om) {
+    (void)c; (void)sp; (void)fr; (void)sr; (void)opt; (void)io; (void)wb; (void)wc; (void)vb; (void)vc; (void)om;
+    return Z52_ASSET_ERR_NOT_FOUND;
+}
+int32_t z52_asset_exec_delete(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, const z52_slot_ref_t *sr,
+    const z52_asset_io_t *io, uint8_t *vb, uint32_t vc) {
+    (void)c; (void)sp; (void)sr; (void)io; (void)vb; (void)vc;
+    return Z52_ASSET_ERR_IN_USE;
+}
+int32_t z52_zpl_build_candidate(const z52_file_ref_t *ref, const z52_asset_io_t *io, uint8_t *out_buf, uint32_t out_cap, uint32_t *out_len, z52_zpl_header_t *out_hdr) {
+    (void)ref; (void)io; (void)out_buf; (void)out_cap; (void)out_len; (void)out_hdr;
+    return Z52_CUBE_ERR_OPEN;
+}
+int32_t z52_zpl_validate_and_decode(const uint8_t *raw, uint32_t raw_len, z52_zpl_header_t *h, z52_mipu_grade_t g[4]) {
+    (void)raw; (void)raw_len;
+    if (h) {
         memset(h, 0, sizeof(*h));
         strcpy(h->name, "Kodak 2383");
         strcpy(h->short_name, "Kodak2");
         h->payload_crc32 = 0x12345678u;
+    }
+    if (g) {
         for (int i = 0; i < 4; i++) {
             memset(&g[i], 0, sizeof(g[i]));
             g[i].cmat[0] = 1024; g[i].cmat[4] = 1024; g[i].cmat[8] = 1024;
             g[i].flags = Z52_MIPU_GRADE_VALID;
         }
-        return Z52_CUBE_OK;
     }
-    return Z52_CUBE_ERR_OPEN;
-}
-int32_t z52_zpl_delete_slot(uint32_t slot) {
-    if (slot == 1u) { g_slot1_present = 0; g_deleted_slot = 1; return Z52_CUBE_OK; }
-    return -3;
+    return Z52_CUBE_OK;
 }
 
 int main(void) {
@@ -411,6 +491,8 @@ int main(void) {
             mipu_c.write_text((RUNTIME_DIR / "drivers" / "z52_isp_mipu.c").read_text(encoding="utf-8"), encoding="utf-8")
             mipu_still_c = td_path / "z52_isp_mipu_still.c"
             mipu_still_c.write_text((RUNTIME_DIR / "drivers" / "z52_isp_mipu_still.c").read_text(encoding="utf-8"), encoding="utf-8")
+            crc_c = td_path / "z52_crc32.c"
+            crc_c.write_text((RUNTIME_DIR / "services" / "z52_crc32.c").read_text(encoding="utf-8"), encoding="utf-8")
             str_c = td_path / "z52_str.c"
             str_c.write_text((RUNTIME_DIR / "services" / "z52_str.c").read_text(encoding="utf-8"), encoding="utf-8")
             uikit_c = td_path / "z52_ui_kit.c"
@@ -418,7 +500,7 @@ int main(void) {
 
             run_res = compile_and_run_host_c(
                 self,
-                [mipu_c, mipu_still_c, str_c, uikit_c, PHOTO_LUT_DIR / "photo_lut.c", harness_c],
+                [mipu_c, mipu_still_c, crc_c, str_c, uikit_c, PHOTO_LUT_DIR / "photo_lut.c", harness_c],
                 include_dirs=[
                     mock_inc,
                     RUNTIME_DIR / "core",

@@ -30,6 +30,12 @@
 #define Z52_PHOTO_LUT_TICK_DIV      14u
 #define Z52_PHOTO_LUT_DEDUP_TICKS   4u
 
+/* Recovery state machine for persisted user slots */
+#define Z52_PHOTO_REC_IDLE          0u /* OFF (no card dependency) */
+#define Z52_PHOTO_REC_PENDING       1u /* Waiting for card mount / idle to verify recovery */
+#define Z52_PHOTO_REC_VERIFIED      2u /* Active user slot verified on locked (drive, mount_gen, CID) */
+#define Z52_PHOTO_REC_RESELECT      3u /* Unconfirmed / swapped / stale; prompt user to reselect */
+
 typedef struct z52_photo_lut_state {
     uint32_t magic;                                                  /* +0x00 */
     uint32_t version;                                                /* +0x04 */
@@ -59,10 +65,23 @@ typedef struct z52_photo_lut_state {
     uint32_t strength;                                               /* +0x6C: 0=25%, 1=50%, 2=75%, 3=100% */
     uint32_t last_strength;                                          /* +0x70 */
     uint32_t _pad0[3];                                               /* +0x74..+0x7F */
-    uint32_t slot_crc[Z52_PHOTO_LUT_SLOTS];                          /* +0x80 (64 B) */
+    uint32_t slot_crc[Z52_PHOTO_LUT_SLOTS];                          /* +0x80 (64 B: payload_crc32) */
     uint8_t  slot_src[Z52_PHOTO_LUT_SLOTS];                          /* +0xC0 (16 B) */
     char     slot_names[Z52_PHOTO_LUT_SLOTS][Z52_PHOTO_LUT_NAME_CAP];/* +0xD0 (384 B) */
     char     slot_shorts[Z52_PHOTO_LUT_SLOTS][Z52_PHOTO_LUT_SHORT_CAP]; /* +0x250 (128 B) */
+    /* Phase 3A-3 locked-volume & recovery identity (176 B; total 896 B <= 1024 B) */
+    uint32_t slot_full_crc[Z52_PHOTO_LUT_SLOTS];                     /* +0x2D0 (64 B) */
+    uint32_t slot_file_size[Z52_PHOTO_LUT_SLOTS];                    /* +0x310 (64 B) */
+    uint8_t  slot_drive[Z52_PHOTO_LUT_SLOTS];                        /* +0x350 (16 B: 'A'/'B'/'Q'/0) */
+    uint8_t  managed_drive;                                          /* +0x360 */
+    uint8_t  active_drive;                                           /* +0x361 */
+    uint8_t  active_has_cid;                                         /* +0x362 */
+    uint8_t  recovery_state;                                         /* +0x363: Z52_PHOTO_REC_* */
+    uint32_t managed_mount_gen;                                      /* +0x364 */
+    uint32_t active_mount_gen;                                       /* +0x368 */
+    uint8_t  snor_witness;                                           /* +0x36C: 0..3 */
+    uint8_t  _pad1[3];                                               /* +0x36D..+0x36F */
+    uint8_t  active_cid[16];                                         /* +0x370..+0x37F */
 } z52_photo_lut_state_t;
 
 _Static_assert(sizeof(z52_photo_lut_state_t) <= 1024u, "z52_photo_lut_state_t must fit in 1024 B");

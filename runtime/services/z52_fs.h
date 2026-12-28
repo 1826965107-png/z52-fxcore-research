@@ -189,13 +189,6 @@ int32_t  z52_fs_write_file(
     uint32_t    len,
     char        preferred_drive);
 
-/*
- * Replace a fixed-size managed asset file, then verify the entire file on the same drive.
- * Explicit drive prefixes ("A:\\..."/"B:\\...") stay strictly locked to that drive;
- * relative paths preserve legacy A-before-B existing-slot overwrite semantics to avoid shadow copies.
- */
-int32_t z52_fs_replace_file(const char *path, const void *src, uint32_t len, char preferred_drive);
-
 /* Ensure directory exists on drive ('A' or 'B'). */
 int32_t  z52_fs_mkdir(const char *rel_path, char drive);
 

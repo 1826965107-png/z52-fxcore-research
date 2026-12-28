@@ -487,7 +487,7 @@ def _emit_callback_declarations(page_specs: Sequence[PageSpec], allocated: Seque
                 _decl(
                     w.on_pick_fn,
                     f"extern z52_view_result_t {w.on_pick_fn}"
-                    f"(uint32_t idx, const z52_fs_dir_item_t *item, char drive, const void *user_ctx);",
+                    f"(uint32_t idx, const z52_file_ref_t *ref, const void *user_ctx);",
                 )
             elif isinstance(w, InfoViewerWidget):
                 if w.get_text_fn:
@@ -882,9 +882,9 @@ def _emit_widget_descriptors(
             return f"&{cb_sym}"
 
         bind_flags_parts: list[str] = []
-        if uses_ui_pool or isinstance(w, InfoViewerWidget):
+        if uses_ui_pool or isinstance(w, (InfoViewerWidget, FilePickerWidget, AssetManagerWidget)):
             bind_flags_parts.append("Z52_BIND_F_USES_UI_POOL")
-        if isinstance(w, FilePickerWidget):
+        if isinstance(w, (FilePickerWidget, AssetManagerWidget)):
             bind_flags_parts.append("Z52_BIND_F_CARD_BOUND")
         bind_flags = " | ".join(bind_flags_parts) if bind_flags_parts else "Z52_BIND_F_NONE"
 

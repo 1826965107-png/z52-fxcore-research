@@ -589,6 +589,11 @@ class TestPngServiceAArch64AndFourthConsumer(unittest.TestCase):
                     ram.reserve(f.name, f.ram_bytes, align=f.ram_align)
             if resolved_png:
                 ram.reserve("png_service", PNG_SERVICE_RAM_BYTES, align=PNG_SERVICE_RAM_ALIGN)
+            uses_asset = any(getattr(f, "uses_asset_svc", False) for f in feats)
+            if uses_asset:
+                ram.reserve("card_cfg", 2048, align=64)
+                ram.reserve("file_browse", 256, align=64)
+                ram.reserve("asset_svc", 2048, align=64)
             write_ram_slots_header(ram.slots, gen_dir / "z52_ram_slots.h")
 
             if resolved_png:
@@ -623,6 +628,12 @@ class TestPngServiceAArch64AndFourthConsumer(unittest.TestCase):
                 ps = RUNTIME_DRIVERS_DIR / "z52_png_service.c"
                 c_sources.append(ps)
                 seen.add(ps.resolve())
+            if uses_asset:
+                for svc_name in ("z52_card_cfg.c", "z52_file_browse.c", "z52_asset_svc.c"):
+                    svc_p = ROOT / "runtime" / "services" / svc_name
+                    if svc_p.resolve() not in seen:
+                        c_sources.append(svc_p)
+                        seen.add(svc_p.resolve())
             inc_dirs: list[Path] = [gen_dir, *RUNTIME_INCLUDE_DIRS, FW_DIR]
             seen_inc: set[Path] = {p.resolve() for p in inc_dirs}
             for f in feats:

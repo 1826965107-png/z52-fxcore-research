@@ -36,20 +36,41 @@ uint32_t z52_fs_mount_gen(char drive) { (void)drive; return g_mount_gen; }
 int32_t z52_fs_mkdir_p(const char *p, char d) { (void)p; (void)d; return 0; }
 static uint32_t g_list_dir_calls = 0u;
 static char g_last_list_dir[64] = {0};
+static uint32_t mock_bio_drive_count(void *u) { (void)u; return 1u; }
+static char mock_bio_drive_at(void *u, uint32_t i) { (void)u; return (i == 0u) ? 'A' : '\0'; }
+static uint32_t mock_bio_mount_gen(void *u, char d) { (void)u; return (d == 'A') ? g_mount_gen : 0u; }
+static int mock_bio_read_cid(void *u, char d, uint8_t cid[16]) { (void)u; (void)d; memset(cid, 0x11, 16u); return 1; }
+static int mock_bio_is_rec(void *u) { (void)u; return 0; }
+static int mock_bio_dir_exists(void *u, char d, uint32_t g, const char *rel) { (void)u; (void)d; (void)g; (void)rel; return 1; }
+static int32_t mock_bio_enum_dir(void *u, char d, uint32_t g, const char *rel, z52_browse_emit_fn_t emit, void *ectx) {
+    (void)u; (void)d; (void)g;
+    g_list_dir_calls++;
+    strncpy(g_last_list_dir, rel ? rel : "", sizeof(g_last_list_dir) - 1u);
+    g_last_list_dir[sizeof(g_last_list_dir) - 1u] = '\0';
+    if (rel && strstr(rel, "PCNNP") != NULL) {
+        z52_browse_raw_entry_t e0 = { "model_v2.pcn", "MODEL_V2.PCN", 1024u, 0u, 0u, 1u, 0u };
+        emit(ectx, &e0);
+    } else {
+        z52_browse_raw_entry_t e0 = { "test_lut_a.cube", "TEST_A.CUB", 1024u, 0u, 0u, 1u, 0u };
+        z52_browse_raw_entry_t e1 = { "test_lut_b.cube", "TEST_B.CUB", 1024u, 0u, 0u, 1u, 0u };
+        emit(ectx, &e0);
+        emit(ectx, &e1);
+    }
+    return Z52_ASSET_OK;
+}
+static const z52_browse_io_t k_mock_browse_io = {
+    .drive_count = mock_bio_drive_count,
+    .drive_at    = mock_bio_drive_at,
+    .mount_gen   = mock_bio_mount_gen,
+    .read_cid    = mock_bio_read_cid,
+    .is_recording = mock_bio_is_rec,
+    .dir_exists  = mock_bio_dir_exists,
+    .enum_dir    = mock_bio_enum_dir,
+};
 int32_t z52_fs_list_dir(
     const char *dir, const char *ext, z52_fs_dir_item_t *out, uint32_t max_items, uint32_t *out_cnt, char *out_drive) {
-    (void)ext; (void)max_items;
-    g_list_dir_calls++;
-    strncpy(g_last_list_dir, dir ? dir : "", sizeof(g_last_list_dir) - 1u);
-    g_last_list_dir[sizeof(g_last_list_dir) - 1u] = '\0';
-    if (dir && strstr(dir, "PCNNP") != NULL) {
-        strcpy(out[0].name, "model_v2.pcn");
-        *out_cnt = 1u;
-    } else {
-        strcpy(out[0].name, "test_lut_a.cube");
-        strcpy(out[1].name, "test_lut_b.cube");
-        *out_cnt = 2u;
-    }
+    (void)dir; (void)ext; (void)out; (void)max_items;
+    *out_cnt = 0u;
     *out_drive = 'A';
     return 0;
 }
@@ -786,13 +807,15 @@ static void test_info_viewer_widget(void) {
     assert(z52_view_pop(vs) == Z52_VIEW_OK);
     assert(vs->depth == 0u && z52_ui_mem_page_used(mem) == 0u);
 
-    /* 5b. FilePicker MUST rescan its own dir even when r->am_file_count > 0 from another feature! */
+    /* 5b. FilePicker MUST rescan its own dir even when another FilePicker previously scanned! */
     static const z52_widget_file_picker_t k_fp_a = {
         .title = {"LUT", "LUT"}, .dir = "IMPORT\\PHOTO", .ext_filter = ".cube",
+        .browse_io = &k_mock_browse_io,
     };
     static const z52_widget_file_picker_t k_fp_b = {
         .title = {"模型", "Model"}, .dir = "Z52\\PCNNP", .ext_filter = ".PCN",
         .fixed_first_item = {"内置默认", "Stock"},
+        .browse_io = &k_mock_browse_io,
     };
     static const z52_page_binding_t k_fp_a_bind = {
         &k_z52_widget_file_picker_page.base, &k_fp_a, 7u, 70u, Z52_NAV_POP, Z52_BIND_F_CARD_BOUND | Z52_BIND_F_USES_UI_POOL, 0u
@@ -860,7 +883,9 @@ int main(void) {
                     ROOT / "runtime" / "ui" / "widgets" / "file_picker.c",
                     ROOT / "runtime" / "ui" / "widgets" / "asset_mgr.c",
                     ROOT / "runtime" / "ui" / "widgets" / "info_viewer.c",
+                    ROOT / "runtime" / "services" / "z52_crc32.c",
                     ROOT / "runtime" / "services" / "z52_str.c",
+                    ROOT / "runtime" / "services" / "z52_file_browse.c",
                     ROOT / "runtime" / "ui" / "z52_ui_kit.c",
                     src,
                 ],
@@ -869,7 +894,7 @@ int main(void) {
                     ROOT / "runtime" / "ui",
                     ROOT / "runtime" / "services",
                 ],
-                extra_flags=("-Wall", "-Wextra", "-Werror", "-DZ52_I18N_HOST_TEST"),
+                extra_flags=("-Wall", "-Wextra", "-Werror", "-DZ52_I18N_HOST_TEST", "-DZ52_FILE_BROWSE_HOST_STANDALONE"),
                 work_dir=td_p,
                 include_runtime=False,
                 include_fw=False,

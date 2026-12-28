@@ -386,4 +386,77 @@ static inline int fw_be_vg_get_surface_wh(uint32_t *out_w, uint32_t *out_h) {
 #endif
 }
 
+/* ---- Target Storage Volumes, 128-bit Hardware SD CID & Free Space (G1 verified) ---- */
+
+#define FW_BE_MANAGEABLE_DRIVES_MAX 2u
+#define FW_BE_HAS_HW_SD_CID         1u
+
+static inline uint32_t fw_be_manageable_drive_count(void) {
+    return 2u;
+}
+
+static inline char fw_be_manageable_drive_at(uint32_t idx) {
+    if (idx == 0u) return 'A';
+    if (idx == 1u) return 'B';
+    return '\0';
+}
+
+/* Read cached 128-bit hardware SD CID for Slot A / Slot B (zero SD I/O, zero resident hooks).
+ * Returns 1 if a valid non-zero CID was read, 0 if card absent / unavailable / host build. */
+static inline int fw_be_sd_read_cid(char drive, uint8_t out_cid[16]) {
+    if (!out_cid) return 0;
+    for (uint32_t i = 0u; i < 16u; i++) out_cid[i] = 0u;
+    if (drive >= 'a' && drive <= 'z') drive = (char)(drive - ('a' - 'A'));
+#if FW_BE_BARE_METAL && defined(FW_SD_CID_A_VA) && defined(FW_SD_CID_B_BASE_VA) && defined(FW_SD_SLOT_B_DEV_VA)
+    uint64_t cid_va = 0ULL;
+    if (drive == 'A') {
+        cid_va = FW_SD_CID_A_VA;
+    } else if (drive == 'B') {
+        int32_t dev1 = *(volatile const int32_t *)(uintptr_t)FW_SD_SLOT_B_DEV_VA;
+        if (dev1 < 0 || dev1 >= 4) {
+            return 0;
+        }
+        cid_va = FW_SD_CID_B_BASE_VA + (uint64_t)(uint32_t)dev1 * FW_SD_CID_B_STRIDE + FW_SD_CID_B_OFF;
+    } else {
+        return 0;
+    }
+    fw_be_rmb();
+    const volatile uint8_t *src = (const volatile uint8_t *)(uintptr_t)cid_va;
+    uint8_t any = 0u;
+    for (uint32_t i = 0u; i < 16u; i++) {
+        uint8_t b = src[i];
+        out_cid[i] = b;
+        any |= b;
+    }
+    fw_be_rmb();
+    return (any != 0u) ? 1 : 0;
+#else
+    (void)drive;
+    return 0;
+#endif
+}
+
+/* Query free bytes on a specific SD volume ("A:" / "B:"). Returns 1 on success, 0 on error. */
+static inline int fw_be_fs_get_free_bytes(char drive, uint64_t *out_free_bytes) {
+    if (!out_free_bytes) return 0;
+    *out_free_bytes = 0ULL;
+    if (drive >= 'a' && drive <= 'z') drive = (char)(drive - ('a' - 'A'));
+    if (drive != 'A' && drive != 'B') return 0;
+#if FW_BE_BARE_METAL
+    char drv_str[4];
+    drv_str[0] = drive;
+    drv_str[1] = ':';
+    drv_str[2] = '\0';
+    drv_str[3] = '\0';
+    uint32_t bpc = 0u, total_c = 0u, free_c = 0u;
+    if (fw_fs_get_free_space(drv_str, &bpc, &total_c, &free_c) != 0 || bpc == 0u) {
+        return 0;
+    }
+    *out_free_bytes = (uint64_t)free_c * (uint64_t)bpc;
+    return 1;
+#else
+    return 0;
+#endif
+}
+
 #endif /* Z52_FW_PLATFORM_BACKEND_H */

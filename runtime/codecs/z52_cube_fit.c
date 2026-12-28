@@ -253,16 +253,15 @@ static int32_t cf_parser_finish(cf_cube_parser_t *p, uint16_t *out_size) {
     return Z52_CUBE_OK;
 }
 
-/* Stream .cube from SD (or QEMU QSD2 VFS) into dst_rgb17 (14,739 B). */
-int32_t z52_cf_stream_parse_cube(
-    const char *rel_dir,
-    const z52_fs_dir_item_t *item,
-    char        src_drive,
-    uint8_t    *dst_rgb17,
-    char       *out_title,
-    uint32_t    title_cap,
-    uint16_t   *out_size) {
-    if (!rel_dir || !item || !dst_rgb17) return Z52_CUBE_ERR_ARG;
+/* Stream .cube strictly from locked FileRef via z52_asset_svc (zero cross-drive fallback). */
+int32_t z52_cf_stream_parse_cube_ref(
+    const z52_file_ref_t *ref,
+    const z52_asset_io_t *io,
+    uint8_t              *dst_rgb17,
+    char                 *out_title,
+    uint32_t              title_cap,
+    uint16_t             *out_size) {
+    if (!ref || !dst_rgb17) return Z52_ASSET_ERR_ARG;
     if (out_title && title_cap > 0u) out_title[0] = '\0';
 
     /* Identity fallback init */
@@ -283,66 +282,26 @@ int32_t z52_cf_stream_parse_cube(
     p.out_title = out_title;
     p.title_cap = title_cap;
 
-    char rel[112];
-    z52_strlcpy(rel, rel_dir, sizeof(rel));
-    z52_strlcat(rel, "\\", sizeof(rel));
-    z52_strlcat(rel, item->name, sizeof(rel));
-
-    /* Check QEMU QSD2 VFS first */
-    volatile z52_qemu_vfs_t *vfs = z52_qemu_vfs();
-    if (vfs->magic == Z52_QEMU_VFS_MAGIC && src_drive == 'Q') {
-        uint32_t cnt = vfs->count;
-        if (cnt > Z52_QEMU_VFS_MAX_FILES) cnt = Z52_QEMU_VFS_MAX_FILES;
-        for (uint32_t i = 0u; i < cnt; i++) {
-            volatile const z52_qemu_vfs_entry_t *e = &vfs->entries[i];
-            if ((e->flags & Z52_QEMU_VFS_FLAG_VALID) == 0u) continue;
-            /* Compare case-insensitively */
-            uint32_t eq = 1u;
-            for (uint32_t k = 0u; k < Z52_QEMU_VFS_PATH_MAX; k++) {
-                char a = rel[k], b = e->rel_path[k];
-                if (a == '/') a = '\\';
-                if (b == '/') b = '\\';
-                if (a >= 'a' && a <= 'z') a = (char)(a - 32);
-                if (b >= 'a' && b <= 'z') b = (char)(b - 32);
-                if (a != b) { eq = 0u; break; }
-                if (a == '\0') break;
-            }
-            if (eq && e->payload_va != 0ULL && e->payload_size > 0u) {
-                cf_parser_feed(&p, (const uint8_t *)(uintptr_t)e->payload_va, e->payload_size);
-                return cf_parser_finish(&p, out_size);
-            }
-        }
-        return Z52_CUBE_ERR_OPEN;
-    }
-
-    /* Real SD card: stream in 1,024-byte stack buffer (DMA cache-aligned) */
-    char full[120];
-    char drv = (src_drive == 'B') ? 'B' : 'A';
-    full[0] = drv; full[1] = ':'; full[2] = '\\'; full[3] = '\0';
-    z52_strlcat(full, rel, sizeof(full));
-
-    int32_t fd = fw_fs_open(full, Z52_FS_OPEN_READ, Z52_FS_ATTR_NONE);
-    if (fd < 0 && item->short_name[0] != '\0') {
-        full[0] = drv; full[1] = ':'; full[2] = '\\'; full[3] = '\0';
-        z52_strlcat(full, rel_dir, sizeof(full));
-        z52_strlcat(full, "\\", sizeof(full));
-        z52_strlcat(full, item->short_name, sizeof(full));
-        fd = fw_fs_open(full, Z52_FS_OPEN_READ, Z52_FS_ATTR_NONE);
-    }
-    if (fd < 0) return Z52_CUBE_ERR_OPEN;
+    z52_asset_stream_t stream;
+    int32_t orc = z52_asset_stream_open_ref(ref, io, &stream);
+    if (orc != Z52_ASSET_OK) return orc;
 
     __attribute__((aligned(64))) uint8_t chunk[1024];
+    int32_t read_err = Z52_ASSET_OK;
     for (;;) {
         uint32_t got = 0u;
-        z52_fs_dcache_clean(chunk, sizeof(chunk));
-        int32_t rrc = fw_fs_read(fd, chunk, sizeof(chunk), &got);
-        if (rrc != 0 || got == 0u) break;
-        z52_fs_dcache_inv(chunk, got);
+        int32_t rrc = z52_asset_stream_read(&stream, chunk, (uint32_t)sizeof(chunk), &got);
+        if (rrc != Z52_ASSET_OK) {
+            read_err = rrc;
+            break;
+        }
+        if (got == 0u) break;
         cf_parser_feed(&p, chunk, got);
         if (p.size >= 2u && p.seen >= p.total) break;
     }
-    (void)fw_fs_close(fd);
-    return cf_parser_finish(&p, out_size);
+    z52_asset_stream_close(&stream);
+    if (read_err != Z52_ASSET_OK) return read_err;
+    return (cf_parser_finish(&p, out_size) == Z52_CUBE_OK) ? Z52_ASSET_OK : Z52_ASSET_ERR_FORMAT;
 }
 
 

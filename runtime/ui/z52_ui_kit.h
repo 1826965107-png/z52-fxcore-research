@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "fw_api.h"
 #include "z52_fs.h"
+#include "z52_file_browse.h"
 #include "z52_str.h"
 #include "z52_i18n.h"
 #include "z52_ui_memory.h"
@@ -65,6 +66,8 @@ const char *z52_ui_pager_row_label(const z52_ui_pager_desc_t *desc, uint32_t row
 
 /* ---- 3. Generic Import / Delete Asset Manager ---- */
 
+struct z52_slot_ref;
+
 typedef struct {
     const char *label;
     uint32_t value;
@@ -72,18 +75,27 @@ typedef struct {
 } z52_import_option_t;
 
 typedef struct z52_asset_mgr_desc {
+    uint8_t     asset_class;         /* Z52_ASSET_CLASS_* */
+    uint8_t     _pad[3];
     const char *import_dir;          /* e.g. "IMPORT\\PHOTO" */
     const char *ext_filter;          /* e.g. ".cube" or ".wav" */
     uint32_t    slot_min;            /* First writable slot (Photo=1, Video=2, Sound=4) */
     uint32_t    slot_max;            /* Last writable slot (16) */
-    /* Query slot occupancy (returns 1 if occupied, 0 if empty) and fill name buf. */
-    int       (*get_slot_info)(uint32_t slot, char *name_out, uint32_t name_cap);
-    /* Import file from `drive` ("A"/"B"/"Q") + `rel_path` into `slot`. Returns 0 on OK, < 0 on err. */
-    int32_t   (*import_file)(const z52_fs_dir_item_t *item, char drive, uint32_t slot, uint32_t option);
-    /* Delete managed library slot (NEVER touches source file). Returns 0 on OK, < 0 on err. */
-    int32_t   (*delete_slot)(uint32_t slot);
-    /* Optional hook called before Home opens (e.g. scan library slots). */
-    void      (*on_prepare)(void);
+    /* Scan/prepare slots strictly on locked (drive, mount_gen) */
+    void      (*on_prepare_drive)(char drive, uint32_t mount_gen);
+    /* Query slot occupancy on locked drive (returns 1 if occupied), filling name & optional CRC/size */
+    int       (*get_slot_info)(
+        uint32_t slot, char drive, char *name_out, uint32_t name_cap,
+        uint32_t *out_full_crc32, uint32_t *out_file_size);
+    /* Query whether (slot, drive) is currently in use / active / playing / imaging */
+    int       (*is_slot_in_use)(uint32_t slot, char drive);
+    /* Managed import/replace via z52_asset_svc using copied FileRef + SlotRef */
+    int32_t   (*import_file)(
+        const z52_file_ref_t      *file_ref,
+        const struct z52_slot_ref *slot_ref,
+        uint32_t                   option);
+    /* Managed delete via z52_asset_svc using verified SlotRef (NEVER touches source file) */
+    int32_t   (*delete_slot)(const struct z52_slot_ref *slot_ref);
     /* Optional per-file choice before the target slot. */
     const char *option_title;
     const char *option_title_zh;
@@ -91,7 +103,10 @@ typedef struct z52_asset_mgr_desc {
     uint32_t option_count;
 } z52_asset_mgr_desc_t;
 
-void        z52_ui_ensure_asset_dirs(uint32_t bit, const char *import_dir, const char *lib_dir);
+/* Map structured Z52_ASSET_ERR_* code to concise bilingual message (all ZH glyphs verified in face[2]). */
+const char *z52_ui_asset_error_text(int32_t rc, uint32_t lang);
+/* Format explicit managed volume tag (e.g. "A 卡" / "Card A", "B 卡" / "Card B", "测试卡" / "VFS Q"). */
+void        z52_ui_format_drive_tag(char drive, uint32_t lang, char *buf, uint32_t cap);
 
 /* ---- Native 0x021 Confirmation Dialog Request Snapshot (validated on Yes/No return) ---- */
 
@@ -122,7 +137,7 @@ typedef struct z52_ui_shared_ram {
     uint32_t am_home_page_gen;                   /* Verified ancestor page_gen for AssetManager POP_TO */
     uint32_t count, cursor;
     uint32_t am_selected_file, am_file_count;
-    uint32_t home_row, new_slot, option_row, dirs_init_mask;
+    uint32_t home_row, new_slot, option_row;
     uint32_t active_lang;
     z52_ui_obj_handle_t gui_obj_handle;
     uint32_t            gui_handle_gen;

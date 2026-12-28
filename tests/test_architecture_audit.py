@@ -990,6 +990,115 @@ int main(void) {{
                 exe_name="test_z52_crc32",
             )
 
+    def test_c5_asset_service_layering_zero_residue_and_on_demand_linking(self) -> None:
+        """C5 hard guards: zero dual-track/legacy residue, strict layering, single-owner card_cfg, on-demand link."""
+        from z52patch.plan import plan_build
+        from z52patch.target import Z52_C120_PROFILE
+
+        # 1. z52_fs_replace.c deleted (zero dual-track writing)
+        self.assertFalse((ROOT / "runtime" / "services" / "z52_fs_replace.c").exists())
+
+        # 2. Zero residue of removed legacy codec/UI/FS write APIs in runtime/ and features/
+        removed_syms = (
+            "z52_fs_replace_file",
+            "z52_zpl_import_cube",
+            "z52_zpl_load_slot",
+            "z52_zpl_delete_slot",
+            "z52_zvl_import_cube",
+            "z52_zvl_load_slot",
+            "z52_zvl_delete_slot",
+            "z52_wav_import_to_slot",
+            "z52_zsm_read_header",
+            "z52_zsm_load_slot",
+            "z52_zsm_delete_slot",
+            "wav_open_rel",
+            "z52_ui_ensure_asset_dirs",
+        )
+        for base in (ROOT / "runtime", ROOT / "features"):
+            for src in base.rglob("*"):
+                if src.suffix not in (".c", ".h"):
+                    continue
+                txt = src.read_text(encoding="utf-8")
+                for sym in removed_syms:
+                    self.assertNotIn(sym, txt, f"Removed legacy symbol '{sym}' leaked in {src}")
+
+        # 3. z52_file_browse & z52_asset_svc layering: zero UI/codec reverse deps, zero 0x0A165DFFC0, zero raw C1.20 addrs
+        for rel in (
+            "runtime/services/z52_file_browse.h",
+            "runtime/services/z52_file_browse.c",
+            "runtime/services/z52_asset_svc.h",
+            "runtime/services/z52_asset_svc.c",
+        ):
+            txt = (ROOT / rel).read_text(encoding="utf-8")
+            for forbidden_inc in (
+                "z52_ui_kit.h", "z52_widgets.h", "z52_view_stack.h", "z52_i18n.h",
+                "z52_cube_fit.h", "z52_wav_io.h", "Z52_FS_DIR_CTX_VA",
+            ):
+                self.assertNotIn(forbidden_inc, txt, f"Forbidden dependency '{forbidden_inc}' in {rel}")
+            self.assertNotRegex(txt, r"0x0?A165DFFC0", f"Raw dir ctx address leaked in {rel}")
+            self.assertNotRegex(txt, r"0x40[0-9A-Fa-f]{6}|0x0A0[0-9A-Fa-f]{7}", f"Raw C1.20 address leaked in {rel}")
+
+        # 4. Single-owner card_cfg: no feature under features/ calls z52_card_cfg_{load,commit,set_bytes,get_bytes}
+        for src in (ROOT / "features").rglob("*.c"):
+            txt = src.read_text(encoding="utf-8")
+            for fn in ("z52_card_cfg_load", "z52_card_cfg_commit", "z52_card_cfg_set_bytes", "z52_card_cfg_get_bytes"):
+                self.assertNotIn(fn, txt, f"Feature {src} violated single-owner card_cfg by calling {fn}")
+
+        # 5. On-demand linking & RAM isolation across feature subsets
+        p_pcnnp = plan_build(["gate", "pcnnp_af"], mode="dynamic", profile="debug", target=Z52_C120_PROFILE)
+        pcnnp_srcs = {p.name for p in p_pcnnp.linked_sources}
+        self.assertNotIn("z52_asset_svc.c", pcnnp_srcs)
+        self.assertNotIn("asset_mgr.c", pcnnp_srcs)
+        self.assertNotIn("z52_card_cfg.c", pcnnp_srcs)
+        self.assertNotIn("asset_svc", p_pcnnp.ram_slots_dict)
+        self.assertNotIn("card_cfg", p_pcnnp.ram_slots_dict)
+
+        p_log = plan_build(["gate", "log"], mode="dynamic", profile="release", target=Z52_C120_PROFILE)
+        log_srcs = {p.name for p in p_log.linked_sources}
+        self.assertNotIn("z52_file_browse.c", log_srcs)
+        self.assertNotIn("z52_asset_svc.c", log_srcs)
+        self.assertNotIn("file_browse", p_log.ram_slots_dict)
+        self.assertNotIn("asset_svc", p_log.ram_slots_dict)
+        self.assertNotIn("card_cfg", p_log.ram_slots_dict)
+
+        p_photo = plan_build(["gate", "photo_lut"], mode="dynamic", profile="release", target=Z52_C120_PROFILE)
+        photo_srcs = {p.name for p in p_photo.linked_sources}
+        self.assertIn("z52_file_browse.c", photo_srcs)
+        self.assertIn("z52_asset_svc.c", photo_srcs)
+        self.assertIn("z52_card_cfg.c", photo_srcs)
+        self.assertNotIn("z52_cube_fit_video.c", photo_srcs)
+        self.assertNotIn("z52_wav_io.c", photo_srcs)
+        self.assertNotIn("shutter_work", p_photo.ram_slots_dict)
+
+        p_shutter = plan_build(["gate", "shutter_sound"], mode="dynamic", profile="release", target=Z52_C120_PROFILE)
+        self.assertIn("shutter_work", p_shutter.ram_slots_dict)
+        self.assertEqual(p_shutter.ram_slots_dict["shutter_work"]["size"], 98304)
+        self.assertEqual(p_shutter.ram_slots_dict["shutter_work"]["arena"], "patch_ext")
+        self.assertNotEqual(
+            p_shutter.ram_slots_dict["shutter_work"]["va"],
+            p_shutter.ram_slots_dict["shutter_sound"]["va"],
+        )
+
+        # 6. Missing Z52_RAM_FILE_BROWSE_VA / Z52_RAM_ASSET_SVC_VA MUST trigger #error on AArch64 compile
+        if shutil.which("clang"):
+            with tempfile.TemporaryDirectory() as td:
+                gen_dir = prepare_target_gen_dir(Path(td))
+                (gen_dir / "z52_ram_slots.h").write_text("/* intentionally empty */\n", encoding="utf-8")
+                for svc_c in (
+                    ROOT / "runtime" / "services" / "z52_file_browse.c",
+                    ROOT / "runtime" / "services" / "z52_asset_svc.c",
+                ):
+                    res = subprocess.run(
+                        [
+                            "clang", "--target=aarch64-none-elf", "-O2", "-ffreestanding", "-fno-pic",
+                            f"-I{gen_dir}", f"-I{ROOT / 'firmware' / 'z52_c120'}",
+                            f"-I{ROOT / 'runtime' / 'core'}", f"-I{ROOT / 'runtime' / 'services'}",
+                            "-c", str(svc_c), "-o", str(gen_dir / (svc_c.stem + ".o")),
+                        ],
+                        capture_output=True, text=True,
+                    )
+                    self.assertNotEqual(res.returncode, 0, f"{svc_c.name} MUST fail with #error when RAM slot missing")
+
 
 if __name__ == "__main__":
     unittest.main()

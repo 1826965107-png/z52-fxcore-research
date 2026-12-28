@@ -22,6 +22,12 @@
 /* Target hardware shutter volume (1..5; 5 = maximum gain for small body speaker) */
 #define Z52_SHUTTER_DEFAULT_VOL   5u
 #define Z52_SHUTTER_PCM_BUF_BYTES 96000u /* Up to 500 ms @ 48 kHz 16-bit stereo */
+#define Z52_SHUTTER_WORK_BYTES    98304u /* Isolated 96 KiB conversion/staging workspace */
+
+#define Z52_SHUTTER_REC_IDLE      0u /* Stock / Builtin 1..3 (no card dependency) */
+#define Z52_SHUTTER_REC_PENDING   1u /* Waiting for card mount / idle to verify WAV recovery */
+#define Z52_SHUTTER_REC_VERIFIED  2u /* Active WAV slot verified on locked (drive, mount_gen, CID) */
+#define Z52_SHUTTER_REC_RESELECT  3u /* Unconfirmed / swapped / stale; prompt user to reselect */
 
 /* Feature gate bitmask fallback (if not yet defined in runtime/z52_gate.h) */
 #ifndef Z52_FEAT_SHUTTER_SOUND
@@ -98,10 +104,13 @@ typedef struct z52_shutter_saved_ctrl {
     uint32_t valid;            /* +0x0C: 1 once saved */
 } z52_shutter_saved_ctrl_t;
 
-/* Imported WAV slot metadata (36 B per slot x 13 slots = 468 B) */
+/* Imported WAV slot metadata (48 B per slot x 13 slots = 624 B) */
 typedef struct z52_shutter_wav_meta {
     uint8_t  present;
-    uint8_t  reserved[3];
+    uint8_t  drive;
+    uint8_t  reserved[2];
+    uint32_t full_crc32;
+    uint32_t file_size;
     char     name[24];
     char     short_name[8];
 } z52_shutter_wav_meta_t;
@@ -113,11 +122,20 @@ typedef struct z52_shutter_sound_ram {
     z52_shutter_saved_ctrl_t  saved_ctrl;                           /* +0xB0..+0xBF (16 B) */
     uint8_t                   zsm_hdr_staging[64];                  /* +0xC0..+0xFF (64 B, contiguous with custom_pcm) */
     uint8_t                   custom_pcm[Z52_SHUTTER_PCM_BUF_BYTES];/* +0x100..+0x177FF (96,000 B, 64B aligned) */
-    uint32_t                  wav_scanned;                          /* +0x17800: 1 once SD:/Z52/LIB/SOUND scanned */
+    uint32_t                  wav_scanned;                          /* +0x17800 */
     uint32_t                  wav_loaded_slot;                      /* +0x17804: slot (4..16) currently in custom_pcm */
     uint32_t                  active_pcm_bytes;                     /* +0x17808: active PCM byte length (<= 96,000 B) */
-    uint32_t                  _pad_meta[5];                         /* +0x1780C..+0x1781F */
-    z52_shutter_wav_meta_t    wav_slots[Z52_SHUTTER_WAV_SLOTS];     /* 468 B */
+    uint8_t                   managed_drive;                        /* +0x1780C */
+    uint8_t                   active_drive;                         /* +0x1780D */
+    uint8_t                   active_has_cid;                       /* +0x1780E */
+    uint8_t                   recovery_state;                       /* +0x1780F: Z52_SHUTTER_REC_* */
+    uint32_t                  managed_mount_gen;                    /* +0x17810 */
+    uint32_t                  active_mount_gen;                     /* +0x17814 */
+    uint32_t                  active_full_crc;                      /* +0x17818 */
+    uint8_t                   snor_witness;                         /* +0x1781C */
+    uint8_t                   _pad_meta[3];                         /* +0x1781D..+0x1781F */
+    uint8_t                   active_cid[16];                       /* +0x17820..+0x1782F */
+    z52_shutter_wav_meta_t    wav_slots[Z52_SHUTTER_WAV_SLOTS];     /* +0x17830: 624 B */
 } z52_shutter_sound_ram_t;
 
 _Static_assert(offsetof(z52_shutter_sound_ram_t, state) == 0x00u, "state offset");
@@ -136,6 +154,14 @@ _Static_assert(
 
 static inline volatile z52_shutter_sound_ram_t *z52_shutter_sound_ram(void) {
     return (volatile z52_shutter_sound_ram_t *)(uintptr_t)Z52_RAM_SHUTTER_SOUND_VA;
+}
+
+#ifndef Z52_RAM_SHUTTER_WORK_VA
+#  error "Z52_RAM_SHUTTER_WORK_VA must be provided by generated z52_ram_slots.h"
+#endif
+
+static inline uint8_t *z52_shutter_work_buf(void) {
+    return (uint8_t *)(uintptr_t)Z52_RAM_SHUTTER_WORK_VA;
 }
 
 static inline volatile z52_shutter_sound_state_t *z52_shutter_sound_state(void) {

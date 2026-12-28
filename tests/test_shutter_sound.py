@@ -172,7 +172,16 @@ class TestShutterSoundFeature(unittest.TestCase):
                 collect_and_validate_settings([ShutterSoundFeature()], target=Z52_C120_PROFILE),
                 gen_dir / "z52_settings_gen.h",
             )
-            write_mock_ram_slots(gen_dir, {"shutter_sound": (0x0A16580000, 0x18000)})
+            write_mock_ram_slots(
+                gen_dir,
+                {
+                    "shutter_sound": (0x0A16580000, 0x18000),
+                    "shutter_work": (0x0A16480000, 0x18000),
+                    "card_cfg": (0x0A165F2000, 2048),
+                    "file_browse": (0x0A165F2800, 256),
+                    "asset_svc": (0x0A165F2900, 2048),
+                },
+            )
             stub_c = gen_dir / "dispatch_stub.c"
             stub_c.write_text("void z52_modules_tick(void) {}\n", encoding="utf-8")
 
@@ -181,9 +190,11 @@ class TestShutterSoundFeature(unittest.TestCase):
                     ROOT / "runtime" / "core" / "z52_gate.c",
                     ROOT / "runtime" / "services" / "z52_persist.c",
                     ROOT / "runtime" / "services" / "z52_fs.c",
-                    ROOT / "runtime" / "services" / "z52_fs_replace.c",
                     ROOT / "runtime" / "services" / "z52_crc32.c",
                     ROOT / "runtime" / "services" / "z52_str.c",
+                    ROOT / "runtime" / "services" / "z52_card_cfg.c",
+                    ROOT / "runtime" / "services" / "z52_file_browse.c",
+                    ROOT / "runtime" / "services" / "z52_asset_svc.c",
                     ROOT / "runtime" / "ui" / "z52_ui_kit.c",
                     ROOT / "runtime" / "codecs" / "z52_wav_io.c",
                     SHUTTER_DIR / "shutter_sound.c",
@@ -220,15 +231,20 @@ class TestShutterSoundFeature(unittest.TestCase):
 #include "z52_fs.h"
 #include "z52_wav_io.h"
 #undef Z52_UI_SHARED_RAM_VA
+#undef FW_PERSIST_WORD2_VA
 #undef FW_PERSIST_WORD3_VA
 #undef Z52_STATE_RAM_VA
 
 static uint8_t  g_core_ram[0x100] __attribute__((aligned(64)));
+static uint32_t g_persist_word2 = 0u;
 static uint32_t g_persist_word3 = 0u;
 #define Z52_STATE_RAM_VA           ((uintptr_t)g_core_ram)
+#define FW_PERSIST_WORD2_VA        ((uintptr_t)&g_persist_word2)
 #define FW_PERSIST_WORD3_VA        ((uintptr_t)&g_persist_word3)
 
 static uint8_t  g_state_ram[0x18000] __attribute__((aligned(64)));
+static uint8_t  g_work_ram[0x18000] __attribute__((aligned(64)));
+static uint8_t  g_asset_svc_ram[2048] __attribute__((aligned(64)));
 static uint8_t  g_ui_ram[0x4000] __attribute__((aligned(64)));
 static uint64_t g_slots_mem[16] __attribute__((aligned(64)));
 static uint32_t g_shutter_en   = 0u;
@@ -241,6 +257,10 @@ static uint16_t g_persist_raw  = 0u;
 
 #define Z52_RAM_SHUTTER_SOUND_VA   ((uintptr_t)g_state_ram)
 #define Z52_RAM_SHUTTER_SOUND_SIZE 0x18000u
+#define Z52_RAM_SHUTTER_WORK_VA    ((uintptr_t)g_work_ram)
+#define Z52_RAM_SHUTTER_WORK_SIZE  0x18000u
+#define Z52_RAM_ASSET_SVC_VA       ((uintptr_t)g_asset_svc_ram)
+#define Z52_RAM_ASSET_SVC_SIZE     2048u
 #define Z52_UI_SHARED_RAM_VA       ((uintptr_t)g_ui_ram)
 #define Z52_SHUTTER_SLOTS_VA       ((uintptr_t)g_slots_mem)
 #define Z52_SHUTTER_SND_EN_VA      ((uintptr_t)&g_shutter_en)
@@ -261,6 +281,7 @@ void z52_persist_set_field(uint32_t shift, uint32_t mask, uint32_t val) {
 void fw_save_settings(void) {}
 uint32_t z52_ui_effective_lang(void) { return 1u; }
 int  z52_fs_is_mounted(void) { return 0; }
+uint32_t z52_fs_mount_gen(char d) { (void)d; return 0u; }
 int32_t z52_fs_mkdir_p(const char *p, char d) { (void)p; (void)d; return 0; }
 int32_t z52_fs_list_dir(const char *d, const char *e, z52_fs_dir_item_t *o, uint32_t m, uint32_t *c, char *dr) {
     (void)d; (void)e; (void)o; (void)m; if (c) *c = 0u; if (dr) *dr = 0; return 0;
@@ -268,11 +289,37 @@ int32_t z52_fs_list_dir(const char *d, const char *e, z52_fs_dir_item_t *o, uint
 #include "z52_crc32.c"
 #include "z52_str.c"
 #include "z52_ui_kit.c"
-int32_t z52_zsm_read_header(uint32_t s, z52_zsm_header_t *h) { (void)s; (void)h; return -2; }
-int32_t z52_zsm_load_slot(uint32_t s, uint8_t *p, uint32_t *len, z52_zsm_header_t *h) { (void)s; (void)p; (void)len; (void)h; return -2; }
-int32_t z52_zsm_delete_slot(uint32_t s) { (void)s; return 0; }
-int32_t z52_wav_import_to_slot(const z52_fs_dir_item_t *i, char d, uint32_t s, uint8_t *st, char *n, uint32_t nc, char *sn, uint32_t snc) {
-    (void)i; (void)d; (void)s; (void)st; (void)n; (void)nc; (void)sn; (void)snc; return -2;
+static inline z52_asset_svc_ctx_t *z52_asset_svc_global(void) { return (z52_asset_svc_ctx_t *)g_asset_svc_ram; }
+char z52_browse_norm_drive(char d) { return (d == 'A' || d == 'B' || d == 'Q') ? d : '\0'; }
+int32_t z52_browse_detect_drives(const z52_browse_io_t *io, char d[4], uint32_t g[4], uint32_t *c) {
+    (void)io; (void)d; (void)g; *c = 0u; return 0;
+}
+int z52_browse_read_cid(const z52_browse_io_t *io, char d, uint8_t cid[16]) { (void)io; (void)d; memset(cid, 0, 16u); return 0; }
+void z52_asset_ensure_dirs(uint32_t b, const char *p1, const char *p2, const z52_browse_io_t *io) { (void)b; (void)p1; (void)p2; (void)io; }
+int z52_asset_is_slot_write_locked(const z52_asset_svc_ctx_t *c, uint8_t cl, uint32_t s, char d) { (void)c; (void)cl; (void)s; (void)d; return 0; }
+uint32_t z52_asset_compute_name_hash(const char *n, const char *sn) { (void)n; (void)sn; return 1u; }
+int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *c, const z52_asset_io_t *io) { (void)c; (void)io; return 0; }
+int32_t z52_asset_clear_selection(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, const z52_asset_io_t *io) { (void)c; (void)sp; (void)io; return 0; }
+int32_t z52_asset_read_slot_file(const z52_asset_spec_t *sp, char d, uint32_t g, uint32_t s, const z52_asset_io_t *io, uint8_t *dst, uint32_t cap, uint32_t *ol, z52_asset_file_meta_t *om) {
+    (void)sp; (void)d; (void)g; (void)s; (void)io; (void)dst; (void)cap; (void)ol; (void)om; return Z52_ASSET_ERR_NOT_FOUND;
+}
+int32_t z52_asset_confirm_selection(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, char d, uint32_t g, uint32_t s, uint8_t pw, const z52_asset_io_t *io, uint8_t *w, uint32_t cap, uint8_t *ow, z52_asset_file_meta_t *om, z52_asset_recovery_rec_t *ore) {
+    (void)c; (void)sp; (void)d; (void)g; (void)s; (void)pw; (void)io; (void)w; (void)cap; (void)ow; (void)om; (void)ore; return Z52_ASSET_ERR_NOT_FOUND;
+}
+int32_t z52_asset_recover_selection(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, uint32_t s, uint8_t w, const z52_asset_io_t *io, uint8_t *wb, uint32_t cap, char *od, uint32_t *og, uint8_t cid[16], uint8_t *hc, uint32_t *ol, z52_asset_file_meta_t *om) {
+    (void)c; (void)sp; (void)s; (void)w; (void)io; (void)wb; (void)cap; (void)od; (void)og; (void)cid; (void)hc; (void)ol; (void)om; return Z52_ASSET_RECOVER_RESELECT;
+}
+int32_t z52_asset_exec_import_replace(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, const z52_file_ref_t *fr, const z52_slot_ref_t *sr, uint32_t opt, const z52_asset_io_t *io, uint8_t *wb, uint32_t wc, uint8_t *vb, uint32_t vc, z52_asset_file_meta_t *om) {
+    (void)c; (void)sp; (void)fr; (void)sr; (void)opt; (void)io; (void)wb; (void)wc; (void)vb; (void)vc; (void)om; return Z52_ASSET_ERR_NOT_FOUND;
+}
+int32_t z52_asset_exec_delete(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, const z52_slot_ref_t *sr, const z52_asset_io_t *io, uint8_t *vb, uint32_t vc) {
+    (void)c; (void)sp; (void)sr; (void)io; (void)vb; (void)vc; return Z52_ASSET_ERR_NOT_FOUND;
+}
+int32_t z52_wav_build_candidate(const z52_file_ref_t *r, const z52_asset_io_t *io, uint8_t *o, uint32_t c, uint32_t *ol, z52_zsm_header_t *h) {
+    (void)r; (void)io; (void)o; (void)c; (void)ol; (void)h; return Z52_WAV_ERR_OPEN;
+}
+int32_t z52_zsm_validate_and_decode(const uint8_t *r, uint32_t l, z52_zsm_header_t *h, uint32_t *pb) {
+    (void)r; (void)l; (void)h; (void)pb; return Z52_WAV_ERR_FORMAT;
 }
 
 #include "shutter_sound.c"

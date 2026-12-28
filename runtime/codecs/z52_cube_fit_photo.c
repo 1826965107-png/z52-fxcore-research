@@ -519,31 +519,28 @@ void z52_zpl_slot_path(uint32_t slot, char *out, uint32_t cap) {
 
 
 
-int32_t z52_zpl_import_cube(
-    const z52_fs_dir_item_t *item,
-    char                     src_drive,
-    uint32_t                 slot,
-    z52_zpl_header_t        *out_hdr,
-    z52_mipu_grade_t         out_grades[4]) {
-    if (!item || slot < 1u || slot > 16u) return Z52_CUBE_ERR_ARG;
-
-    if (!z52_lut_scratch_try_lock()) return Z52_CUBE_ERR_BUSY;
+int32_t z52_zpl_build_candidate(
+    const z52_file_ref_t *ref,
+    const z52_asset_io_t *io,
+    uint8_t              *out_buf,
+    uint32_t              out_cap,
+    uint32_t             *out_len,
+    z52_zpl_header_t     *out_hdr) {
+    if (!ref || !out_buf || out_cap < Z52_ZPL_FILE_SIZE) return Z52_ASSET_ERR_ARG;
+    if (!z52_lut_scratch_try_lock()) return Z52_ASSET_ERR_BUSY;
 
     uint8_t *rgb17 = (uint8_t *)(uintptr_t)Z52_LUT_SCRATCH_VA;
     char title[64];
     uint16_t cube_sz = 0u;
-    int32_t rc = z52_cf_stream_parse_cube("IMPORT\\PHOTO", item, src_drive, rgb17, title, sizeof(title), &cube_sz);
-    if (rc != Z52_CUBE_OK) {
+    int32_t rc = z52_cf_stream_parse_cube_ref(ref, io, rgb17, title, sizeof(title), &cube_sz);
+    if (rc != Z52_ASSET_OK) {
         z52_lut_scratch_unlock();
         return rc;
     }
 
-    /* First 64 KiB hold the sixteen live grades. Stage one file in the
-     * second half of the photo pool under the existing scratch lock. */
-    uint8_t *file_buf = (uint8_t *)(uintptr_t)(Z52_LUT_PHOTO_POOL_VA + 16u * 4096u);
-    z52_zpl_header_t *hdr = (z52_zpl_header_t *)file_buf;
-    uint8_t *gbytes = file_buf + Z52_ZPL_HDR_SIZE;
-    for (uint32_t i = 0u; i < Z52_ZPL_HDR_SIZE; i++) file_buf[i] = 0u;
+    for (uint32_t i = 0u; i < Z52_ZPL_HDR_SIZE; i++) out_buf[i] = 0u;
+    z52_zpl_header_t *hdr = (z52_zpl_header_t *)out_buf;
+    uint8_t *gbytes = out_buf + Z52_ZPL_HDR_SIZE;
     z52_cube_fit_mipu_grades(rgb17, (z52_mipu_grade_t *)gbytes);
     hdr->magic         = Z52_ZPL_MAGIC;
     hdr->version       = Z52_ZPL_VERSION;
@@ -551,64 +548,36 @@ int32_t z52_zpl_import_cube(
     hdr->base_profile  = Z52_ZLUT_BASE_NEUTRAL;
     hdr->payload_crc32 = z52_crc32(gbytes, Z52_ZPL_PAYLOAD_SIZE);
     hdr->cube_size     = cube_sz;
-    z52_cf_choose_name(title, item->name, hdr->name, sizeof(hdr->name), hdr->short_name, sizeof(hdr->short_name));
+    z52_cf_choose_name(title, ref->display_name, hdr->name, sizeof(hdr->name), hdr->short_name, sizeof(hdr->short_name));
 
-    char dst_path[48];
-    z52_zpl_slot_path(slot, dst_path, sizeof(dst_path));
-    (void)z52_fs_mkdir_p("Z52\\LIB\\PHOTO", src_drive);
-    int32_t wrc = z52_fs_replace_file(dst_path, file_buf, Z52_ZPL_FILE_SIZE, src_drive);
-
-    if (wrc == Z52_FS_OK) {
-        if (!out_grades) out_grades = (z52_mipu_grade_t *)(uintptr_t)(
-            Z52_LUT_PHOTO_POOL_VA + (uint64_t)(slot - 1u) * 4096u);
-        z52_cf_copy_bytes(out_grades, gbytes, Z52_ZPL_PAYLOAD_SIZE);
-        if (out_hdr) z52_cf_copy_bytes(out_hdr, hdr, sizeof(*hdr));
-    }
+    if (out_hdr) z52_cf_copy_bytes(out_hdr, hdr, sizeof(*hdr));
+    if (out_len) *out_len = (uint32_t)Z52_ZPL_FILE_SIZE;
     z52_lut_scratch_unlock();
-    return (wrc == Z52_FS_OK) ? Z52_CUBE_OK : Z52_CUBE_ERR_WRITE;
+    return Z52_ASSET_OK;
 }
 
-int32_t z52_zpl_load_slot(uint32_t slot, z52_zpl_header_t *out_hdr, z52_mipu_grade_t out_grades[4]) {
-    if (slot < 1u || slot > 16u) return Z52_CUBE_ERR_ARG;
-    char path[48];
-    z52_zpl_slot_path(slot, path, sizeof(path));
-
-    if (!z52_lut_scratch_try_lock()) return Z52_CUBE_ERR_BUSY;
-
-    uint8_t *buf = (uint8_t *)(uintptr_t)Z52_LUT_SCRATCH_VA;
-    uint32_t rd = 0u;
-    int32_t rc = z52_fs_read_file(path, buf, Z52_ZPL_FILE_SIZE, &rd, NULL);
-    if (rc != Z52_FS_OK || rd != Z52_ZPL_FILE_SIZE) {
-        z52_lut_scratch_unlock();
-        return Z52_CUBE_ERR_OPEN;
-    }
-    const z52_zpl_header_t *h = (const z52_zpl_header_t *)buf;
+int32_t z52_zpl_validate_and_decode(
+    const uint8_t    *raw,
+    uint32_t          raw_len,
+    z52_zpl_header_t *out_hdr,
+    z52_mipu_grade_t  out_grades[4]) {
+    if (!raw || raw_len != Z52_ZPL_FILE_SIZE) return Z52_ASSET_ERR_FORMAT;
+    const z52_zpl_header_t *h = (const z52_zpl_header_t *)raw;
     if (h->magic != Z52_ZPL_MAGIC || h->version != Z52_ZPL_VERSION ||
         h->grade_count != Z52_ZPL_GRADE_COUNT) {
-        z52_lut_scratch_unlock();
-        return Z52_CUBE_ERR_FORMAT;
+        return Z52_ASSET_ERR_FORMAT;
     }
-    const uint8_t *pay = buf + Z52_ZPL_HDR_SIZE;
+    const uint8_t *pay = raw + Z52_ZPL_HDR_SIZE;
     if (z52_crc32(pay, Z52_ZPL_PAYLOAD_SIZE) != h->payload_crc32) {
-        z52_lut_scratch_unlock();
-        return Z52_CUBE_ERR_CRC;
+        return Z52_ASSET_ERR_VERIFY;
     }
     if (out_grades) {
-        uint8_t *dst = (uint8_t *)out_grades;
-        for (uint32_t i = 0u; i < Z52_ZPL_PAYLOAD_SIZE; i++) dst[i] = pay[i];
+        z52_cf_copy_bytes(out_grades, pay, Z52_ZPL_PAYLOAD_SIZE);
     }
     if (out_hdr) {
         z52_cf_copy_bytes(out_hdr, h, sizeof(*h));
         out_hdr->name[Z52_CUBE_NAME_MAX - 1u] = '\0';
         out_hdr->short_name[Z52_CUBE_SHORT_MAX - 1u] = '\0';
     }
-    z52_lut_scratch_unlock();
-    return Z52_CUBE_OK;
-}
-
-int32_t z52_zpl_delete_slot(uint32_t slot) {
-    if (slot < 1u || slot > 16u) return Z52_CUBE_ERR_ARG;
-    char path[48];
-    z52_zpl_slot_path(slot, path, sizeof(path));
-    return (z52_fs_unlink(path, 0) == Z52_FS_OK) ? Z52_CUBE_OK : Z52_CUBE_ERR_WRITE;
+    return Z52_ASSET_OK;
 }

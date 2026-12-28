@@ -58,7 +58,6 @@ class PhotoLutFeature(Feature):
     c_sources = (
         ROOT / "runtime" / "drivers" / "z52_osd.c",
         ROOT / "runtime" / "services" / "z52_fs.c",
-        ROOT / "runtime" / "services" / "z52_fs_replace.c",
         ROOT / "runtime" / "services" / "z52_crc32.c",
         ROOT / "runtime" / "services" / "z52_str.c",
         ROOT / "runtime" / "drivers" / "z52_isp_mipu.c",
@@ -70,6 +69,7 @@ class PhotoLutFeature(Feature):
     )
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_photo_lut_tick"
+    uses_asset_svc = True
     ram_bytes = 1024
 
     def menu_items(self) -> list[PageSpec]:
@@ -169,6 +169,25 @@ class PhotoLutFeature(Feature):
                 default=0,
                 min_val=0,
                 max_val=3,
+            ),
+            SettingSpec(
+                key_id=0x0503,
+                key="photo_lut.witness",
+                c_name="photo_lut_witness",
+                value_type="u8",
+                storage="snor",
+                default=0,
+                min_val=0,
+                max_val=3,
+            ),
+            SettingSpec(
+                key_id=0x0504,
+                key="photo_lut.recovery",
+                c_name="photo_lut_recovery",
+                value_type="bytes",
+                storage="card",
+                default=b"",
+                max_len=64,
             ),
         )
 

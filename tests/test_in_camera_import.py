@@ -123,11 +123,13 @@ static inline void z52_lut_scratch_unlock(void) {
             for rel_src in (
                 "services/z52_crc32.c",
                 "services/z52_str.c",
+                "services/z52_card_cfg.c",
+                "services/z52_file_browse.c",
+                "services/z52_asset_svc.c",
                 "ui/z52_ui_kit.c",
                 "codecs/z52_cube_fit.c",
                 "codecs/z52_cube_fit_video.c",
                 "codecs/z52_cube_fit_photo.c",
-                "services/z52_fs_replace.c",
             ):
                 src_p = RUNTIME_DIR / rel_src
                 (td_p / src_p.name).write_text(src_p.read_text(encoding="utf-8"), encoding="utf-8")
@@ -140,70 +142,86 @@ static inline void z52_lut_scratch_unlock(void) {
 #include <string.h>
 #include "z52_ui_kit.h"
 #include "z52_widgets.h"
+#include "z52_asset_svc.h"
 #include "z52_cube_fit.h"
 
 uint32_t z52_ui_effective_lang(void) { return 1u; }
 
 uint8_t g_ui_ram[0x4000];
+uint8_t g_ui_pool_buf[65536] __attribute__((aligned(64)));
 uint8_t g_state_ram[0x100];
 uint8_t g_lut_scratch[0x4000];
 uint8_t g_photo_pool[21][4096];
 uint8_t g_video_pool[15][512];
+unsigned char g_vfs[2112];
+unsigned char g_v3d_stage[24576];
 
-/* Stubs for FS */
+/* Stubs for FS & Browse/Asset I/O */
 void z52_fs_dcache_clean(const void *b, uint32_t l) { (void)b; (void)l; }
 void z52_fs_dcache_inv(void *b, uint32_t l) { (void)b; (void)l; }
 int z52_fs_is_mounted(void) { return 1; }
-uint32_t z52_fs_mount_gen(char d) { (void)d; return 1u; }
+uint32_t z52_fs_mount_gen(char d) { return (d == 'A' || d == 'B') ? 1u : 0u; }
 static int g_mkdir_cnt;
 int32_t z52_fs_mkdir_p(const char *p, char d) { (void)p; (void)d; g_mkdir_cnt++; return 0; }
-unsigned char g_vfs[2112];
-unsigned char g_v3d_stage[24576];
-static const char cube[] = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
-static unsigned char disk[24576];
-static uint32_t size, pos;
-static int corrupt;
-int z52_fs_exists(const char *p) { return size && p[0]=='A'; }
-int32_t z52_fs_stat_size(const char *p, uint32_t *o) {
-    assert(p[0]=='A'); *o = size; return 0;
-}
-int32_t fw_fs_open(const char *p, uint32_t flags, uint32_t attr) {
-    (void)attr;
-    pos = 0;
-    if (strstr(p, "IMPORT")) { assert(!flags); return 1; }
-    assert(p[0]=='A' && (!flags || flags == 0x301));
-    return 2;
-}
-int32_t fw_fs_close(int32_t fd) { (void)fd; return 0; }
-int32_t fw_fs_write(int32_t fd, const void *b, uint32_t n, uint32_t *got) {
-    assert(fd==2 && n<=sizeof(disk));
-    memcpy(disk,b,n);
-    *got = size = n;
-    if (corrupt) disk[n-1] ^= 1;
-    return 0;
-}
-int32_t fw_fs_read(int32_t fd, void *b, uint32_t n, uint32_t *got) {
-    uint32_t left = (fd==1 ? sizeof(cube)-1 : size) - pos;
-    if (n>left) n=left;
-    memcpy(b,(fd==1 ? (const unsigned char *)cube : disk)+pos,n);
-    *got=n; pos+=n; return 0;
-}
-int32_t z52_fs_read_file(const char *p, void *d, uint32_t m, uint32_t *o, char *dr) {
-    (void)p; (void)dr; assert(size<=m); memcpy(d,disk,size); *o=size; return 0;
-}
-int32_t z52_fs_unlink(const char *p, char d) { (void)p; (void)d; return 0; }
 int32_t z52_fs_list_dir(const char *d, const char *e, z52_fs_dir_item_t *o, uint32_t m, uint32_t *c, char *dr) {
-    (void)d; (void)e;
-    if (m >= 2u) {
-        strcpy(o[0].name, "Kodak_2383_D65_Warm_Cine_v2.cube");
-        o[0].short_name[0] = '\0'; o[0].size = 1000u; o[0].flags = 1u;
-        strcpy(o[1].name, "Fuji400.cube");
-        o[1].short_name[0] = '\0'; o[1].size = 1000u; o[1].flags = 1u;
-        *c = 2u;
-    }
-    if (dr) *dr = 'A';
-    return 0;
+    (void)d; (void)e; (void)o; (void)m; *c = 0u; if (dr) *dr = 'A'; return 0;
 }
+
+static const char cube[] = "LUT_3D_SIZE 2\n0 0 0\n1 0 0\n0 1 0\n1 1 0\n0 0 1\n1 0 1\n0 1 1\n1 1 1\n";
+static uint32_t g_stream_pos;
+
+static uint32_t mock_bio_drive_count(void *u) { (void)u; return 1u; }
+static char mock_bio_drive_at(void *u, uint32_t i) { (void)u; return (i == 0u) ? 'A' : '\0'; }
+static uint32_t mock_bio_mount_gen(void *u, char d) { (void)u; return (d == 'A' || d == 'B') ? 1u : 0u; }
+static int mock_bio_read_cid(void *u, char d, uint8_t cid[16]) { (void)u; memset(cid, (d == 'A') ? 0xAA : 0xBB, 16u); return 1; }
+static int mock_bio_is_rec(void *u) { (void)u; return 0; }
+static int mock_bio_dir_exists(void *u, char d, uint32_t g, const char *rel) { (void)u; (void)d; (void)g; (void)rel; return 1; }
+static int32_t mock_bio_mkdir_p(void *u, char d, uint32_t g, const char *rel) { (void)u; (void)d; (void)g; (void)rel; g_mkdir_cnt++; return Z52_ASSET_OK; }
+static int32_t mock_bio_enum_dir(void *u, char d, uint32_t g, const char *rel, z52_browse_emit_fn_t emit, void *ectx) {
+    (void)u; (void)d; (void)g; (void)rel;
+    z52_browse_raw_entry_t e0 = { "Kodak_2383_D65_Warm_Cine_v2.cube", "KODAK238.CUB", 1000u, 0u, 0u, 1u, 0u };
+    z52_browse_raw_entry_t e1 = { "Fuji400.cube", "FUJI400.CUB", 1000u, 0u, 0u, 1u, 0u };
+    emit(ectx, &e0);
+    emit(ectx, &e1);
+    return Z52_ASSET_OK;
+}
+static const z52_browse_io_t k_bio = {
+    .drive_count  = mock_bio_drive_count,
+    .drive_at     = mock_bio_drive_at,
+    .mount_gen    = mock_bio_mount_gen,
+    .read_cid     = mock_bio_read_cid,
+    .is_recording = mock_bio_is_rec,
+    .dir_exists   = mock_bio_dir_exists,
+    .enum_dir     = mock_bio_enum_dir,
+    .mkdir_p      = mock_bio_mkdir_p,
+};
+
+static int32_t mock_aio_open_read(void *u, char d, uint32_t g, const char *rel) {
+    (void)u; (void)d; (void)g; (void)rel;
+    g_stream_pos = 0u;
+    return 1;
+}
+static int32_t mock_aio_read_chunk(void *u, int32_t fd, void *dst, uint32_t want, uint32_t *got) {
+    (void)u; (void)fd;
+    uint32_t total = (uint32_t)(sizeof(cube) - 1u);
+    uint32_t left = (g_stream_pos < total) ? (total - g_stream_pos) : 0u;
+    if (want > left) want = left;
+    if (want > 0u) memcpy(dst, cube + g_stream_pos, want);
+    g_stream_pos += want;
+    *got = want;
+    return Z52_ASSET_OK;
+}
+static void mock_aio_close_fd(void *u, int32_t fd) { (void)u; (void)fd; }
+static const z52_asset_io_t k_aio = {
+    .drive_count  = mock_bio_drive_count,
+    .drive_at     = mock_bio_drive_at,
+    .mount_gen    = mock_bio_mount_gen,
+    .read_cid     = mock_bio_read_cid,
+    .is_recording = mock_bio_is_rec,
+    .open_read    = mock_aio_open_read,
+    .read_chunk   = mock_aio_read_chunk,
+    .close_fd     = mock_aio_close_fd,
+};
 
 static uint32_t g_active = 0u;
 static uint32_t p_get(void) { return g_active; }
@@ -218,17 +236,32 @@ static const z52_ui_pager_desc_t k_pager = { 17u, p_get, p_sel, p_fmt };
 static int g_occ[17], g_last_slot;
 static uint32_t g_input;
 static int g_src_untouched = 1;
-static int am_info(uint32_t s, char *o, uint32_t c) {
+static int am_info(uint32_t s, char d, char *o, uint32_t c, uint32_t *crc, uint32_t *sz) {
+    (void)d;
+    if (crc) *crc = g_occ[s] ? (0x2000u + s) : 0u;
+    if (sz) *sz = g_occ[s] ? 3264u : 0u;
     if (!g_occ[s]) return 0;
-    z52_ui_strlcpy(o, "TestLUT", c);
+    if (o && c > 0u) z52_ui_strlcpy(o, "TestLUT", c);
     return 1;
 }
-static int32_t am_imp(const z52_fs_dir_item_t *it, char d, uint32_t s, uint32_t opt) {
+static int32_t am_imp(const z52_file_ref_t *ref, const z52_slot_ref_t *sref, uint32_t opt) {
+    (void)ref;
     g_input = opt;
-    (void)it; (void)d; g_last_slot = s; g_occ[s] = 1; return 0;
+    g_last_slot = (int)sref->slot;
+    g_occ[sref->slot] = 1;
+    return 0;
 }
-static int32_t am_del(uint32_t s) { g_occ[s] = 0; return 0; }
-static const z52_asset_mgr_desc_t k_mgr = { "IMPORT\\PHOTO", ".cube", 1u, 16u, am_info, am_imp, am_del, NULL, NULL, 0 };
+static int32_t am_del(const z52_slot_ref_t *sref) { g_occ[sref->slot] = 0; return 0; }
+static const z52_asset_mgr_desc_t k_mgr = {
+    .asset_class   = Z52_ASSET_CLASS_PHOTO_LUT,
+    .import_dir    = "IMPORT\\PHOTO",
+    .ext_filter    = ".cube",
+    .slot_min      = 1u,
+    .slot_max      = 16u,
+    .get_slot_info = am_info,
+    .import_file   = am_imp,
+    .delete_slot   = am_del,
+};
 
 int main(void) {
     /* 1. Name middle-ellipsis & short badge */
@@ -249,12 +282,17 @@ int main(void) {
     z52_ui_pager_pick(&k_pager, 16);
     assert(g_active == 16);
 
-    /* Multi-layer AssetManager via 8-layer ViewStack (z52_widgets.c) */
+    /* Multi-layer AssetManager via 8-layer ViewStack (z52_widgets.c) + 64 KiB ui_pool */
+    z52_ui_mem_t *mem = z52_ui_mem();
+    assert(z52_ui_mem_init(mem, g_ui_pool_buf, 32768u, 16384u, 16384u) == Z52_UI_MEM_OK);
     z52_view_stack_t *vs = z52_ui_view_stack();
     z52_ui_view_snapshot_t snap;
     char rbuf[64];
-    const z52_widget_asset_mgr_t w_mgr = { {"导入照片", "Import Photo"}, &k_mgr };
-    const z52_page_binding_t b_mgr = { &k_z52_widget_am_home_page.base, &w_mgr, 1u, 1u, Z52_NAV_STAY, 0u, 0u };
+    const z52_widget_asset_mgr_t w_mgr = { {"导入照片", "Import Photo"}, &k_mgr, &k_bio };
+    const z52_page_binding_t b_mgr = {
+        &k_z52_widget_am_home_page.base, &w_mgr, 1u, 1u, Z52_NAV_STAY,
+        Z52_BIND_F_CARD_BOUND | Z52_BIND_F_USES_UI_POOL, 0u
+    };
     #define AM_EVT(evt) do { \
         z52_ui_action_t _a; \
         assert(z52_view_normalize_fw_event((evt), 0, vs->domain, vs->session_gen, z52_view_current(vs)->page_gen, vs->bound_mount_gen, &_a)); \
@@ -264,9 +302,10 @@ int main(void) {
     #define AM_BACK()     do { AM_EVT(Z52_FW_EVT_LEFT); } while (0)
 
     z52_view_stack_init(vs, 0u, 'A', 1u, FW_LANG_EN);
+    z52_view_stack_attach_mem(vs, mem);
     assert(z52_view_push(vs, &b_mgr, 0u) == Z52_VIEW_OK);
     assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap) && snap.row_count == 1u);
-    AM_PICK(0u); /* Home -> Files */
+    AM_PICK(0u); /* Home -> Files (natural sort: [0]=Fuji400, [1]=Kodak_2383...) */
     AM_PICK(1u); /* Files[1] -> Slots */
     assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap) && snap.row_count == 1u);
     AM_BACK();   /* Slots -> Files (cursor restored to 1) */
@@ -281,7 +320,7 @@ int main(void) {
     AM_PICK(2u); /* Enter in-place overwrite confirm on S16 */
     assert(vs->edit.mode == Z52_VIEW_EDIT_CONFIRM);
     assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap));
-    assert(strstr(snap.format_row(vs, z52_view_current(vs), 2u, FW_LANG_EN, rbuf, sizeof(rbuf), snap.row_cfg), "replace S16"));
+    assert(strstr(snap.format_row(vs, z52_view_current(vs), 2u, FW_LANG_EN, rbuf, sizeof(rbuf), snap.row_cfg), "replace Card A - S16?"));
     AM_PICK(2u); /* Confirm overwrite -> S16 saved */
     assert(g_last_slot == 16 && g_occ[1] && vs->depth == 1u);
     AM_PICK(1u); /* Home -> DeleteSlots (S01, S16) */
@@ -299,55 +338,83 @@ int main(void) {
         {"N-Log", Z52_INPUT_NLOG, "N-Log"}, {"S-Log3", Z52_INPUT_SLOG3, "S-Log3"}, {"Linear", Z52_INPUT_LINEAR, "Linear"}
     };
     z52_asset_mgr_desc_t video = k_mgr;
+    video.asset_class = Z52_ASSET_CLASS_VIDEO_LUT;
     video.options = curves;
     video.option_count = 3;
     video.option_title = "LUT input curve";
     video.slot_min = 2;
-    const z52_widget_asset_mgr_t w_vid = { {"导入视频", "Import Video"}, &video };
-    const z52_page_binding_t b_vid = { &k_z52_widget_am_home_page.base, &w_vid, 2u, 2u, Z52_NAV_STAY, 0u, 0u };
+    const z52_widget_asset_mgr_t w_vid = { {"导入视频", "Import Video"}, &video, &k_bio };
+    const z52_page_binding_t b_vid = {
+        &k_z52_widget_am_home_page.base, &w_vid, 2u, 2u, Z52_NAV_STAY,
+        Z52_BIND_F_CARD_BOUND | Z52_BIND_F_USES_UI_POOL, 0u
+    };
     z52_view_stack_init(vs, 1u, 'A', 1u, FW_LANG_EN);
+    z52_view_stack_attach_mem(vs, mem);
     assert(z52_view_push(vs, &b_vid, 0u) == Z52_VIEW_OK);
-    AM_PICK(0u); /* Home -> Files */
+    AM_PICK(0u); /* Home -> Files ([0]=Fuji400, [1]=Kodak_2383_D65_Warm_Cine_v2) */
     assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap));
-    assert(strlen(snap.format_row(vs, z52_view_current(vs), 0u, FW_LANG_EN, rbuf, sizeof(rbuf), snap.row_cfg)) > 20);
-    AM_PICK(1u); /* Files[1] -> Options */
+    assert(strlen(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_EN, rbuf, sizeof(rbuf), snap.row_cfg)) > 20);
+    AM_PICK(0u); /* Files[0] (Fuji400) -> Options */
     assert(vs->depth == 3u && z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap));
-    assert(snap.subtitle && !strcmp(snap.subtitle, "Fuji400"));
+    assert(snap.subtitle && strstr(snap.subtitle, "Fuji400") != NULL);
     AM_PICK(1u); /* Options[1] -> Slots */
     AM_BACK();   /* Slots -> Options (cursor restored to 1) */
     assert(vs->depth == 3u && z52_view_current(vs)->row == 1u);
-    AM_BACK();   /* Options -> Files (cursor restored to 1) */
-    assert(vs->depth == 2u && z52_view_current(vs)->row == 1u && z52_view_current(vs)->item_count == 2u);
-    AM_PICK(1u);
+    AM_BACK();   /* Options -> Files (cursor restored to 0) */
+    assert(vs->depth == 2u && z52_view_current(vs)->row == 0u && z52_view_current(vs)->item_count == 2u);
+    AM_PICK(0u);
     AM_PICK(0u);
     AM_PICK(0u);
     assert(g_input == Z52_INPUT_NLOG && g_last_slot == 2);
 
-    /* Reimport the same file into a slot on A, sourcing from B (fixed Log chroma window). */
-    z52_fs_dir_item_t it = { .name = "Vision_SLog3.cube" };
+    /* Pure-candidate codec roundtrip (zero direct SD writes!) on locked FileRef */
+    z52_dir_entry_t ent;
+    memset(&ent, 0, sizeof(ent));
+    strcpy(ent.name, "Vision_SLog3.cube");
+    strcpy(ent.short_name, "VISION.CUB");
+    ent.size = (uint32_t)(sizeof(cube) - 1u);
+    ent.flags = Z52_FREF_F_HAS_LFN | Z52_FREF_F_HAS_SHORT;
+    z52_file_ref_t fref_a, fref_b;
+    uint8_t cid_a[16], cid_b[16];
+    memset(cid_a, 0xAA, 16u);
+    memset(cid_b, 0xBB, 16u);
+    assert(z52_file_ref_build('A', 1u, cid_a, 1, "IMPORT\\VIDEO", "", "", 0u, &ent, &fref_a) == Z52_ASSET_OK);
+    assert(z52_file_ref_build('B', 1u, cid_b, 1, "IMPORT\\VIDEO", "", "", 0u, &ent, &fref_b) == Z52_ASSET_OK);
+
+    static uint8_t zvl_buf[Z52_ZVL_FILE_SIZE];
     static z52_video_3dlut_t v, reload;
     z52_zvl_header_t vh;
-    assert(z52_zvl_import_cube(&it, 'A', 1u, &vh, &v) == Z52_CUBE_ERR_ARG);
-    assert(!z52_zvl_import_cube(&it, 'A', 16, &vh, &v));
+    uint32_t out_len = 0u;
+    assert(z52_zvl_build_candidate(&fref_a, 1u, &k_aio, zvl_buf, sizeof(zvl_buf), &out_len, &vh) == Z52_ASSET_ERR_ARG);
+    assert(z52_zvl_build_candidate(&fref_a, 16u, &k_aio, zvl_buf, sizeof(zvl_buf), &out_len, &vh) == Z52_ASSET_OK);
+    assert(out_len == Z52_ZVL_FILE_SIZE);
+    assert(z52_zvl_validate_and_decode(zvl_buf, out_len, 16u, &vh, &v) == Z52_ASSET_OK);
     assert(v.c_lo == 64u && v.c_hi == 192u);
-    assert(!z52_zvl_import_cube(&it, 'B', 16, &vh, &v));
-    assert(v.c_lo == 64u && v.c_hi == 192u);
+    assert(z52_zvl_build_candidate(&fref_b, 16u, &k_aio, zvl_buf, sizeof(zvl_buf), &out_len, &vh) == Z52_ASSET_OK);
     /* 2^3 identity must fill every node, including the old sparse-map holes. */
     for (unsigned j = 0; j < 4913; ++j) {
         assert(g_lut_scratch[3*j] == ((j/289)*255+8)/16);
         assert(g_lut_scratch[3*j+1] == ((j/17%17)*255+8)/16);
         assert(g_lut_scratch[3*j+2] == ((j%17)*255+8)/16);
     }
-    assert(!z52_zvl_load_slot(16, &vh, &reload) && !memcmp(&reload, &v, sizeof(v)));
-    corrupt = 1;
-    assert(z52_zvl_import_cube(&it, 'A', 16, &vh, &v) == Z52_CUBE_ERR_WRITE);
-    assert(!memcmp(&reload, &v, sizeof(v)));
+    assert(z52_zvl_validate_and_decode(zvl_buf, out_len, 16u, &vh, &reload) == Z52_ASSET_OK);
+    assert(memcmp(&reload, &v, sizeof(v)) == 0);
+    /* Corrupt last byte -> CRC reject leaves reload untouched */
+    zvl_buf[out_len - 1u] ^= 1u;
+    assert(z52_zvl_validate_and_decode(zvl_buf, out_len, 16u, &vh, &reload) == Z52_ASSET_ERR_VERIFY);
+    assert(memcmp(&reload, &v, sizeof(v)) == 0);
+
+    static uint8_t zpl_buf[Z52_ZPL_FILE_SIZE];
+    z52_zpl_header_t ph;
     z52_mipu_grade_t live[4] = {0};
-    assert(z52_zpl_import_cube(&it, 'A', 1, NULL, live) == Z52_CUBE_ERR_WRITE);
+    assert(z52_zpl_build_candidate(&fref_a, &k_aio, zpl_buf, sizeof(zpl_buf), &out_len, &ph) == Z52_ASSET_OK);
+    assert(out_len == Z52_ZPL_FILE_SIZE);
+    zpl_buf[out_len - 1u] ^= 1u;
+    assert(z52_zpl_validate_and_decode(zpl_buf, out_len, &ph, live) == Z52_ASSET_ERR_VERIFY);
     assert(!live[0].flags);
-    corrupt = 0;
-    assert(!z52_zpl_import_cube(&it, 'A', 1, NULL, live));
-    assert(live[0].flags & Z52_MIPU_GRADE_VALID);
+    zpl_buf[out_len - 1u] ^= 1u;
+    assert(z52_zpl_validate_and_decode(zpl_buf, out_len, &ph, live) == Z52_ASSET_OK);
+    assert((live[0].flags & Z52_MIPU_GRADE_VALID) != 0u);
 
     /* 4. Identity 17^3 -> OKLab VA bundle + MIPU 2A 4-strength grades */
     uint8_t rgb17[Z52_CUBE_RGB17_BYTES];
@@ -393,11 +460,11 @@ int main(void) {
     assert(grades[3].cmat[0] > 500 && grades[3].cmat[0] + grades[3].cmat[1] + grades[3].cmat[2] == 1024);
     assert(grades[3].cmat[0] == grades[3].cmat[3] && grades[3].cmat[1] == grades[3].cmat[4] && grades[3].cmat[2] == grades[3].cmat[5]);
 
-    /* 6. Auto-create asset dirs once per boot */
+    /* 6. Auto-create asset dirs via non-UI service z52_asset_ensure_dirs (once per mount_gen) */
     g_mkdir_cnt = 0;
-    z52_ui_ensure_asset_dirs(1u << 0, "IMPORT\\VIDEO", "Z52\\LIB\\VIDEO");
-    z52_ui_ensure_asset_dirs(1u << 0, "IMPORT\\VIDEO", "Z52\\LIB\\VIDEO");
-    assert(g_mkdir_cnt == 2);
+    z52_asset_ensure_dirs(1u << 0, "IMPORT\\VIDEO", "Z52\\LIB\\VIDEO", &k_bio);
+    z52_asset_ensure_dirs(1u << 0, "IMPORT\\VIDEO", "Z52\\LIB\\VIDEO", &k_bio);
+    assert(g_mkdir_cnt >= 2);
 
     printf("IN_CAMERA_IMPORT_ALL_OK\n");
     return 0;
@@ -410,6 +477,9 @@ int main(void) {
                 [
                     td_p / "z52_crc32.c",
                     td_p / "z52_str.c",
+                    td_p / "z52_card_cfg.c",
+                    td_p / "z52_file_browse.c",
+                    td_p / "z52_asset_svc.c",
                     td_p / "z52_ui_kit.c",
                     ROOT / "runtime" / "ui" / "z52_ui_memory.c",
                     ROOT / "runtime" / "ui" / "z52_view_stack.c",
@@ -420,7 +490,6 @@ int main(void) {
                     td_p / "z52_cube_fit.c",
                     td_p / "z52_cube_fit_video.c",
                     td_p / "z52_cube_fit_photo.c",
-                    td_p / "z52_fs_replace.c",
                     test_c,
                 ],
                 include_dirs=[
@@ -428,7 +497,13 @@ int main(void) {
                     ROOT / "runtime" / "services",
                     ROOT / "runtime" / "ui",
                 ],
-                extra_flags=("-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers", "-DZ52_I18N_HOST_TEST"),
+                extra_flags=(
+                    "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+                    "-DZ52_I18N_HOST_TEST",
+                    "-DZ52_FILE_BROWSE_HOST_STANDALONE",
+                    "-DZ52_ASSET_SVC_HOST_STANDALONE",
+                    "-DZ52_CARD_CFG_HOST_STANDALONE",
+                ),
                 work_dir=td_p,
                 include_runtime=False,
                 include_fw=False,

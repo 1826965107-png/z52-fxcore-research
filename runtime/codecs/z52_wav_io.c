@@ -41,43 +41,10 @@ static int16_t decode_sample(const uint8_t *p, uint16_t bits) {
     return (int16_t)((uint16_t)p[1] | ((uint16_t)p[2] << 8u));
 }
 
-static int32_t wav_open_rel(const char *rel, char pref_drive, char *out_drv) {
-    char drives[4];
-    uint32_t nd = 0u;
-    if (pref_drive == 'A' || pref_drive == 'B' || pref_drive == 'Q') {
-        drives[nd++] = pref_drive;
-    }
-    static const char k_all[3] = { 'A', 'B', 'Q' };
-    for (uint32_t i = 0u; i < 3u; i++) {
-        if (k_all[i] != pref_drive) {
-            drives[nd++] = k_all[i];
-        }
-    }
-    char full[112];
-    for (uint32_t i = 0u; i < nd; i++) {
-        full[0] = drives[i];
-        full[1] = ':';
-        full[2] = '\\';
-        full[3] = '\0';
-        z52_strlcat(full, rel, sizeof(full));
-        int32_t fd = fw_fs_open(full, Z52_FS_OPEN_READ, Z52_FS_ATTR_NONE);
-        if (fd >= 0) {
-            if (out_drv) *out_drv = drives[i];
-            return fd;
-        }
-    }
-    return -1;
-}
-
-static uint32_t wav_read_chunk(int32_t fd, uint8_t *buf, uint32_t want) {
-    if (want == 0u) return 0u;
-    uint32_t got = 0u;
-    z52_fs_dcache_clean(buf, want);
-    int32_t rc = fw_fs_read(fd, buf, want, &got);
-    if (rc != 0 || got == 0u) return 0u;
-    if (got > want) got = want;
-    z52_fs_dcache_inv(buf, got);
-    return got;
+static int32_t wav_stream_read_chunk(z52_asset_stream_t *st, uint8_t *buf, uint32_t want, uint32_t *out_got) {
+    if (out_got) *out_got = 0u;
+    if (want == 0u) return Z52_ASSET_OK;
+    return z52_asset_stream_read(st, buf, want, out_got);
 }
 
 static int zsm_header_valid(const z52_zsm_header_t *h) {
@@ -89,53 +56,44 @@ static int zsm_header_valid(const z52_zsm_header_t *h) {
            (h->pcm_bytes & 3u) == 0u;
 }
 
-int32_t z52_wav_import_to_slot(
-    const z52_fs_dir_item_t *item,
-    char                     src_drive,
-    uint32_t                 slot,
-    uint8_t                 *zsm_staging,
-    char                    *out_name,
-    uint32_t                 out_name_cap,
-    char                    *out_short,
-    uint32_t                 out_short_cap) {
-    if (!item || !zsm_staging || slot < 1u || slot > 16u) return Z52_WAV_ERR_ARG;
+int32_t z52_wav_build_candidate(
+    const z52_file_ref_t *ref,
+    const z52_asset_io_t *io,
+    uint8_t              *zsm_out,
+    uint32_t              zsm_cap,
+    uint32_t             *out_len,
+    z52_zsm_header_t     *out_hdr) {
+    if (!ref || !zsm_out || zsm_cap < Z52_ZSM_FILE_SIZE_MAX) return Z52_ASSET_ERR_ARG;
 
     if (!z52_lut_scratch_try_lock()) {
-        return Z52_WAV_ERR_OPEN;
+        return Z52_ASSET_ERR_BUSY;
     }
 
-    /* Full 16 KiB shared scratch used as streaming input buffer; caller's zsm_staging
-     * (Z52_ZSM_FILE_SIZE_MAX = 96,064 B) receives 64 B header + up to 500 ms PCM. */
+    /* Full 16 KiB shared scratch used as streaming input window; caller's isolated
+     * zsm_out (Z52_RAM_SHUTTER_WORK_VA, 96 KiB) receives 64 B header + PCM. */
     uint8_t *wav_buf = (uint8_t *)(uintptr_t)Z52_LUT_SCRATCH_VA;
-    const uint32_t wav_cap = 16384u;
+    const uint32_t wav_cap = 16380u;
 
-    char rel[96];
-    z52_strlcpy(rel, "IMPORT\\SOUND\\", sizeof(rel));
-    z52_strlcat(rel, item->name, sizeof(rel));
-    char used_drv = src_drive;
-    int32_t fd = wav_open_rel(rel, src_drive, &used_drv);
-    if (fd < 0 && item->short_name[0] != '\0') {
-        z52_strlcpy(rel, "IMPORT\\SOUND\\", sizeof(rel));
-        z52_strlcat(rel, item->short_name, sizeof(rel));
-        fd = wav_open_rel(rel, src_drive, &used_drv);
-    }
-    if (fd < 0) {
+    z52_asset_stream_t st;
+    int32_t orc = z52_asset_stream_open_ref(ref, io, &st);
+    if (orc != Z52_ASSET_OK) {
         z52_lut_scratch_unlock();
-        return Z52_WAV_ERR_OPEN;
+        return orc;
     }
 
-    uint32_t rd_len = wav_read_chunk(fd, wav_buf, wav_cap);
-    if (rd_len < 44u) {
-        (void)fw_fs_close(fd);
+    uint32_t rd_len = 0u;
+    int32_t rrc = wav_stream_read_chunk(&st, wav_buf, wav_cap, &rd_len);
+    if (rrc != Z52_ASSET_OK || rd_len < 44u) {
+        z52_asset_stream_close(&st);
         z52_lut_scratch_unlock();
-        return Z52_WAV_ERR_OPEN;
+        return (rrc != Z52_ASSET_OK) ? rrc : Z52_ASSET_ERR_FORMAT;
     }
 
     if (rd_u32_le(wav_buf + 0u) != 0x46464952u || /* "RIFF" */
         rd_u32_le(wav_buf + 8u) != 0x45564157u) { /* "WAVE" */
-        (void)fw_fs_close(fd);
+        z52_asset_stream_close(&st);
         z52_lut_scratch_unlock();
-        return Z52_WAV_ERR_FORMAT;
+        return Z52_ASSET_ERR_FORMAT;
     }
 
     uint16_t audio_fmt = 0u, channels = 0u, bits = 0u;
@@ -165,18 +123,18 @@ int32_t z52_wav_import_to_slot(
         (bits != 8u && bits != 16u && bits != 24u) ||
         sample_rate < 8000u || sample_rate > 192000u ||
         data_off == 0u || data_off >= rd_len) {
-        (void)fw_fs_close(fd);
+        z52_asset_stream_close(&st);
         z52_lut_scratch_unlock();
-        return Z52_WAV_ERR_FORMAT;
+        return Z52_ASSET_ERR_FORMAT;
     }
 
     uint32_t bps = (uint32_t)(bits / 8u);
     uint32_t frame_bytes = bps * (uint32_t)channels;
     uint32_t total_src_frames = data_bytes / frame_bytes;
     if (total_src_frames == 0u) {
-        (void)fw_fs_close(fd);
+        z52_asset_stream_close(&st);
         z52_lut_scratch_unlock();
-        return Z52_WAV_ERR_FORMAT;
+        return Z52_ASSET_ERR_FORMAT;
     }
 
     /* Shift initial PCM payload to offset 0 of wav_buf for clean streaming refills */
@@ -202,8 +160,9 @@ int32_t z52_wav_import_to_slot(
         out_frames = Z52_ZSM_PCM_FRAMES;
     }
 
-    uint8_t *dst_pcm = zsm_staging + Z52_ZSM_HDR_SIZE;
+    uint8_t *dst_pcm = zsm_out + Z52_ZSM_HDR_SIZE;
     int32_t peak = 0;
+    int32_t stream_err = Z52_ASSET_OK;
 
     for (uint32_t i = 0u; i < out_frames; i++) {
         uint64_t pos_q16 = (uint64_t)i * step_q16;
@@ -223,7 +182,13 @@ int32_t z52_wav_import_to_slot(
             uint32_t rem_data = data_bytes - data_read_total;
             uint32_t want = wav_cap - keep_bytes;
             if (want > rem_data) want = rem_data;
-            uint32_t got = wav_read_chunk(fd, wav_buf + keep_bytes, want);
+            uint32_t got = 0u;
+            int32_t frc = wav_stream_read_chunk(&st, wav_buf + keep_bytes, want, &got);
+            if (frc != Z52_ASSET_OK) {
+                stream_err = frc;
+                eof = 1;
+                break;
+            }
             if (got == 0u) {
                 eof = 1;
                 buf_bytes = keep_bytes;
@@ -237,6 +202,7 @@ int32_t z52_wav_import_to_slot(
             win_frames = buf_bytes / frame_bytes;
             leftover = buf_bytes - win_frames * frame_bytes;
         }
+        if (stream_err != Z52_ASSET_OK) break;
 
         int32_t l = 0, r = 0;
         if (idx >= win_start_frame && idx < win_start_frame + win_frames) {
@@ -266,7 +232,11 @@ int32_t z52_wav_import_to_slot(
         wr_i16_le(dst_pcm + i * 4u, (int16_t)l);
         wr_i16_le(dst_pcm + i * 4u + 2u, (int16_t)r);
     }
-    (void)fw_fs_close(fd);
+    z52_asset_stream_close(&st);
+    if (stream_err != Z52_ASSET_OK) {
+        z52_lut_scratch_unlock();
+        return stream_err;
+    }
 
     /* Normalize to 98% full-scale (32112 / 32767) so quiet WAVs play loudly */
     if (peak > 0 && peak != 32112) {
@@ -311,9 +281,9 @@ int32_t z52_wav_import_to_slot(
 
     uint32_t out_pcm_bytes = out_frames * 4u;
 
-    /* Populate 64-byte .ZSM header */
-    z52_zsm_header_t *hdr = (z52_zsm_header_t *)zsm_staging;
-    for (uint32_t k = 0u; k < Z52_ZSM_HDR_SIZE; k++) zsm_staging[k] = 0u;
+    /* Populate 64-byte .ZSM header (NEVER writes official file; z52_asset_svc commits it!) */
+    z52_zsm_header_t *hdr = (z52_zsm_header_t *)zsm_out;
+    for (uint32_t k = 0u; k < Z52_ZSM_HDR_SIZE; k++) zsm_out[k] = 0u;
     hdr->magic        = Z52_ZSM_MAGIC;
     hdr->version      = Z52_ZSM_VERSION;
     hdr->flags        = 0u;
@@ -322,75 +292,44 @@ int32_t z52_wav_import_to_slot(
     hdr->src_rate     = sample_rate;
     hdr->src_channels = channels;
     hdr->src_bits     = bits;
-    z52_format_display_name(item->name, hdr->name, sizeof(hdr->name), Z52_STR_DISPLAY_NAME_MAX, 1);
+    z52_format_display_name(ref->display_name, hdr->name, sizeof(hdr->name), Z52_STR_DISPLAY_NAME_MAX, 1);
     z52_make_short_name(hdr->name, hdr->short_name, sizeof(hdr->short_name));
 
-    if (out_name && out_name_cap > 0u) z52_strlcpy(out_name, hdr->name, out_name_cap);
-    if (out_short && out_short_cap > 0u) z52_strlcpy(out_short, hdr->short_name, out_short_cap);
-
-    /* Ensure SD:/Z52/LIB/SOUND exists and write Sxx.ZSM */
-    char dst_path[48];
-    z52_zsm_slot_path(slot, dst_path, sizeof(dst_path));
-    (void)z52_fs_mkdir_p("Z52\\LIB\\SOUND", used_drv);
-    int32_t wrc = z52_fs_replace_file(dst_path, zsm_staging, Z52_ZSM_HDR_SIZE + out_pcm_bytes, used_drv);
+    if (out_hdr) *out_hdr = *hdr;
+    if (out_len) *out_len = Z52_ZSM_HDR_SIZE + out_pcm_bytes;
 
     z52_lut_scratch_unlock();
-    return (wrc == Z52_FS_OK) ? Z52_WAV_OK : Z52_WAV_ERR_WRITE;
+    return Z52_ASSET_OK;
 }
 
-int32_t z52_zsm_read_header(uint32_t slot, z52_zsm_header_t *out_hdr) {
-    if (!out_hdr || slot < 1u || slot > 16u) return Z52_WAV_ERR_ARG;
-    char path[48];
-    z52_zsm_slot_path(slot, path, sizeof(path));
-
-    if (!z52_lut_scratch_try_lock()) {
-        return Z52_WAV_ERR_OPEN;
-    }
-    uint8_t *scratch = (uint8_t *)(uintptr_t)Z52_LUT_SCRATCH_VA;
-    int32_t fd = wav_open_rel(path, 0, NULL);
-    uint32_t rd = 0u;
-    uint8_t buf[Z52_ZSM_HDR_SIZE];
-    if (fd >= 0) {
-        rd = wav_read_chunk(fd, scratch, Z52_ZSM_HDR_SIZE);
-        (void)fw_fs_close(fd);
-        if (rd == Z52_ZSM_HDR_SIZE) {
-            for (uint32_t i = 0u; i < Z52_ZSM_HDR_SIZE; i++) buf[i] = scratch[i];
-        }
-    }
-    z52_lut_scratch_unlock();
-
-    if (rd != Z52_ZSM_HDR_SIZE) return Z52_WAV_ERR_OPEN;
-    const z52_zsm_header_t *h = (const z52_zsm_header_t *)buf;
-    if (!zsm_header_valid(h)) {
-        return Z52_WAV_ERR_FORMAT;
-    }
-    *out_hdr = *h;
-    out_hdr->name[Z52_ZSM_NAME_MAX - 1u] = '\0';
-    out_hdr->short_name[Z52_ZSM_SHORT_MAX - 1u] = '\0';
-    return Z52_WAV_OK;
-}
-
-int32_t z52_zsm_load_slot(
-    uint32_t          slot,
-    uint8_t          *zsm_staging,
-    uint32_t         *out_pcm_bytes,
+int32_t z52_zsm_validate_header(
+    const uint8_t    *raw,
+    uint32_t          raw_len,
     z52_zsm_header_t *out_hdr) {
-    if (!zsm_staging || slot < 1u || slot > 16u) return Z52_WAV_ERR_ARG;
-    char path[48];
-    z52_zsm_slot_path(slot, path, sizeof(path));
+    if (!raw || raw_len < Z52_ZSM_HDR_SIZE) return Z52_ASSET_ERR_FORMAT;
+    const z52_zsm_header_t *h = (const z52_zsm_header_t *)raw;
+    if (!zsm_header_valid(h)) return Z52_ASSET_ERR_FORMAT;
+    if (out_hdr) {
+        *out_hdr = *h;
+        out_hdr->name[Z52_ZSM_NAME_MAX - 1u] = '\0';
+        out_hdr->short_name[Z52_ZSM_SHORT_MAX - 1u] = '\0';
+    }
+    return Z52_ASSET_OK;
+}
 
-    uint32_t rd = 0u;
-    int32_t rc = z52_fs_read_file(path, zsm_staging, Z52_ZSM_FILE_SIZE_MAX, &rd, NULL);
-    if (rc != Z52_FS_OK || rd < Z52_ZSM_HDR_SIZE + 4u) {
-        return Z52_WAV_ERR_OPEN;
+int32_t z52_zsm_validate_and_decode(
+    const uint8_t    *raw,
+    uint32_t          raw_len,
+    z52_zsm_header_t *out_hdr,
+    uint32_t         *out_pcm_bytes) {
+    if (!raw || raw_len < Z52_ZSM_HDR_SIZE + 4u) return Z52_ASSET_ERR_FORMAT;
+    const z52_zsm_header_t *h = (const z52_zsm_header_t *)raw;
+    if (!zsm_header_valid(h) || raw_len != Z52_ZSM_HDR_SIZE + h->pcm_bytes) {
+        return Z52_ASSET_ERR_FORMAT;
     }
-    const z52_zsm_header_t *h = (const z52_zsm_header_t *)zsm_staging;
-    if (!zsm_header_valid(h) || rd != Z52_ZSM_HDR_SIZE + h->pcm_bytes) {
-        return Z52_WAV_ERR_FORMAT;
-    }
-    const uint8_t *pcm = zsm_staging + Z52_ZSM_HDR_SIZE;
+    const uint8_t *pcm = raw + Z52_ZSM_HDR_SIZE;
     if (z52_crc32(pcm, h->pcm_bytes) != h->pcm_crc32) {
-        return Z52_WAV_ERR_CRC;
+        return Z52_ASSET_ERR_VERIFY;
     }
     if (out_pcm_bytes) *out_pcm_bytes = h->pcm_bytes;
     if (out_hdr) {
@@ -398,13 +337,5 @@ int32_t z52_zsm_load_slot(
         out_hdr->name[Z52_ZSM_NAME_MAX - 1u] = '\0';
         out_hdr->short_name[Z52_ZSM_SHORT_MAX - 1u] = '\0';
     }
-    return Z52_WAV_OK;
-}
-
-int32_t z52_zsm_delete_slot(uint32_t slot) {
-    if (slot < 1u || slot > 16u) return Z52_WAV_ERR_ARG;
-    char path[48];
-    z52_zsm_slot_path(slot, path, sizeof(path));
-    int32_t rc = z52_fs_unlink(path, 0);
-    return (rc == Z52_FS_OK) ? Z52_WAV_OK : Z52_WAV_ERR_WRITE;
+    return Z52_ASSET_OK;
 }
