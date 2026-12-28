@@ -14,10 +14,27 @@ from .proto import (
     BreakpointSlot,
     DebugHitSnapshot,
     DebugSnapState,
+    DiagPropItem,
+    DispInfo,
+    DispSnapResp,
+    DispUnitInfo,
+    ImbPoolInfo,
+    RtosDiagResult,
+    RtosRefTaskInfo,
+    SdSlotsDiagInfo,
     FXP2_CMD_BP_CLEAR,
     FXP2_CMD_BP_SET,
     FXP2_CMD_CRASH_DUMP,
     FXP2_CMD_DBG_SNAP,
+    FXP2_CMD_DISP_INFO,
+    FXP2_CMD_DISP_SNAP,
+    FXP2_CMD_RTOS_DIAG,
+    FXP2_DIAG_OP_DISP_SUMMARY,
+    FXP2_DIAG_OP_IMB_POOLS,
+    FXP2_DIAG_OP_LIST,
+    FXP2_DIAG_OP_PROP_WHITELIST,
+    FXP2_DIAG_OP_REF_TSK,
+    FXP2_DIAG_OP_SD_SLOTS,
     FXP2_CMD_FS_CLOSE,
     FXP2_CMD_FS_CRC32,
     FXP2_CMD_FS_LIST,
@@ -108,6 +125,17 @@ from .proto import (
     _CRASH_REQ_STRUCT,
     _DBG_SNAP_HDR_STRUCT,
     _DBG_SNAP_STRUCT,
+    _DIAG_IMB_POOL_STRUCT,
+    _DIAG_LIST_RESP_STRUCT,
+    _DIAG_PROP_ITEM_STRUCT,
+    _DIAG_REF_TSK_STRUCT,
+    _DIAG_SD_SLOTS_STRUCT,
+    _DISP_INFO_HDR_STRUCT,
+    _DISP_SNAP_REQ_STRUCT,
+    _DISP_SNAP_RESP_STRUCT,
+    _DISP_UNIT_INFO_STRUCT,
+    _RTOS_DIAG_REQ_STRUCT,
+    _RTOS_DIAG_RESP_HDR_STRUCT,
     _FS_CLOSE_RESP_STRUCT,
     _FS_CRC32_REQ_STRUCT,
     _FS_CRC32_RESP_STRUCT,
@@ -986,3 +1014,236 @@ class Fxp2Client:
             bp_slots=tuple(bp_slots),
             snap=snap,
         )
+
+    # ---- Stage 1: Display Diagnostics, Screenshot V1 & Audited RTOS Whitelist ----
+    @staticmethod
+    def _unpack_disp_info(raw: bytes) -> DispInfo:
+        need = _DISP_INFO_HDR_STRUCT.size + 2 * _DISP_UNIT_INFO_STRUCT.size
+        if len(raw) < need:
+            raise PtpError(f"FXP2 DISP_INFO short response: {len(raw)} < {need}")
+        hdr = _DISP_INFO_HDR_STRUCT.unpack_from(raw, 0)
+        off = _DISP_INFO_HDR_STRUCT.size
+        units: list[DispUnitInfo] = []
+        for _ in range(2):
+            u = _DISP_UNIT_INFO_STRUCT.unpack_from(raw, off)
+            off += _DISP_UNIT_INFO_STRUCT.size
+            units.append(
+                DispUnitInfo(
+                    unit_id=u[0],
+                    control=u[1],
+                    out_mode=u[2],
+                    out_w=u[3],
+                    out_h=u[4],
+                    out_lut=u[5],
+                    direct_ctrl=u[6],
+                    direct_fmt=u[7],
+                    direct_w=u[8],
+                    direct_h=u[9],
+                    l0_format=u[10],
+                    l0_roien=u[11],
+                    l0_layer_req=u[12],
+                    l1_roien=u[13],
+                    roi_w=u[14],
+                    roi_h=u[15],
+                    origin_xy=u[16],
+                    place_xy=u[17],
+                    stride=u[18],
+                    astride=u[19],
+                    csc=(u[20], u[21], u[22]),
+                    color_attr=u[23],
+                    alpha_attr=u[24],
+                    color_pa=u[26],
+                    alpha_pa=u[27],
+                )
+            )
+        return DispInfo(
+            cntpct_el0=hdr[0],
+            cntfrq_el0=hdr[1],
+            disp_va_state=hdr[2],
+            va_variant=hdr[3],
+            shoot_mode=hdr[4],
+            language_id=hdr[5],
+            state_flags=hdr[6],
+            stage_owner=hdr[7],
+            menu_page=hdr[8],
+            menu_row=hdr[9],
+            menu_count=hdr[10],
+            ui_stack_depth=hdr[11],
+            menu_items_va=hdr[12],
+            menu_events_va=hdr[13],
+            units=(units[0], units[1]),
+        )
+
+    def disp_info(self) -> DispInfo:
+        """Read-only snapshot of DISP0/DISP1 MMIO descriptors and UI menu state."""
+        raw = self.execute(FXP2_CMD_DISP_INFO)
+        return self._unpack_disp_info(raw)
+
+    def disp_snap(
+        self,
+        op: int,
+        *,
+        unit: int = 1,
+        capture_id: int = 0,
+        offset: int = 0,
+        max_len: int = 0,
+        flags: int = 0,
+        poll_timeout: float = 15.0,
+    ) -> tuple[DispSnapResp, bytes]:
+        """Execute one Screenshot V1 state-machine RPC (STATUS/BEGIN/READ/END/ABORT)."""
+        req = _DISP_SNAP_REQ_STRUCT.pack(
+            op & 0xFFFFFFFF,
+            unit & 0xFFFFFFFF,
+            capture_id & 0xFFFFFFFF,
+            offset & 0xFFFFFFFF,
+            max_len & 0xFFFFFFFF,
+            flags & 0xFFFFFFFF,
+        )
+        raw = self.execute(FXP2_CMD_DISP_SNAP, req, poll_timeout=poll_timeout)
+        if len(raw) < _DISP_SNAP_RESP_STRUCT.size:
+            raise PtpError(f"FXP2 DISP_SNAP short response: {len(raw)} < {_DISP_SNAP_RESP_STRUCT.size}")
+        v = _DISP_SNAP_RESP_STRUCT.unpack_from(raw, 0)
+        resp = DispSnapResp(
+            op=v[0],
+            active=bool(v[1]),
+            capture_id=v[2],
+            generation=v[3],
+            unit=v[4],
+            format=v[5],
+            width=v[6],
+            height=v[7],
+            stride=v[8],
+            astride=v[9],
+            color_bytes=v[10],
+            alpha_bytes=v[11],
+            total_bytes=v[12],
+            chunk_off=v[13],
+            chunk_len=v[14],
+            chunk_crc32=v[15],
+            pre_crc32=v[16],
+            stream_crc32=v[17],
+            post_crc32=v[18],
+            consistency_flags=v[19],
+            csc=(v[20], v[21], v[22]),
+            disp_va_state=v[23],
+            menu_page=v[24],
+            menu_row=v[25],
+            language_id=v[26],
+            color_attr=v[27],
+            alpha_attr=v[28],
+            out_lut=v[29],
+            color_pa=v[30],
+            alpha_pa=v[31],
+            elapsed_us=v[32],
+        )
+        bulk = raw[_DISP_SNAP_RESP_STRUCT.size : _DISP_SNAP_RESP_STRUCT.size + resp.chunk_len]
+        return resp, bulk
+
+    def rtos_diag(
+        self,
+        op_id: int,
+        *,
+        arg0: int = 0,
+        arg1: int = 0,
+        flags: int = 0,
+        max_out: int = 0,
+    ) -> RtosDiagResult:
+        """Execute an audited on-camera RTOS diagnostic whitelist operation."""
+        req = _RTOS_DIAG_REQ_STRUCT.pack(
+            op_id & 0xFFFFFFFF,
+            arg0 & 0xFFFFFFFF,
+            arg1 & 0xFFFFFFFF,
+            flags & 0xFFFFFFFF,
+            max_out & 0xFFFFFFFF,
+            0,
+        )
+        raw = self.execute(FXP2_CMD_RTOS_DIAG, req)
+        if len(raw) < _RTOS_DIAG_RESP_HDR_STRUCT.size:
+            raise PtpError(f"FXP2 RTOS_DIAG short response: {len(raw)} B")
+        r_op, fw_rc, plen, trunc, total_it, ret_it, elapsed = _RTOS_DIAG_RESP_HDR_STRUCT.unpack_from(raw, 0)
+        payload = raw[_RTOS_DIAG_RESP_HDR_STRUCT.size : _RTOS_DIAG_RESP_HDR_STRUCT.size + plen]
+        return RtosDiagResult(
+            op_id=r_op,
+            fw_rc=fw_rc,
+            payload_len=plen,
+            truncated=bool(trunc),
+            total_items=total_it,
+            returned_items=ret_it,
+            elapsed_us=elapsed,
+            payload=payload,
+        )
+
+    def rtos_diag_list(self) -> tuple[int, int, int]:
+        """Query audited on-camera diagnostic whitelist `(version, op_mask, unlock_mask)`."""
+        res = self.rtos_diag(FXP2_DIAG_OP_LIST)
+        ver, op_mask, unlock_mask, _ = _DIAG_LIST_RESP_STRUCT.unpack_from(res.payload, 0)
+        return ver, op_mask, unlock_mask
+
+    def rtos_diag_disp(self) -> DispInfo:
+        """Query read-only display & UI state via audited RTOS diagnostic op."""
+        res = self.rtos_diag(FXP2_DIAG_OP_DISP_SUMMARY)
+        return self._unpack_disp_info(res.payload)
+
+    def rtos_diag_ref_tsk(self, tid: int) -> RtosRefTaskInfo:
+        """Query live TOPPERS-FMP `ref_tsk(tid)` state (requires write unlock)."""
+        res = self.rtos_diag(FXP2_DIAG_OP_REF_TSK, arg0=tid)
+        r_tid, _pad, rtsk_b = _DIAG_REF_TSK_STRUCT.unpack_from(res.payload, 0)
+        (
+            tskstat, tskpri, tskbpri, tskwait, wobjid, lefttmo,
+            actcnt, wupcnt, prcid, actprc, affinity, _rpad,
+            stksz, stk, exinf_or_ctx,
+        ) = struct.unpack_from("<5Ii6I3Q", rtsk_b, 0)
+        return RtosRefTaskInfo(
+            tid=r_tid,
+            fw_rc=res.fw_rc,
+            tskstat=tskstat,
+            tskpri=tskpri,
+            tskbpri=tskbpri,
+            tskwait=tskwait,
+            wobjid=wobjid,
+            lefttmo=lefttmo,
+            actcnt=actcnt,
+            wupcnt=wupcnt,
+            prcid=prcid,
+            actprc=actprc,
+            affinity=affinity,
+            stksz=stksz,
+            stk=stk,
+            exinf_or_ctx=exinf_or_ctx,
+        )
+
+    def rtos_diag_imb_pools(
+        self, start_pid: int = 0, count: int = 64, *, max_out: int = 0
+    ) -> tuple[tuple[ImbPoolInfo, ...], bool]:
+        """Query audited IMB pool activity/free/total table (requires write unlock)."""
+        res = self.rtos_diag(FXP2_DIAG_OP_IMB_POOLS, arg0=start_pid, arg1=count, max_out=max_out)
+        pools = tuple(
+            ImbPoolInfo(pid, bool(act), free_b, tot_b)
+            for pid, act, free_b, tot_b in _DIAG_IMB_POOL_STRUCT.iter_unpack(res.payload)
+        )
+        return pools, res.truncated
+
+    def rtos_diag_sd_slots(self) -> SdSlotsDiagInfo:
+        """Query audited SD slot status & staging ownership (requires write unlock)."""
+        res = self.rtos_diag(FXP2_DIAG_OP_SD_SLOTS)
+        v = _DIAG_SD_SLOTS_STRUCT.unpack_from(res.payload, 0)
+        return SdSlotsDiagInfo(
+            active_slot=v[0],
+            slot0_rc=v[1],
+            slot0_mounted=bool(v[2]),
+            slot0_mount_gen=v[3],
+            slot1_rc=v[4],
+            slot1_mounted=bool(v[5]),
+            slot1_mount_gen=v[6],
+            stage_owner=v[7],
+            fs_fd_open=bool(v[8]),
+            snap_active=bool(v[9]),
+        )
+
+    def rtos_diag_props(self, *, max_out: int = 0) -> tuple[tuple[DiagPropItem, ...], bool]:
+        """Query audited display/UI Nikon property whitelist (requires write unlock)."""
+        res = self.rtos_diag(FXP2_DIAG_OP_PROP_WHITELIST, max_out=max_out)
+        items = tuple(
+            DiagPropItem(pid, val) for pid, val in _DIAG_PROP_ITEM_STRUCT.iter_unpack(res.payload)
+        )
+        return items, res.truncated

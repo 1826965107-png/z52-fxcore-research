@@ -36,6 +36,7 @@ from tools.ptp import (  # noqa: E402
     PtpError,
     PtpTransport,
     QemuUsbIpTransport,
+    ScreenshotError,
     SdCardError,
     WslWpdTransport,
     Z52PtpShell,
@@ -199,7 +200,7 @@ def main(argv: list[str] | None = None) -> int:
             # Mode 3: Interactive persistent shell
             shell.run()
             return 0
-    except (Fxp2Error, PtpError, SdCardError, ValueError, OSError) as exc:
+    except (Fxp2Error, PtpError, SdCardError, ScreenshotError, ValueError, OSError) as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         return 2
 

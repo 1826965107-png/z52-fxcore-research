@@ -46,12 +46,55 @@ FXP2_CMD_FS_CRC32 = 0x001A
 FXP2_CMD_BP_SET = 0x001B
 FXP2_CMD_BP_CLEAR = 0x001C
 FXP2_CMD_DBG_SNAP = 0x001D
+FXP2_CMD_DISP_INFO = 0x001E
+FXP2_CMD_DISP_SNAP = 0x001F
+FXP2_CMD_RTOS_DIAG = 0x0020
 
 FXP2_CAP_WATCHPOINT = 1 << 12
 FXP2_CAP_FS_LIST = 1 << 13
 FXP2_CAP_FS_STREAM = 1 << 14
 FXP2_CAP_HW_BREAKPOINT = 1 << 15
 FXP2_CAP_FS_PIPELINE = 1 << 16
+FXP2_CAP_DISP_DIAG = 1 << 17
+FXP2_CAP_SCREENSHOT = 1 << 18
+FXP2_CAP_RTOS_DIAG = 1 << 19
+
+FXP2_DISP_STATE_FLAG_REC = 1 << 0
+FXP2_DISP_STATE_FLAG_PLAYBACK = 1 << 1
+FXP2_DISP_STATE_FLAG_HDR = 1 << 2
+FXP2_DISP_STATE_FLAG_MENU_VALID = 1 << 3
+
+FXP2_DISP_ATTR_FAULT = 1 << 8
+FXP2_DISP_ATTR_DEVICE = 1 << 9
+FXP2_DISP_ATTR_FLASH = 1 << 10
+
+FXP2_SNAP_OP_STATUS = 0
+FXP2_SNAP_OP_BEGIN = 1
+FXP2_SNAP_OP_READ = 2
+FXP2_SNAP_OP_END = 3
+FXP2_SNAP_OP_ABORT = 4
+
+FXP2_SNAP_UNIT_EVF = 0
+FXP2_SNAP_UNIT_LCD = 1
+FXP2_SNAP_UNIT_AUTO = 0xFFFFFFFF
+
+FXP2_SNAP_FLAG_ALLOW_NON_MENU = 1 << 0
+
+FXP2_SNAP_CONS_DESC_STABLE = 1 << 0
+FXP2_SNAP_CONS_MENU_STABLE = 1 << 1
+FXP2_SNAP_CONS_PRE_EQ_STREAM = 1 << 2
+FXP2_SNAP_CONS_POST_EQ_PRE = 1 << 3
+FXP2_SNAP_CONS_STATIC_MENU = 1 << 4
+FXP2_SNAP_CONS_LAYER_REQ_ZERO = 1 << 5
+FXP2_SNAP_CONS_DIRECT_INACTIVE = 1 << 6
+FXP2_SNAP_CONS_ALPHA_OPAQUE = 1 << 7
+
+FXP2_DIAG_OP_LIST = 0
+FXP2_DIAG_OP_DISP_SUMMARY = 1
+FXP2_DIAG_OP_REF_TSK = 2
+FXP2_DIAG_OP_IMB_POOLS = 3
+FXP2_DIAG_OP_SD_SLOTS = 4
+FXP2_DIAG_OP_PROP_WHITELIST = 5
 
 FXP2_FS_OPEN_MODE_RDONLY = 0
 FXP2_FS_OPEN_MODE_REPLACE = 1
@@ -98,7 +141,14 @@ FXP2_ST_NAMES: dict[int, str] = {
     7: "ERR_FLASH_FORBIDDEN",
     8: "ERR_DEVICE_FORBID",
     9: "ERR_OVERFLOW",
+    10: "ERR_BUSY",
+    11: "ERR_UNSUPPORTED",
+    12: "ERR_CHANGED",
 }
+
+FXP2_ST_ERR_BUSY = 10
+FXP2_ST_ERR_UNSUPPORTED = 11
+FXP2_ST_ERR_CHANGED = 12
 
 FXP2_MEM_FLAG_ALLOW_DEV8 = 1 << 0
 FXP2_MEM_FLAG_ALLOW_DEV_WRITE = 1 << 1
@@ -162,6 +212,17 @@ _BP_CLEAR_REQ_STRUCT = struct.Struct("<II")
 _DBG_SNAP_HDR_STRUCT = struct.Struct("<4I")
 _BP_SLOT_STRUCT = struct.Struct("<QII")
 _DBG_SNAP_STRUCT = struct.Struct("<2I7Q31QQ")
+_DISP_UNIT_INFO_STRUCT = struct.Struct("<26I2Q")
+_DISP_INFO_HDR_STRUCT = struct.Struct("<2Q10I2Q")
+_DISP_SNAP_REQ_STRUCT = struct.Struct("<6I")
+_DISP_SNAP_RESP_STRUCT = struct.Struct("<30I3Q")
+_RTOS_DIAG_REQ_STRUCT = struct.Struct("<6I")
+_RTOS_DIAG_RESP_HDR_STRUCT = struct.Struct("<Ii4IQ")
+_DIAG_LIST_RESP_STRUCT = struct.Struct("<4I")
+_DIAG_REF_TSK_STRUCT = struct.Struct("<2I72s")
+_DIAG_IMB_POOL_STRUCT = struct.Struct("<4I")
+_DIAG_SD_SLOTS_STRUCT = struct.Struct("<10I")
+_DIAG_PROP_ITEM_STRUCT = struct.Struct("<2I")
 
 assert _WP_SLOT_STRUCT.size == 32
 assert _WP_HIT_STRUCT.size == 64
@@ -170,6 +231,18 @@ assert _BP_CLEAR_REQ_STRUCT.size == 8
 assert _DBG_SNAP_HDR_STRUCT.size == 16
 assert _BP_SLOT_STRUCT.size == 16
 assert _DBG_SNAP_STRUCT.size == 320
+assert _DISP_UNIT_INFO_STRUCT.size == 120
+assert _DISP_INFO_HDR_STRUCT.size == 72
+assert _DISP_INFO_HDR_STRUCT.size + 2 * _DISP_UNIT_INFO_STRUCT.size == 312
+assert _DISP_SNAP_REQ_STRUCT.size == 24
+assert _DISP_SNAP_RESP_STRUCT.size == 144
+assert _RTOS_DIAG_REQ_STRUCT.size == 24
+assert _RTOS_DIAG_RESP_HDR_STRUCT.size == 32
+assert _DIAG_LIST_RESP_STRUCT.size == 16
+assert _DIAG_REF_TSK_STRUCT.size == 80
+assert _DIAG_IMB_POOL_STRUCT.size == 16
+assert _DIAG_SD_SLOTS_STRUCT.size == 40
+assert _DIAG_PROP_ITEM_STRUCT.size == 8
 assert _FS_LIST_REQ_STRUCT.size == 144
 assert _FS_LIST_RESP_HDR_STRUCT.size == 24
 assert _FS_DIR_ENTRY_STRUCT.size == 80
@@ -624,5 +697,263 @@ class SdDirPage:
     fs_rc: int
     start_index: int
     entries: tuple[SdDirEntry, ...]
+
+
+@dataclass(frozen=True)
+class DispUnitInfo:
+    unit_id: int
+    control: int
+    out_mode: int
+    out_w: int
+    out_h: int
+    out_lut: int
+    direct_ctrl: int
+    direct_fmt: int
+    direct_w: int
+    direct_h: int
+    l0_format: int
+    l0_roien: int
+    l0_layer_req: int
+    l1_roien: int
+    roi_w: int
+    roi_h: int
+    origin_xy: int
+    place_xy: int
+    stride: int
+    astride: int
+    csc: tuple[int, int, int]
+    color_attr: int
+    alpha_attr: int
+    color_pa: int
+    alpha_pa: int
+
+    @property
+    def name(self) -> str:
+        return "EVF" if self.unit_id == 0 else ("LCD" if self.unit_id == 1 else f"UNIT{self.unit_id}")
+
+    @property
+    def running(self) -> bool:
+        return (self.control & 3) == 3
+
+    @property
+    def direct_active(self) -> bool:
+        return (self.direct_ctrl & 3) == 3
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "unit_id": self.unit_id,
+            "name": self.name,
+            "running": self.running,
+            "control": f"{self.control:#010x}",
+            "out_mode": self.out_mode,
+            "out_size": [self.out_w, self.out_h],
+            "out_lut": f"{self.out_lut:#x}",
+            "direct_active": self.direct_active,
+            "direct_ctrl": f"{self.direct_ctrl:#x}",
+            "direct_fmt": self.direct_fmt,
+            "direct_size": [self.direct_w, self.direct_h],
+            "l0_format": self.l0_format,
+            "l0_roien": f"{self.l0_roien:#x}",
+            "l0_layer_req": self.l0_layer_req,
+            "l1_roien": f"{self.l1_roien:#x}",
+            "roi_size": [self.roi_w, self.roi_h],
+            "origin_xy": f"{self.origin_xy:#010x}",
+            "place_xy": f"{self.place_xy:#010x}",
+            "stride": self.stride,
+            "astride": self.astride,
+            "csc": [f"{w:#010x}" for w in self.csc],
+            "color_attr": f"{self.color_attr:#06x}",
+            "alpha_attr": f"{self.alpha_attr:#06x}",
+            "color_pa": f"{self.color_pa:#012x}",
+            "alpha_pa": f"{self.alpha_pa:#012x}",
+        }
+
+
+@dataclass(frozen=True)
+class DispInfo:
+    cntpct_el0: int
+    cntfrq_el0: int
+    disp_va_state: int
+    va_variant: int
+    shoot_mode: int
+    language_id: int
+    state_flags: int
+    stage_owner: int
+    menu_page: int
+    menu_row: int
+    menu_count: int
+    ui_stack_depth: int
+    menu_items_va: int
+    menu_events_va: int
+    units: tuple[DispUnitInfo, DispUnitInfo]
+
+    @property
+    def menu_valid(self) -> bool:
+        return bool(self.state_flags & FXP2_DISP_STATE_FLAG_MENU_VALID)
+
+    @property
+    def is_recording(self) -> bool:
+        return bool(self.state_flags & FXP2_DISP_STATE_FLAG_REC)
+
+    @property
+    def is_playback(self) -> bool:
+        return bool(self.state_flags & FXP2_DISP_STATE_FLAG_PLAYBACK)
+
+    @property
+    def is_hdr_disp(self) -> bool:
+        return bool(self.state_flags & FXP2_DISP_STATE_FLAG_HDR)
+
+    @property
+    def stage_owner_name(self) -> str:
+        return {0: "NONE", 1: "FS", 2: "SNAP"}.get(self.stage_owner, f"UNKNOWN({self.stage_owner})")
+
+    def to_dict(self) -> dict[str, object]:
+        return {
+            "cntpct_el0": self.cntpct_el0,
+            "cntfrq_el0": self.cntfrq_el0,
+            "disp_va_state": self.disp_va_state,
+            "va_variant": "EVF" if self.va_variant == 1 else "LCD",
+            "shoot_mode": "VIDEO" if self.shoot_mode == 1 else "PHOTO",
+            "language_id": self.language_id,
+            "recording": self.is_recording,
+            "playback": self.is_playback,
+            "hdr_disp": self.is_hdr_disp,
+            "menu_valid": self.menu_valid,
+            "stage_owner": self.stage_owner_name,
+            "menu": {
+                "page": f"{self.menu_page:#05x}",
+                "row": self.menu_row,
+                "count": self.menu_count,
+                "stack_depth": self.ui_stack_depth,
+                "items_va": f"{self.menu_items_va:#012x}",
+                "events_va": f"{self.menu_events_va:#012x}",
+            },
+            "units": [u.to_dict() for u in self.units],
+        }
+
+
+@dataclass(frozen=True)
+class DispSnapResp:
+    op: int
+    active: bool
+    capture_id: int
+    generation: int
+    unit: int
+    format: int
+    width: int
+    height: int
+    stride: int
+    astride: int
+    color_bytes: int
+    alpha_bytes: int
+    total_bytes: int
+    chunk_off: int
+    chunk_len: int
+    chunk_crc32: int
+    pre_crc32: int
+    stream_crc32: int
+    post_crc32: int
+    consistency_flags: int
+    csc: tuple[int, int, int]
+    disp_va_state: int
+    menu_page: int
+    menu_row: int
+    language_id: int
+    color_attr: int
+    alpha_attr: int
+    out_lut: int
+    color_pa: int
+    alpha_pa: int
+    elapsed_us: int
+
+    def consistency_dict(self) -> dict[str, bool]:
+        cf = self.consistency_flags
+        return {
+            "desc_stable": bool(cf & FXP2_SNAP_CONS_DESC_STABLE),
+            "menu_stable": bool(cf & FXP2_SNAP_CONS_MENU_STABLE),
+            "pre_eq_stream": bool(cf & FXP2_SNAP_CONS_PRE_EQ_STREAM),
+            "post_eq_pre": bool(cf & FXP2_SNAP_CONS_POST_EQ_PRE),
+            "static_menu": bool(cf & FXP2_SNAP_CONS_STATIC_MENU),
+            "layer_req_zero": bool(cf & FXP2_SNAP_CONS_LAYER_REQ_ZERO),
+            "direct_video_inactive": bool(cf & FXP2_SNAP_CONS_DIRECT_INACTIVE),
+            "alpha_all_opaque": bool(cf & FXP2_SNAP_CONS_ALPHA_OPAQUE),
+        }
+
+    @property
+    def is_frame_consistent(self) -> bool:
+        req_mask = (
+            FXP2_SNAP_CONS_DESC_STABLE
+            | FXP2_SNAP_CONS_MENU_STABLE
+            | FXP2_SNAP_CONS_PRE_EQ_STREAM
+            | FXP2_SNAP_CONS_POST_EQ_PRE
+            | FXP2_SNAP_CONS_LAYER_REQ_ZERO
+        )
+        return (self.consistency_flags & req_mask) == req_mask
+
+
+@dataclass(frozen=True)
+class RtosDiagResult:
+    op_id: int
+    fw_rc: int
+    payload_len: int
+    truncated: bool
+    total_items: int
+    returned_items: int
+    elapsed_us: int
+    payload: bytes
+
+
+@dataclass(frozen=True)
+class RtosRefTaskInfo:
+    tid: int
+    fw_rc: int
+    tskstat: int
+    tskpri: int
+    tskbpri: int
+    tskwait: int
+    wobjid: int
+    lefttmo: int
+    actcnt: int
+    wupcnt: int
+    prcid: int
+    actprc: int
+    affinity: int
+    stksz: int
+    stk: int
+    exinf_or_ctx: int
+
+    @property
+    def stat_name(self) -> str:
+        return {0x01: "RUN", 0x02: "RDY", 0x04: "WAI", 0x08: "SUS", 0x0C: "WAS", 0x10: "DMT"}.get(
+            self.tskstat, f"{self.tskstat:#x}"
+        )
+
+
+@dataclass(frozen=True)
+class ImbPoolInfo:
+    pid: int
+    active: bool
+    free_bytes: int
+    total_bytes: int
+
+
+@dataclass(frozen=True)
+class SdSlotsDiagInfo:
+    active_slot: int
+    slot0_rc: int
+    slot0_mounted: bool
+    slot0_mount_gen: int
+    slot1_rc: int
+    slot1_mounted: bool
+    slot1_mount_gen: int
+    stage_owner: int
+    fs_fd_open: bool
+    snap_active: bool
+
+
+@dataclass(frozen=True)
+class DiagPropItem:
+    prop_id: int
+    value: int
 
 

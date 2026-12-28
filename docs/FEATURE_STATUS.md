@@ -25,7 +25,7 @@
 | `raw_precapture` | C15/C30 零重压缩 HE RAW 预拍，联动原生画质、释放模式与 d3 | 通过 | 通过（无写卡） | 通过 | [静照](reference/STILL_CAPTURE.md) |
 | LiveView HUD | OpenGate 原生图标与槽 43 公共 PNG 服务（曲线名、`(FC)`/`(LUT)`、`[PC] LUT`） | 通过 | 通过 | 通过 | [菜单](reference/UI_MENU.md#liveview-hud-与原生菜单解锁隐藏开发指南可复用接口) |
 | `pcnnp_af` (`debug`) | 动物及车辆 XM6 灵敏度选择条（含 `.data.external.clone` 同步与暖唤醒自认领）与内置嵌套 SD 模型文件选择只读校验（预留 NPU 接入接口） | 通过 | 通过（单入口 `AI识别增强`：统一浏览/编辑两态与 `130×36` 不缩放 `◀ … ▶`/置灰区分、`SD模型 >` 嵌套子页零误扫/取消返回/单文件校验与中文行零乱码、暖唤醒己方档位自认领、clone 同步/重启模拟、active≠clone 与 `777` 冲突保护） | 部分通过（Z5 II C1.20 同底核 `0x51f0fcda` 已验 XM6 阈值生效/999 反证、冷启/暖唤醒、高敏实录与照片↔视频切换及 10 槽/第三方模型扫描；新版统一交互、中文动态净化与暖唤醒自认领待实机复核） | [验证步骤](TESTING.md#pcnnp-af) |
-| `ptp_debug` (`debug`) | FXP2 USB/PTP 调试、`VBAR_EL1` 兜底/黑匣子、日志流、3 核 HW WP/BP、2×256 KiB 异步 SD I/O、`shell` 与 GDB RSP | 通过 | 通过 | 通过（FXCore 重构后 `--wpd` `shell`/GDB/8 MiB 吞吐与热拔卡 FXP2 熔断实机已验；录像写保护未在实机触发） | [调试工具链](DEBUG_TOOLING.md) |
+| `ptp_debug` (`debug`) | FXP2 USB/PTP 调试、`VBAR_EL1` 兜底/黑匣子、日志流、3 核 HW WP/BP、2×256 KiB 异步 SD I/O、`disp` 只读显示诊断、`screenshot` V1（LCD 静态菜单 PNG 与 SD 槽互斥）、`rtos` 白名单诊断、`shell` 与 GDB RSP | 通过 | 通过（含 `--usbip` 中英文菜单 `screenshot` V1 与 QMP `screendump` 100% 像素一致、暂存槽互斥及 `rtos` 白名单回归） | 部分通过（原有 `--wpd` `shell`/GDB/8 MiB 吞吐与热拔卡 FXP2 熔断实机已验；录像写保护与 C2 `screenshot` V1/`disp`/`rtos` 待 `G1`/`G2` 实机复核） | [调试工具链](DEBUG_TOOLING.md) |
 | `observer` (`debug`) | EventTrace 事件追踪、LiveView NV12 ROI FrameSample 与 16 路运行时热探针 | 通过 | 通过 | 通过（FXCore 重构后实机全通零故障） | [调试工具链](DEBUG_TOOLING.md) |
 
 已知限制：

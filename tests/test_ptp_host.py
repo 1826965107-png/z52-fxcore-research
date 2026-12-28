@@ -657,5 +657,154 @@ class TestSdCardToolchain(unittest.TestCase):
         self.assertTrue(proc.waited)
 
 
+class TestStage1ScreenshotAndDiagHost(unittest.TestCase):
+    """Host unit tests for Format 6 YYUV+A8 decode, PNG round-trip, and Screenshot V1 consistency."""
+
+    def test_format6_yyuv_a8_decode_exact_q6_and_png_roundtrip(self) -> None:
+        from tools.ptp.screenshot import (
+            decode_format6_yyuv_a8_to_rgb24,
+            decode_png_rgb24,
+            encode_png_rgb24,
+        )
+
+        # Stock Z5 II C1.20 DISP CSC words (BT.601 Q6)
+        csc = (0x005A0040, 0x00D2EA40, 0x00007140)
+        # 4x2 image with padded strides (stride=12 > 8, astride=8 > 4)
+        w, h, stride, astride = 4, 2, 12, 8
+        color = bytearray(stride * h)
+        alpha = bytearray(astride * h)
+        # Row 0: pair 0 = pure white (Y0=255, Y1=128, U=128, V=128), pair 1 = red-ish (Y=76, U=84, V=255)
+        color[0:8] = bytes([255, 128, 128, 128, 76, 0, 84, 255])
+        alpha[0:4] = bytes([255, 128, 255, 0])
+        # Row 1: pair 0 = blue-ish (Y=29, U=255, V=107), pair 1 = black (Y=0, U=128, V=128)
+        color[stride : stride + 8] = bytes([29, 29, 255, 107, 0, 0, 128, 128])
+        alpha[astride : astride + 4] = bytes([255, 64, 255, 255])
+
+        rgb = decode_format6_yyuv_a8_to_rgb24(color, alpha, w, h, stride, astride, csc)
+        self.assertEqual(len(rgb), w * h * 3)
+        # Pixel (0,0): white alpha=255 -> (255, 255, 255)
+        self.assertEqual(tuple(rgb[0:3]), (255, 255, 255))
+        # Pixel (1,0): gray Y=128 alpha=128 -> (128*128+127)//255 = 64
+        self.assertEqual(tuple(rgb[3:6]), (64, 64, 64))
+        # Pixel (3,0): alpha=0 -> (0, 0, 0)
+        self.assertEqual(tuple(rgb[9:12]), (0, 0, 0))
+        # Pixel (2,0): red-ish Y=76, U=84(-44), V=255(+127)
+        # R = clamp((64*76 + 90*127 + 32) >> 6) = clamp(255) = 255
+        # G = clamp((64*76 - 22*(-44) - 46*127 + 32) >> 6) = clamp((4864 + 968 - 5842 + 32) >> 6) = 0
+        # B = clamp((64*76 + 113*(-44) + 32) >> 6) = clamp((4864 - 4972 + 32) >> 6) = 0
+        self.assertEqual(tuple(rgb[6:9]), (255, 0, 0))
+
+        png = encode_png_rgb24(w, h, rgb)
+        dw, dh, drgb = decode_png_rgb24(png)
+        self.assertEqual((dw, dh, drgb), (w, h, rgb))
+
+    def test_capture_screenshot_retries_consistency_and_never_writes_bad_png(self) -> None:
+        from tools.ptp.proto import (
+            FXP2_SNAP_CONS_ALPHA_OPAQUE,
+            FXP2_SNAP_CONS_DESC_STABLE,
+            FXP2_SNAP_CONS_DIRECT_INACTIVE,
+            FXP2_SNAP_CONS_LAYER_REQ_ZERO,
+            FXP2_SNAP_CONS_MENU_STABLE,
+            FXP2_SNAP_CONS_POST_EQ_PRE,
+            FXP2_SNAP_CONS_PRE_EQ_STREAM,
+            FXP2_SNAP_CONS_STATIC_MENU,
+            FXP2_SNAP_OP_ABORT,
+            FXP2_SNAP_OP_BEGIN,
+            FXP2_SNAP_OP_END,
+            FXP2_SNAP_OP_READ,
+            FXP2_ST_ERR_CHANGED,
+            DispSnapResp,
+            Fxp2Identity,
+        )
+        from tools.ptp.screenshot import ScreenshotError, capture_screenshot
+
+        w, h = 4, 2
+        color = bytes([200, 100, 128, 128] * 4)
+        alpha = bytes([255] * 8)
+        raw = color + alpha
+        crc = zlib.crc32(raw) & 0xFFFFFFFF
+        full_cons = (
+            FXP2_SNAP_CONS_DESC_STABLE
+            | FXP2_SNAP_CONS_MENU_STABLE
+            | FXP2_SNAP_CONS_PRE_EQ_STREAM
+            | FXP2_SNAP_CONS_POST_EQ_PRE
+            | FXP2_SNAP_CONS_STATIC_MENU
+            | FXP2_SNAP_CONS_LAYER_REQ_ZERO
+            | FXP2_SNAP_CONS_DIRECT_INACTIVE
+            | FXP2_SNAP_CONS_ALPHA_OPAQUE
+        )
+
+        class _FakeSnapClient:
+            def __init__(self, *, fail_first: bool = False, end_cons: int = full_cons) -> None:
+                self.fail_first = fail_first
+                self.end_cons = end_cons
+                self.begins = 0
+                self.aborts = 0
+
+            def hello(self) -> Fxp2Hello:
+                return Fxp2Hello(1, 6, 1, 1, 2048, 4096, 0x610D9399, 50, 0xFFFFF)
+
+            def identity(self) -> Fxp2Identity:
+                return Fxp2Identity(3, 0x610D9399, 1, 0xFF, 42, 50, 513, 0xA04C31110, 0xA165F0000, "z52_c120")
+
+            def disp_snap(self, op: int, **kw: object) -> tuple[DispSnapResp, bytes]:
+                if op == FXP2_SNAP_OP_BEGIN:
+                    self.begins += 1
+                    if self.fail_first and self.begins == 1:
+                        raise Fxp2Error(FXP2_ST_ERR_CHANGED, "flip in progress")
+                    return self._mk(op, active=True, chunk_off=0, chunk_len=0, chunk_crc=0, cons=full_cons), b""
+                if op == FXP2_SNAP_OP_READ:
+                    off = int(kw["offset"])
+                    mlen = int(kw["max_len"])
+                    piece = raw[off : off + mlen]
+                    return self._mk(op, active=True, chunk_off=off, chunk_len=len(piece), chunk_crc=zlib.crc32(piece) & 0xFFFFFFFF, cons=0), piece
+                if op == FXP2_SNAP_OP_END:
+                    return self._mk(op, active=False, chunk_off=len(raw), chunk_len=0, chunk_crc=0, cons=self.end_cons), b""
+                if op == FXP2_SNAP_OP_ABORT:
+                    self.aborts += 1
+                    return self._mk(op, active=False, chunk_off=0, chunk_len=0, chunk_crc=0, cons=0), b""
+                raise AssertionError(op)
+
+            def _mk(self, op: int, *, active: bool, chunk_off: int, chunk_len: int, chunk_crc: int, cons: int) -> DispSnapResp:
+                return DispSnapResp(
+                    op=op, active=active, capture_id=self.begins, generation=1, unit=1, format=6,
+                    width=w, height=h, stride=w * 2, astride=w, color_bytes=len(color), alpha_bytes=len(alpha),
+                    total_bytes=len(raw), chunk_off=chunk_off, chunk_len=chunk_len, chunk_crc32=chunk_crc,
+                    pre_crc32=crc, stream_crc32=crc, post_crc32=crc, consistency_flags=cons,
+                    csc=(0x005A0040, 0x00D2EA40, 0x00007140), disp_va_state=2, menu_page=0x01A, menu_row=0,
+                    language_id=8, color_attr=0x44, alpha_attr=0x44, out_lut=0x101,
+                    color_pa=0x0A1E8FE000, alpha_pa=0x0A1E900000, elapsed_us=1200,
+                )
+
+        with tempfile.TemporaryDirectory() as td:
+            out_png = Path(td) / "menu.png"
+            out_meta = Path(td) / "menu.json"
+            cli = _FakeSnapClient(fail_first=True)
+            res = capture_screenshot(cli, retries=2, chunk_size=10, out_png=out_png, out_meta=out_meta)  # type: ignore[arg-type]
+            self.assertEqual(cli.begins, 2)
+            self.assertEqual(res.meta["retries"], 1)
+            self.assertEqual(res.meta["consistency"], "verified_static_menu")
+            self.assertTrue(res.meta["baseline_eligible"])
+            self.assertEqual(res.meta["target"], "z52_c120")
+            self.assertEqual(res.meta["profile"], "debug")
+            self.assertTrue(out_png.is_file() and out_meta.is_file())
+
+            # Inconsistent frame must raise and MUST NOT create output PNG
+            bad_png = Path(td) / "bad.png"
+            bad_cli = _FakeSnapClient(end_cons=full_cons & ~FXP2_SNAP_CONS_POST_EQ_PRE)
+            with self.assertRaises(ScreenshotError):
+                capture_screenshot(bad_cli, retries=1, out_png=bad_png)  # type: ignore[arg-type]
+            self.assertFalse(bad_png.exists())
+
+            # Translucent non-menu with --allow-non-menu -> static_reference_only (baseline_eligible=False)
+            ref_cons = full_cons & ~(FXP2_SNAP_CONS_STATIC_MENU | FXP2_SNAP_CONS_DIRECT_INACTIVE | FXP2_SNAP_CONS_ALPHA_OPAQUE)
+            ref_cli = _FakeSnapClient(end_cons=ref_cons)
+            with self.assertRaises(ScreenshotError):
+                capture_screenshot(ref_cli, allow_non_menu=False)  # type: ignore[arg-type]
+            ref_res = capture_screenshot(ref_cli, allow_non_menu=True)  # type: ignore[arg-type]
+            self.assertEqual(ref_res.meta["consistency"], "static_reference_only")
+            self.assertFalse(ref_res.meta["baseline_eligible"])
+
+
 if __name__ == "__main__":
     unittest.main()

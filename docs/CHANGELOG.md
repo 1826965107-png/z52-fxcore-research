@@ -8,10 +8,20 @@
 
 | 项 | 值 |
 | --- | --- |
-| 日期 / 分支 | 2026-12-28 · `feat/ui-v4` · **C1 · 阶段 0 底座**（基于 `main` `a7b8629`） |
+| 日期 / 分支 | 2026-12-28 · `feat/ui-v4` · **C2 · 阶段 1 截图与只读诊断**（基于 `feat/ui-v4` C1 `39ee440`） |
 | 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：`release` 逐字节零漂移 `loader_id = 0xa0ec6e4a`（62 / 128 逻辑槽，109+9 点，cave `33,124 / 180,224 B`，免重刷 `.bi`）；`debug` 含槽 `70..79`，`loader_id = 0x610d9399`（78 / 128 槽，147+9 点，cave `34,932 / 180,224 B`，双档常驻逐字节零漂移、免重刷 `.bi`） |
-| 动态补丁 (`release full` / `debug full`) | `release full`（9 动态模块，免重刷 Loader）：`491,896 B`（`code = 491,832 B, data = 0 B, bss = 0 B`，`crc32 = 0xfcce56f6`），9 个周期任务，89 个单入口槽-阶段（96 回调），13 菜单，13 SNOR 设置，25 处 `.data` 修正；`debug full`（+ `pcnnp_af`, `h265_opengate`, `ptp_debug`, `observer`）：`594,472 B`（`code = 594,408 B, data = 0 B, bss = 0 B`，`crc32 = 0x107bb078`，`ptp_debug`/`observer` 迁至扩展后的 `patch_ext` 起始 `0x0A16480000`），11 个周期任务，116 个单入口槽-阶段（144 回调），15 菜单，15 SNOR 设置，25 处 `.data` 修正；静态 `release full`：`509,584 B` cave（上限收紧至 `0x40A80000`） |
-| 验证 | **宿主**：`selftest.py` 232 项（29 模块）+ `check_docs.py`（25 篇 0 问题）全绿，含 `z52_arena.h` 宿主边界与 AArch64 Pure-RO、`1,572,864 B`（`1.5 MiB`）整文件边界与离线 HTML 对齐、递归页面树/环/缺页/深度/长面板/`custom` 门控/`ui_pool` 分区上界、静态 `patch_ext` 收紧与冷/暖清零、单源 `ui_schema` 导入审计及双档常驻零漂移。**QEMU**：已验动态 `debug full`（`0x610d9399` + `0x107bb078`）、动态 `release full`（`0xa0ec6e4a` + `0xfcce56f6`）与静态 `release full` 三路无头冷启进 LiveView 与心跳正常。**实机**：C1 为底座阶段（宿主/QEMU 已验，按计划收敛至 `G1`/`G2` 实机卡点；动态模式免重刷且支持 `SD:/Z52/WL.SKIP` 跳过）。 |
+| 动态补丁 (`release full` / `debug full`) | `release full`（9 动态模块，**相对 C1 逐字节零漂移**）：`491,896 B`（`code = 491,832 B, data = 0 B, bss = 0 B`，`crc32 = 0xfcce56f6`），9 个周期任务，89 个单入口槽-阶段（96 回调），13 菜单，13 SNOR 设置，25 处 `.data` 修正；`debug full`（+ `pcnnp_af`, `h265_opengate`, `ptp_debug`, `observer`）：`608,984 B`（`code = 608,920 B, data = 0 B, bss = 0 B`，`crc32 = 0xecb15799`，`ptp_debug` 维持 `37 KiB` 核心区零增 RAM），11 个周期任务，116 个单入口槽-阶段（144 回调），15 菜单，15 SNOR 设置，25 处 `.data` 修正；静态 `release full`：`509,584 B` cave（上限 `0x40A80000`） |
+| 验证 | **宿主**：`selftest.py` 235 项（29 模块）+ `check_docs.py`（25 篇 0 问题）全绿，含 `z52_ptp_diag.c` AArch64 Pure-RO、`stage_owner` 互斥与取消释放、未验证 EVF/未知格式/非菜单/层切换/中涂改 CRC 拒绝、`rtos` 白名单只读门控/截断/防重入、纯标准库 Format 6 解码与 PNG 往返，及 `release` 补丁/双档常驻逐字节零漂移。**QEMU**：无头 `--usbip` 全通 [qemu_ptp_e2e.py](../tools/qemu_ptp_e2e.py) 与 [qemu_observer_e2e.py](../tools/qemu_observer_e2e.py)，完成中英文同菜单（`0x001` 照片拍摄菜单 `1024×682` Format 6）`screenshot` V1 与 QMP `screendump` 100% 像素零差对拍、暂存槽互斥拒绝 `FS_CRC32 (ERR_BUSY)` 及 `disp`/`rtos`/`screenshot` CLI 回归。**实机**：C2 为 `debug` 取证工具阶段（宿主/QEMU 已验，待 `G1`/`G2` 实机核验真机吞吐、重试统计与 LCD 静态菜单拍屏比对；动态模式免重刷且支持 `SD:/Z52/WL.SKIP` 跳过）。 |
+
+### FXCore UI v4 · C2（阶段 1 截图与只读诊断）
+
+- **静态菜单 `screenshot` V1 与独占单槽暂存互斥（仅 `--profile debug`，`release` 补丁与双档常驻逐字节零漂移、零新增 RAM）**：
+  - 在 [z52_ptp_addrs.h](../firmware/z52_c120/z52_ptp_addrs.h) 补充 C1.20 核实 `FW_UI_LANG_VA (0x0A03058E28)` 与 `DISP0`/`DISP1` 只读寄存器偏移；新增 Pure-RO 子模块 [z52_ptp_diag.c](../features/debug/ptp_debug/z52_ptp_diag.c)（复用既有 `37 KiB` `ptp_debug` 核心区与 `8 KiB` 任务栈，不新增 RTOS 任务）。
+  - 协议新增 `FXP2_CMD_DISP_INFO (0x001E)`、`FXP2_CMD_DISP_SNAP (0x001F)`、`FXP2_CMD_RTOS_DIAG (0x0020)`、能力位 `FXP2_CAP_{DISP_DIAG,SCREENSHOT,RTOS_DIAG}`（bits 17..19）与状态码 `ERR_BUSY (10)` / `ERR_UNSUPPORTED (11)` / `ERR_CHANGED (12)`。
+  - 引入原子 CAS `stage_owner`（`NONE`/`FS`/`SNAP`）保护 `Z52_SD_STAGING_VA`：截图仅在无活跃 SD 流时独占借用单槽 0（`256 KiB` 沿用既有 `FXP2_OP_FETCH` 通道），期间拒绝 `FS_OPEN`/`FS_CRC32`/`FS_WRITE` 且不侵入 `z52_ptp_fs` 4 态异步流水线，并在 `END`/`ABORT`/`CANCEL`/断线/`WL.DBG` 撤销时自动释放。
+  - 一致性先于速度：V1 仅开放已验证 LCD（unit 1）Format 6 `YYUV+A8` 单槽静态菜单（显式拒绝 EVF/未知格式/Layer 1/多槽/翻页中 `layer_req!=0`/未授权非菜单），逐页 `AT S1E1R` 验 NC DRAM（`0x44`，不对普通内存盲目失效缓存），以采集前后描述符 + 菜单状态 + `pre_crc32 == stream_crc32 == post_crc32` 防 ABA 撕裂；宿主新增纯标准库 [screenshot.py](../tools/ptp/screenshot.py)（Q6 矩阵解码、PNG 编解码、严格拒写坏图与结构化元数据 JSON）。
+- **只读显示诊断与机身端审计 `rtos` 白名单**：
+  - [tools/ptp/cmd_debug.py](../tools/ptp/cmd_debug.py) / [shell.py](../tools/ptp/shell.py) 新增 `disp`、`screenshot` 与 `rtos <list|disp|ref-tsk|imb|sd|props>` 子命令；`disp` 与 `rtos list/disp` 纯只读无需解锁，其余涉及原厂函数调用的白名单项强制机身端解锁校验与宿主 `_with_write` 自动复锁、未知操作码默认拒 `ERR_BAD_CMD`、原子 `diag_busy` 拒重入且输出有界带 `truncated` 标志。
 
 ### FXCore UI v4 · C1（阶段 0 底座）
 

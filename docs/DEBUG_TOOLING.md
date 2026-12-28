@@ -13,7 +13,8 @@
 | 访存、AT 与崩溃转储 | [z52_ptp_mem.c](../features/debug/ptp_debug/z52_ptp_mem.c) | 多核 `VBAR_EL1` 安装、`AT S1E1R/W` 地址翻译、Flash 硬禁写守卫、故障安全访存、`sysregs`、`native_call` 与 `crash_dump` |
 | `VBAR_EL1` 异常层 | [z52_vbar_vec.S](../features/debug/ptp_debug/z52_vbar_vec.S) / [z52_ptp_bb.h](../features/debug/ptp_debug/z52_ptp_bb.h) | 2 KiB 对齐 16 槽异常表（经语义符号 `fw_vbar_slot_000..780` 按目标 `stock_vbar_va` 链接直跳原厂向量）；8 个无栈叶探针捕获 Data Abort 返回 `ERR_FAULT`；意外崩溃写 5 KiB 黑匣子/快照区后转交原厂；`+0x080`/`+0x280` IRQ 入口无锁同步多核调试寄存器并为 `EL1t` 解屏蔽 `SPSR.D` |
 | 硬件断点与观察点 | [z52_ptp_wp.c](../features/debug/ptp_debug/z52_ptp_wp.c) | 4 槽 3 核非停机硬件 Watchpoint（`DBGWVR0..3`，`EC=0x35`）与 6 槽硬件执行断点（`DBGBVR0..5`，`EC=0x31`），无阻塞 `snap_lock` 抓取完整 31-GPR + `SP`/`ELR`/`SPSR`/`FAR`/`ESR`/`TPIDR` 命中快照；支持机身侧 `--once`（抓到首帧后自动全核撤防）、`--count-only`（纯计数不刷快照）与 `--skip N`（跳过前 N 次命中）；拒绝 Loader cave、原厂 VBAR、自有 `.text.vbar` 与 `.text` 向量处理器 |
-| 高速 SD 文件流 | [z52_ptp_fs.c](../features/debug/ptp_debug/z52_ptp_fs.c) | `FS_LIST` / `FS_OPEN` / `FS_WRITE` / `FS_READ` / `FS_CLOSE` / `FS_CRC32`；基于 2×256 KiB 乒乓缓冲（`FXP2_CAP_FS_PIPELINE`）：4 态 SPSC 异步写（`0=FREE→3=FILLING→1=QUEUED→2=WRITING`，USB 收包与 SD 写盘并发且免逐块 `FETCH`）+ 后台预读（记录 `fs_file_size` 避免越界预读，消费时再提交统计）；每流绑定 `(drive, mount_gen)`、录像中拒写、Pure-RO 64 B Nibble CRC32 |
+| 高速 SD 文件流 | [z52_ptp_fs.c](../features/debug/ptp_debug/z52_ptp_fs.c) | `FS_LIST` / `FS_OPEN` / `FS_WRITE` / `FS_READ` / `FS_CLOSE` / `FS_CRC32`；基于 2×256 KiB 乒乓缓冲（`FXP2_CAP_FS_PIPELINE`）：4 态 SPSC 异步写（`0=FREE→3=FILLING→1=QUEUED→2=WRITING`，USB 收包与 SD 写盘并发且免逐块 `FETCH`）+ 后台预读（记录 `fs_file_size` 避免越界预读，消费时再提交统计）；每流绑定 `(drive, mount_gen)`、录像中拒写、Pure-RO 64 B Nibble CRC32；经原子 `stage_owner` 与截图借槽互斥 |
+| 显示诊断、截图 V1 与白名单 | [z52_ptp_diag.c](../features/debug/ptp_debug/z52_ptp_diag.c) | `DISP_INFO`（`0x001E`，只读 DISP0/DISP1 MMIO 与 UI 菜单栈快照）、`DISP_SNAP`（`0x001F`，静态菜单 V1 截图：仅开放已验证 LCD Format 6 `YYUV+A8`，逐页 `AT S1E1R` 校验 NC DRAM 且不对普通内存盲目失效缓存；原子 `stage_owner` 独占借用单槽 256 KiB 暂存区与 `z52_ptp_fs` 互斥，忙时返 `ERR_BUSY`、断线/取消自动释放；前后描述符 + 菜单状态 + 三重 CRC32 防 ABA 撕裂）与 `RTOS_DIAG`（`0x0020`，机身端编号白名单：`list`/`disp`/`ref-tsk`/`imb`/`sd`/`props`，未知操作码拒 `ERR_BAD_CMD`、原生调用项保留解锁/复锁、原子 `diag_busy` 防重入、有界输出带截断标志；复用现有 37 KiB `ptp_debug` 核心区与 8 KiB 任务栈，零新增 RAM） |
 | 原厂日志流与业务调试宏 | [z52_rtos_log.c](../features/debug/ptp_debug/z52_rtos_log.c) / [z52_dbg_log.h](../runtime/services/z52_dbg_log.h) | 槽 68/69（`rtos_printf_log` / `rtos_mod_log`），`nofp+nosimd` 16 KiB 无锁循环环，使用 `FW_ROM_TEXT_*`/`FW_DRAM_*` 边界检查且不改写调用者 `va_list`；业务功能可经 `Z52_DBG_PRINTF(...)` 输出带 `[FX] ` 前缀的整数格式化日志（`--profile release` 或未启用 `ptp_debug` 时编译展开为 `((void)0)`，零常驻漂移） |
 | 轻量观测与热探针 | [z52_observer.c](../features/debug/observer/z52_observer.c) / [z52_obs_sample.c](../features/debug/observer/z52_obs_sample.c) / [z52_obs_hotprobe.c](../features/debug/observer/z52_obs_hotprobe.c) | 48 KiB EventTrace（768 条循环环 + 离线调用树/分位延迟）、有界 LiveView NV12/NV16 ROI FrameSample（`z52_mem_to_cacheable` + `dcache_inv` + CRC32）、16 路只读 RX 跳板热探针（各自独立 `AT`/Flash 守卫，仅 System DRAM `.text` 单条 32-bit `B/BL` 原子热插拔 + `dc cvau`/`ic ialluis` + 断线自动还原，支持 C 侧 `--count-only`、`--skip N` 与 `--x0-eq/--x0-ne` 过滤） |
 
@@ -33,6 +34,7 @@
 | `transport.py` | `--usb`（Linux `pyusb`）、`--usbip <sock>`（QEMU USB/IP）、`--ssh "<cmd>"`（远端 `--stdio` 进程传输） |
 | `wpd_bridge.py` | `--wpd`（WSL2 Windows WPD 桥）：缓存编译 C# DLL + 原生二进制帧循环（`Z52WPD1\n`，无 JSON/Base64、`Marshal.Copy` 直拷、16 MiB 帧上限、`Ctrl-C`/断流自动销毁） |
 | `sd.py` | 2×256 KiB 流式读写、原子替换 + 机内物理回读 CRC32、`push-patch` 校验（目标地址与 `effective_wl_code_max` 全由 `TargetProfile` 注入）；异常清理前复核录像态与 `mount_gen` |
+| `screenshot.py` | 零第三方依赖纯标准库 Format 6 `YYUV+A8` Q6 矩阵解码、RGB24 PNG 编解码与 `screenshot` V1 一致性门控（未知格式/未验证显示/缓冲或 CRC 漂移报错且不落盘，附目标/档案/几何/步幅/三重 CRC32/耗时分解 JSON 元数据） |
 | `analysis.py` / `dwarf.py` | 经 `TargetProfile` 构建符号表、ELF64 + `llvm-objdump-21` 在线反汇编、`hexdump`、调用树统计、Nikon 属性快照/对比；`dwarf.py` 读取 `--profile debug` 旁路保留的 `debug_objs/*.o` 与 `patch_manifest.json` `debug_info`，经 `llvm-symbolizer-21` 提供 `WL.PATCH` 行号/内联符号化（`disasm`/`bt`/`crash`/`bp`/`wp`）并经 `llvm-dwarfdump-21` 驱动 `watch --struct` 实时结构体解码 |
 | `shell.py` / `cmd_debug.py` / `cmd_fs.py` | 统一 SSH/SFTP 风格交互终端与 `-c` 批量执行（无转发壳 Mixin 拆分：`cmd_debug.py` 内存/RTOS/BP/WP/Observer + `cmd_fs.py` SD 文件操作；TTY 彩色界面、双栏 `help`、`clear`/`cd -`、`NO_COLOR`/非 TTY 自动纯文本；写命令自动复锁回只读） |
 | `gdb_stub.py` | 标准 AArch64 GDB RSP 实时桩（复用 `analysis.py` / `rtos.py` 共享格式化；`target.xml`、513 线程分页与批量上下文缓存、`Z1` 断点/`Z2..Z4` 观察点 → `T05hwbreak`/`T05watch`/`T05rwatch`/`T05awatch` + AArch64 `vCont;s` 非停机视图步进、`monitor` 命令与断连自动撤防；FXCore 重构后宿主/QEMU/实机 `gdb-multiarch` 全通） |
@@ -95,6 +97,9 @@ ptp=(python3 tools/z52_ptp.py --wpd)   # Linux 换 --usb，QEMU 换 --usbip <soc
 "${ptp[@]}" log                        # 拉取 rtos_printf 与 [FX] 调试日志（-f 持续跟踪；支持 --grep "[FX]" / --exclude "[mod "）
 "${ptp[@]}" tasks 30                   # 枚举 RTOS 任务（0 查全部；支持 --grep <pat> / --core <0..2> / --stat <hex>）
 "${ptp[@]}" stack 310                  # 查 TCB 栈水位与回溯（别名 bt）
+"${ptp[@]}" disp                       # 只读查 DISP0/DISP1 硬件描述符、UI 菜单栈与暂存槽归属（支持 --json）
+"${ptp[@]}" screenshot menu.png --meta menu.json  # 静态菜单 V1 截图（LCD Format 6，--retries 3 / --display lcd|evf|auto / --allow-non-menu）
+"${ptp[@]}" rtos list                  # 机身端审计白名单诊断（list / disp 只读；ref-tsk <tid> / imb [start] [cnt] / sd / props 自动解锁复锁）
 "${ptp[@]}" trace dump --duration 0.5 --out trace.json # 128 槽 + 16 探针 EventTrace
 "${ptp[@]}" sample 0,0,64,64 --out roi.bin             # ROI 抓帧（另支持 sample status|cancel）
 "${ptp[@]}" probe attach 0x4080426C    # 热探针（attach|list|detach <id|all>；支持 --count-only / --skip N / --x0-eq V / --x0-ne V）

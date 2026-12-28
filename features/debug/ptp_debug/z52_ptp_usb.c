@@ -65,6 +65,7 @@ static uint32_t ptp_cb_hello_exec(void *ctx, void *cmd) {
                | FXP2_CAP_NATIVE_CALL | FXP2_CAP_CRASH_DUMP | FXP2_CAP_LOG_STREAM
                | FXP2_CAP_WATCHPOINT | FXP2_CAP_FS_LIST | FXP2_CAP_FS_STREAM
                | FXP2_CAP_HW_BREAKPOINT | FXP2_CAP_FS_PIPELINE
+               | FXP2_CAP_DISP_DIAG | FXP2_CAP_SCREENSHOT | FXP2_CAP_RTOS_DIAG
                | __atomic_load_n(&st->ext_caps, __ATOMIC_ACQUIRE);
 
     void *buf = fw_ptp_payload();
@@ -136,7 +137,8 @@ static uint32_t ptp_cb_submit_exec(void *ctx, void *cmd) {
         uint32_t bulk_sz = hdr.body_len - hdr_sz;
         fxp2_fs_write_req_t wreq;
         z52_mem_copy64(&wreq, payload + sizeof(fxp2_req_hdr_t), hdr_sz);
-        if (__atomic_load_n(&st->fs_pipe_err, __ATOMIC_ACQUIRE) != 0u ||
+        if (__atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE) != Z52_PTP_STAGE_OWNER_FS ||
+            __atomic_load_n(&st->fs_pipe_err, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&st->fs_close_pending, __ATOMIC_ACQUIRE) != 0u ||
             !ptp_write_is_authorized(st, cur_sid) ||
             z52_ptp_fs_is_recording() ||
@@ -189,9 +191,10 @@ static uint32_t ptp_cb_submit_exec(void *ctx, void *cmd) {
         fw_ptp_response(cmd, FW_PTP_RC_DEVICE_BUSY, 0u, NULL, 0u);
         return 1u;
     }
-    /* C1: Never overwrite ptp_sd_staging_slot(0) while async write slots or read prefetch DMA is active */
+    /* C1: Never overwrite ptp_sd_staging_slot(0) while async write slots, read prefetch, or screenshot owns it */
     if (is_bulk_write &&
-        (__atomic_load_n(&st->fs_pipe_slot_st[0], __ATOMIC_ACQUIRE) != 0u ||
+        (__atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE) != Z52_PTP_STAGE_OWNER_FS ||
+         __atomic_load_n(&st->fs_pipe_slot_st[0], __ATOMIC_ACQUIRE) != 0u ||
          __atomic_load_n(&st->fs_pipe_slot_st[1], __ATOMIC_ACQUIRE) != 0u ||
          __atomic_load_n(&st->fs_rd_pre_busy, __ATOMIC_ACQUIRE) != 0u)) {
         (void)z52_rtos_signal(z52_rtos_task_id(&st->task));
@@ -325,6 +328,7 @@ static uint32_t ptp_cb_control_exec(void *ctx, void *cmd) {
         if (next_gen == 0u) next_gen = 1u;
         st->generation = next_gen;
         z52_ptp_cancel_mailbox_safe(st);
+        __atomic_store_n(&st->snap_release_pending, 1u, __ATOMIC_RELEASE);
         (void)z52_rtos_signal(z52_rtos_task_id(&st->task));
     } else {
         fw_ptp_response(cmd, FW_PTP_RC_PARAM_NOT_SUPPORTED, 0u, NULL, 0u);

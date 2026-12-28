@@ -61,6 +61,9 @@
 #define FXP2_CMD_BP_SET             0x001Bu
 #define FXP2_CMD_BP_CLEAR           0x001Cu
 #define FXP2_CMD_DBG_SNAP           0x001Du
+#define FXP2_CMD_DISP_INFO          0x001Eu
+#define FXP2_CMD_DISP_SNAP          0x001Fu
+#define FXP2_CMD_RTOS_DIAG          0x0020u
 
 /* FXP2 capability bits advertised in HELLO */
 #define FXP2_CAP_IDENTITY           (1u << 0)
@@ -80,6 +83,9 @@
 #define FXP2_CAP_FS_STREAM          (1u << 14)
 #define FXP2_CAP_HW_BREAKPOINT      (1u << 15)
 #define FXP2_CAP_FS_PIPELINE        (1u << 16)
+#define FXP2_CAP_DISP_DIAG          (1u << 17)
+#define FXP2_CAP_SCREENSHOT         (1u << 18)
+#define FXP2_CAP_RTOS_DIAG          (1u << 19)
 
 /* FXP2 response status codes */
 #define FXP2_ST_OK                  0u
@@ -92,6 +98,9 @@
 #define FXP2_ST_ERR_FLASH_FORBIDDEN 7u
 #define FXP2_ST_ERR_DEVICE_FORBID   8u
 #define FXP2_ST_ERR_OVERFLOW        9u
+#define FXP2_ST_ERR_BUSY            10u
+#define FXP2_ST_ERR_UNSUPPORTED     11u
+#define FXP2_ST_ERR_CHANGED         12u
 
 /* MEM_READ / MEM_WRITE flags */
 #define FXP2_MEM_FLAG_ALLOW_DEV8       (1u << 0)  /* explicit opt-in for 1-byte Device read */
@@ -464,5 +473,217 @@ typedef struct fxp2_dbg_snap_hdr {
 } fxp2_dbg_snap_hdr_t;
 
 _Static_assert(sizeof(fxp2_dbg_snap_hdr_t) == 16u, "fxp2_dbg_snap_hdr_t must be 16 bytes");
+
+/* ---- Stage 1 Display Diagnostics, Screenshot V1 & Audited RTOS Whitelist ---- */
+
+#define FXP2_DISP_STATE_FLAG_REC        (1u << 0)
+#define FXP2_DISP_STATE_FLAG_PLAYBACK   (1u << 1)
+#define FXP2_DISP_STATE_FLAG_HDR        (1u << 2)
+#define FXP2_DISP_STATE_FLAG_MENU_VALID (1u << 3)
+
+#define FXP2_DISP_ATTR_FAULT            (1u << 8)
+#define FXP2_DISP_ATTR_DEVICE           (1u << 9)
+#define FXP2_DISP_ATTR_FLASH            (1u << 10)
+
+typedef struct fxp2_disp_unit_info {
+    uint32_t unit_id;       /* +0x00: 0=EVF (DISP0), 1=LCD (DISP1) */
+    uint32_t control;       /* +0x04: +0x1200 */
+    uint32_t out_mode;      /* +0x08: +0x15CC & 1 */
+    uint32_t out_w;         /* +0x0C */
+    uint32_t out_h;         /* +0x10 */
+    uint32_t out_lut;       /* +0x14: +0x1530 */
+    uint32_t direct_ctrl;   /* +0x18: +0x0100 */
+    uint32_t direct_fmt;    /* +0x1C: +0x0200 & 0x1F */
+    uint32_t direct_w;      /* +0x20 */
+    uint32_t direct_h;      /* +0x24 */
+    uint32_t l0_format;     /* +0x28: +0x2200 & 7 */
+    uint32_t l0_roien;      /* +0x2C: +0x2640 & 0x3FF */
+    uint32_t l0_layer_req;  /* +0x30: +0x2684 */
+    uint32_t l1_roien;      /* +0x34: +0x3640 & 0x3FF */
+    uint32_t roi_w;         /* +0x38 */
+    uint32_t roi_h;         /* +0x3C */
+    uint32_t origin_xy;     /* +0x40: +0x2208 */
+    uint32_t place_xy;      /* +0x44: +0x2600 */
+    uint32_t stride;        /* +0x48: +0x2580 & 0xFFFF */
+    uint32_t astride;       /* +0x4C: +0x25C0 & 0xFFFF */
+    uint32_t csc[3];        /* +0x50..+0x5B: +0x2864/+0x2868/+0x286C */
+    uint32_t color_attr;    /* +0x5C: MAIR attr | FXP2_DISP_ATTR_* */
+    uint32_t alpha_attr;    /* +0x60: MAIR attr | FXP2_DISP_ATTR_* */
+    uint32_t reserved;      /* +0x64 */
+    uint64_t color_pa;      /* +0x68: validated DRAM PA (0 if invalid) */
+    uint64_t alpha_pa;      /* +0x70: validated DRAM PA (0 if invalid) */
+} fxp2_disp_unit_info_t;
+
+_Static_assert(sizeof(fxp2_disp_unit_info_t) == 120u, "fxp2_disp_unit_info_t must be 120 bytes");
+
+typedef struct fxp2_disp_info_resp {
+    uint64_t cntpct_el0;       /* +0x00 */
+    uint64_t cntfrq_el0;       /* +0x08 */
+    uint32_t disp_va_state;    /* +0x10: 0/1=LV, 2=Menu, 3=Playback */
+    uint32_t va_variant;       /* +0x14: 0=LCD, 1=EVF */
+    uint32_t shoot_mode;       /* +0x18: 0=Photo, 1=Video */
+    uint32_t language_id;      /* +0x1C: 0=JP, 1=EN, 8=ZH, ... */
+    uint32_t state_flags;      /* +0x20: FXP2_DISP_STATE_FLAG_* */
+    uint32_t stage_owner;      /* +0x24: 0=NONE, 1=FS, 2=SNAP */
+    uint32_t menu_page;        /* +0x28 */
+    uint32_t menu_row;         /* +0x2C */
+    uint32_t menu_count;       /* +0x30 */
+    uint32_t ui_stack_depth;   /* +0x34 */
+    uint64_t menu_items_va;    /* +0x38 */
+    uint64_t menu_events_va;   /* +0x40 */
+    fxp2_disp_unit_info_t units[2]; /* +0x48..+0x137 */
+} fxp2_disp_info_resp_t;
+
+_Static_assert(sizeof(fxp2_disp_info_resp_t) == 312u, "fxp2_disp_info_resp_t must be 312 bytes");
+
+#define FXP2_SNAP_OP_STATUS            0u
+#define FXP2_SNAP_OP_BEGIN             1u
+#define FXP2_SNAP_OP_READ              2u
+#define FXP2_SNAP_OP_END               3u
+#define FXP2_SNAP_OP_ABORT             4u
+
+#define FXP2_SNAP_UNIT_EVF             0u
+#define FXP2_SNAP_UNIT_LCD             1u
+#define FXP2_SNAP_UNIT_AUTO            0xFFFFFFFFu
+
+#define FXP2_SNAP_FLAG_ALLOW_NON_MENU  (1u << 0)
+
+#define FXP2_SNAP_CONS_DESC_STABLE     (1u << 0)
+#define FXP2_SNAP_CONS_MENU_STABLE     (1u << 1)
+#define FXP2_SNAP_CONS_PRE_EQ_STREAM   (1u << 2)
+#define FXP2_SNAP_CONS_POST_EQ_PRE     (1u << 3)
+#define FXP2_SNAP_CONS_STATIC_MENU     (1u << 4)
+#define FXP2_SNAP_CONS_LAYER_REQ_ZERO  (1u << 5)
+#define FXP2_SNAP_CONS_DIRECT_INACTIVE (1u << 6)
+#define FXP2_SNAP_CONS_ALPHA_OPAQUE    (1u << 7)
+
+typedef struct fxp2_disp_snap_req {
+    uint32_t op;
+    uint32_t unit;
+    uint32_t capture_id;
+    uint32_t offset;
+    uint32_t max_len;
+    uint32_t flags;
+} fxp2_disp_snap_req_t;
+
+_Static_assert(sizeof(fxp2_disp_snap_req_t) == 24u, "fxp2_disp_snap_req_t must be 24 bytes");
+
+typedef struct fxp2_disp_snap_resp {
+    uint32_t op;                /* +0x00 */
+    uint32_t active;            /* +0x04 */
+    uint32_t capture_id;        /* +0x08 */
+    uint32_t generation;        /* +0x0C */
+    uint32_t unit;              /* +0x10 */
+    uint32_t format;            /* +0x14 */
+    uint32_t width;             /* +0x18 */
+    uint32_t height;            /* +0x1C */
+    uint32_t stride;            /* +0x20 */
+    uint32_t astride;           /* +0x24 */
+    uint32_t color_bytes;       /* +0x28 */
+    uint32_t alpha_bytes;       /* +0x2C */
+    uint32_t total_bytes;       /* +0x30 */
+    uint32_t chunk_off;         /* +0x34 */
+    uint32_t chunk_len;         /* +0x38 */
+    uint32_t chunk_crc32;       /* +0x3C */
+    uint32_t pre_crc32;         /* +0x40 */
+    uint32_t stream_crc32;      /* +0x44 */
+    uint32_t post_crc32;        /* +0x48 */
+    uint32_t consistency_flags; /* +0x4C */
+    uint32_t csc[3];            /* +0x50..+0x5B */
+    uint32_t disp_va_state;     /* +0x5C */
+    uint32_t menu_page;         /* +0x60 */
+    uint32_t menu_row;          /* +0x64 */
+    uint32_t language_id;       /* +0x68 */
+    uint32_t color_attr;        /* +0x6C */
+    uint32_t alpha_attr;        /* +0x70 */
+    uint32_t out_lut;           /* +0x74 */
+    uint64_t color_pa;          /* +0x78 */
+    uint64_t alpha_pa;          /* +0x80 */
+    uint64_t elapsed_us;        /* +0x88 */
+} fxp2_disp_snap_resp_t;
+
+_Static_assert(sizeof(fxp2_disp_snap_resp_t) == 144u, "fxp2_disp_snap_resp_t must be 144 bytes");
+
+#define FXP2_DIAG_VERSION            1u
+#define FXP2_DIAG_OP_LIST            0u  /* read-only: whitelist mask & version */
+#define FXP2_DIAG_OP_DISP_SUMMARY    1u  /* read-only: display + UI state summary */
+#define FXP2_DIAG_OP_REF_TSK         2u  /* write-unlock required: fw_ref_tsk(arg0=tid) */
+#define FXP2_DIAG_OP_IMB_POOLS       3u  /* write-unlock required: IMB active/free/total */
+#define FXP2_DIAG_OP_SD_SLOTS        4u  /* write-unlock required: SD slot mount & staging state */
+#define FXP2_DIAG_OP_PROP_WHITELIST  5u  /* write-unlock required: audited UI/display props */
+
+#define FXP2_DIAG_OP_MASK_ALL        0x3Fu
+#define FXP2_DIAG_OP_MASK_UNLOCK     0x3Cu
+
+typedef struct fxp2_rtos_diag_req {
+    uint32_t op_id;
+    uint32_t arg0;
+    uint32_t arg1;
+    uint32_t flags;
+    uint32_t max_out;
+    uint32_t reserved;
+} fxp2_rtos_diag_req_t;
+
+_Static_assert(sizeof(fxp2_rtos_diag_req_t) == 24u, "fxp2_rtos_diag_req_t must be 24 bytes");
+
+typedef struct fxp2_rtos_diag_resp_hdr {
+    uint32_t op_id;
+    int32_t  fw_rc;
+    uint32_t payload_len;
+    uint32_t truncated;
+    uint32_t total_items;
+    uint32_t returned_items;
+    uint64_t elapsed_us;
+} fxp2_rtos_diag_resp_hdr_t;
+
+_Static_assert(sizeof(fxp2_rtos_diag_resp_hdr_t) == 32u, "fxp2_rtos_diag_resp_hdr_t must be 32 bytes");
+
+typedef struct fxp2_diag_list_resp {
+    uint32_t version;
+    uint32_t op_mask;
+    uint32_t unlock_mask;
+    uint32_t reserved;
+} fxp2_diag_list_resp_t;
+
+_Static_assert(sizeof(fxp2_diag_list_resp_t) == 16u, "fxp2_diag_list_resp_t must be 16 bytes");
+
+typedef struct fxp2_diag_ref_tsk {
+    uint32_t tid;
+    uint32_t reserved;
+    uint8_t  rtsk[72];
+} fxp2_diag_ref_tsk_t;
+
+_Static_assert(sizeof(fxp2_diag_ref_tsk_t) == 80u, "fxp2_diag_ref_tsk_t must be 80 bytes");
+
+typedef struct fxp2_diag_imb_pool {
+    uint32_t pid;
+    uint32_t active;
+    uint32_t free_bytes;
+    uint32_t total_bytes;
+} fxp2_diag_imb_pool_t;
+
+_Static_assert(sizeof(fxp2_diag_imb_pool_t) == 16u, "fxp2_diag_imb_pool_t must be 16 bytes");
+
+typedef struct fxp2_diag_sd_slots {
+    uint32_t active_slot;
+    uint32_t slot0_rc;
+    uint32_t slot0_mounted;
+    uint32_t slot0_mount_gen;
+    uint32_t slot1_rc;
+    uint32_t slot1_mounted;
+    uint32_t slot1_mount_gen;
+    uint32_t stage_owner;
+    uint32_t fs_fd_open;
+    uint32_t snap_active;
+} fxp2_diag_sd_slots_t;
+
+_Static_assert(sizeof(fxp2_diag_sd_slots_t) == 40u, "fxp2_diag_sd_slots_t must be 40 bytes");
+
+typedef struct fxp2_diag_prop_item {
+    uint32_t prop_id;
+    uint32_t value;
+} fxp2_diag_prop_item_t;
+
+_Static_assert(sizeof(fxp2_diag_prop_item_t) == 8u, "fxp2_diag_prop_item_t must be 8 bytes");
 
 #endif /* Z52_PTP_PROTO_H */

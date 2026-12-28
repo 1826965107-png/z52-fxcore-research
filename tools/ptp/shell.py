@@ -22,6 +22,7 @@ from .cmd_debug import DebugCommandsMixin
 from .cmd_fs import FsCommandsMixin
 from .fxp2 import Fxp2Client
 from .proto import Fxp2Error
+from .screenshot import ScreenshotError
 from .sd import SdCardError, SdCardFs, format_sd_path
 from .transport import PtpError
 
@@ -76,7 +77,7 @@ _CMD_ALIASES: dict[str, str] = {
 _HELP_GROUPS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("Session & Info", ("info", "status", "sysregs", "unlock", "lock", "cancel")),
     ("Memory & Reversing", ("sym", "disasm", "read", "write", "dump", "find", "strings", "watch", "translate", "prop", "call")),
-    ("RTOS & Logs", ("tasks", "stack", "log", "crash")),
+    ("RTOS, Display & Logs", ("tasks", "stack", "disp", "screenshot", "rtos", "log", "crash")),
     ("HW Debug & Observer", ("bp", "wp", "probe", "trace", "sample")),
     ("SD Card (SFTP)", ("slots", "pwd", "cd", "ls", "stat", "cat", "crc32", "push", "pull", "push_patch", "mkdir", "mv", "rm")),
     ("Local & Control", ("lcd", "shell", "clear", "help", "quit")),
@@ -102,6 +103,9 @@ _HELP_SHORT: dict[str, str] = {
     "call": "Call native EL1 func",
     "tasks": "List live RTOS tasks",
     "stack": "Task stack & bt",
+    "disp": "Display & UI state (RO)",
+    "screenshot": "Static menu PNG (V1)",
+    "rtos": "Audited RTOS diag",
     "log": "Read/follow RTOS/FX log",
     "crash": "VBAR & Crash Blackbox",
     "bp": "HW breakpoints (6/once)",
@@ -347,7 +351,7 @@ class Z52PtpShell(DebugCommandsMixin, FsCommandsMixin, cmd.Cmd):
             self._update_prompt()
             print(f"\n{self.st.yellow('[interrupted]')}")
             return False
-        except (ValueError, Fxp2Error, PtpError, SdCardError, OSError, TimeoutError) as exc:
+        except (ValueError, Fxp2Error, PtpError, SdCardError, ScreenshotError, OSError, TimeoutError) as exc:
             self.last_ok = False
             self._update_prompt()
             self._err(str(exc))

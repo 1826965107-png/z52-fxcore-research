@@ -20,6 +20,7 @@ from .proto import (
     OBS_SAMPLE_OP_CANCEL,
     OBS_SAMPLE_OP_STATUS,
 )
+from .screenshot import capture_screenshot
 
 _ASCII_RUN_RE = re.compile(rb"[\x20-\x7e]{4,}")
 
@@ -1045,4 +1046,230 @@ class DebugCommandsMixin:
         parts = line.split()
         if len(parts) <= 1 or (len(parts) == 2 and not line.endswith(" ")):
             return [c for c in ("status", "cancel") if c.startswith(text)]
+        return []
+
+    # ---- Stage 1: Display Diagnostics, Screenshot V1 & Audited RTOS Whitelist ----
+    def do_disp(self, arg: str) -> None:
+        """Read-only display units (EVF/LCD) & UI menu state: disp [--json]"""
+        toks = self._split(arg)
+        as_json = "--json" in toks
+        info = self.client.disp_info()
+        if as_json:
+            print(json.dumps(info.to_dict(), indent=2))
+            return
+        mode_s = "VIDEO" if info.shoot_mode == 1 else "PHOTO"
+        var_s = "EVF" if info.va_variant == 1 else "LCD"
+        menu_s = (
+            f"page={info.menu_page:#05x} row={info.menu_row}/{info.menu_count} depth={info.ui_stack_depth}"
+            if info.menu_valid
+            else "inactive"
+        )
+        print(
+            f"{self.st.bold_cyan('Display State:')} disp_va_state={info.disp_va_state} "
+            f"variant={var_s} shoot={mode_s} lang={info.language_id} "
+            f"stage_owner={info.stage_owner_name} menu=({menu_s})"
+        )
+        for u in info.units:
+            run_s = self.st.bold_green("ON ") if u.running else self.st.dim("OFF")
+            dir_s = "ON" if u.direct_active else "OFF"
+            print(
+                f"  [{run_s}] {self.st.bold(u.name)}  out={u.out_w}x{u.out_h} (m={u.out_mode} lut={u.out_lut:#x})  "
+                f"L0: fmt={u.l0_format} {u.roi_w}x{u.roi_h} roien={u.l0_roien:#x} req={u.l0_layer_req} "
+                f"L1={u.l1_roien:#x} direct={dir_s}({u.direct_w}x{u.direct_h} f={u.direct_fmt})"
+            )
+            print(
+                f"        color={self.st.cyan(f'{u.color_pa:#012x}')} (s={u.stride} attr={u.color_attr:#06x})  "
+                f"alpha={self.st.cyan(f'{u.alpha_pa:#012x}')} (s={u.astride} attr={u.alpha_attr:#06x})  "
+                f"csc=[{u.csc[0]:#010x}, {u.csc[1]:#010x}, {u.csc[2]:#010x}]"
+            )
+
+    def do_screenshot(self, arg: str) -> None:
+        """Capture verified static-menu PNG: screenshot <out.png> [--meta out.json] [--display lcd|evf|auto] [--retries 3] [--allow-non-menu] [--json]"""
+        toks = self._split(arg)
+        if not toks:
+            raise ValueError(
+                "Usage: screenshot <out.png> [--meta out.json] [--display lcd|evf|auto] [--retries 3] [--allow-non-menu] [--json]"
+            )
+        out_png: Path | None = None
+        out_meta: Path | None = None
+        display = "lcd"
+        retries = 3
+        allow_non_menu = False
+        as_json = False
+        i = 0
+        while i < len(toks):
+            t = toks[i]
+            if t == "--meta" and i + 1 < len(toks):
+                out_meta = Path(toks[i + 1])
+                i += 2
+            elif t == "--display" and i + 1 < len(toks):
+                display = toks[i + 1]
+                i += 2
+            elif t == "--retries" and i + 1 < len(toks):
+                retries = int(toks[i + 1], 0)
+                i += 2
+            elif t == "--allow-non-menu":
+                allow_non_menu = True
+                i += 1
+            elif t == "--json":
+                as_json = True
+                i += 1
+            elif t.startswith("-"):
+                raise ValueError(f"Unknown option: {t}")
+            elif out_png is None:
+                out_png = Path(t)
+                i += 1
+            else:
+                raise ValueError(f"Unexpected argument: {t}")
+        if out_png is None:
+            raise ValueError("Missing <out.png> output path")
+
+        res = capture_screenshot(
+            self.client,
+            unit=display,
+            allow_non_menu=allow_non_menu,
+            retries=retries,
+            out_png=out_png,
+            out_meta=out_meta,
+        )
+        if as_json:
+            print(json.dumps(res.meta, indent=2))
+            return
+        tm = res.meta["timing_ms"]
+        self._ok(
+            f"Saved {res.width}x{res.height} PNG ({len(res.png):,} B) -> {out_png} "
+            f"[{res.meta['display_unit']} {res.meta['layer_format']} "
+            f"consistency={res.meta['consistency']} retries={res.meta['retries']} "
+            f"xfer={tm['transfer']}ms dec={tm['decode']}ms png={tm['png_encode']}ms]"
+        )
+        if out_meta is not None:
+            self._ok(f"Wrote metadata -> {out_meta}")
+
+    def do_rtos(self, arg: str) -> None:
+        """Audited on-camera RTOS diagnostic whitelist: rtos <list|disp|ref-tsk <tid>|imb [start] [count]|sd|props> [--json]"""
+        toks = self._split(arg)
+        as_json = "--json" in toks
+        pos = [t for t in toks if t != "--json"]
+        sub = pos[0].lower() if pos else "list"
+
+        if sub == "list":
+            ver, op_mask, unlock_mask = self.client.rtos_diag_list()
+            ops = [
+                (0, "list", "Read-only whitelist capabilities"),
+                (1, "disp", "Read-only display + UI state summary"),
+                (2, "ref-tsk <tid>", "Audited fw_ref_tsk(tid) kernel state (unlock)"),
+                (3, "imb [start] [count]", "Audited IMB pool active/free/total (unlock)"),
+                (4, "sd", "Audited SD slot mount & staging state (unlock)"),
+                (5, "props", "Audited UI/display Nikon property whitelist (unlock)"),
+            ]
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "version": ver,
+                            "op_mask": f"{op_mask:#x}",
+                            "unlock_mask": f"{unlock_mask:#x}",
+                            "ops": [
+                                {
+                                    "id": oid,
+                                    "name": name,
+                                    "enabled": bool(op_mask & (1 << oid)),
+                                    "requires_unlock": bool(unlock_mask & (1 << oid)),
+                                    "description": desc,
+                                }
+                                for oid, name, desc in ops
+                            ],
+                        },
+                        indent=2,
+                    )
+                )
+                return
+            print(f"{self.st.bold_cyan('Audited RTOS Diagnostic Whitelist')} (v{ver}, op_mask={op_mask:#x}, unlock_mask={unlock_mask:#x}):")
+            for oid, name, desc in ops:
+                if op_mask & (1 << oid):
+                    lock_s = "[unlock]" if (unlock_mask & (1 << oid)) else "[ro]    "
+                    print(f"  [{oid}] {self.st.bold_green(f'{name:<20s}')} {lock_s} {desc}")
+            return
+
+        if sub == "disp":
+            info = self.client.rtos_diag_disp()
+            if as_json:
+                print(json.dumps(info.to_dict(), indent=2))
+            else:
+                self.do_disp("")
+            return
+
+        if sub in ("ref-tsk", "ref_tsk"):
+            if len(pos) < 2:
+                raise ValueError("Usage: rtos ref-tsk <tid> [--json]")
+            tid = int(pos[1], 0)
+            info = self._with_write(lambda: self.client.rtos_diag_ref_tsk(tid))
+            if as_json:
+                print(json.dumps(info.__dict__, indent=2))
+                return
+            print(
+                f"{self.st.bold_cyan(f'ref_tsk({info.tid})')} rc={info.fw_rc}  "
+                f"stat={self.st.bold(info.stat_name)} ({info.tskstat:#x})  "
+                f"pri={info.tskpri} (base={info.tskbpri})  prcid={info.prcid}  aff={info.affinity:#x}"
+            )
+            print(
+                f"  wait={info.tskwait:#x} wobj={info.wobjid} lefttmo={info.lefttmo} "
+                f"act={info.actcnt} wup={info.wupcnt} stk={info.stk:#012x} ({info.stksz} B)"
+            )
+            return
+
+        if sub == "imb":
+            start = int(pos[1], 0) if len(pos) >= 2 else 0
+            count = int(pos[2], 0) if len(pos) >= 3 else 64
+            pools, trunc = self._with_write(lambda: self.client.rtos_diag_imb_pools(start, count))
+            if as_json:
+                print(json.dumps({"truncated": trunc, "pools": [p.__dict__ for p in pools]}, indent=2))
+                return
+            active_pools = [p for p in pools if p.active]
+            print(
+                f"{self.st.bold_cyan('IMB Pools')} [{start}..{start + len(pools) - 1}] "
+                f"active={len(active_pools)}/{len(pools)} truncated={trunc}"
+            )
+            for p in active_pools:
+                print(f"  PID {p.pid:#04x} ({p.pid:3d}): free={p.free_bytes:>10,} B / total={p.total_bytes:>10,} B")
+            return
+
+        if sub == "sd":
+            sd = self._with_write(lambda: self.client.rtos_diag_sd_slots())
+            if as_json:
+                print(json.dumps(sd.__dict__, indent=2))
+                return
+            owner = {0: "NONE", 1: "FS", 2: "SNAP"}.get(sd.stage_owner, str(sd.stage_owner))
+            print(
+                f"{self.st.bold_cyan('SD Slots:')} active={sd.active_slot}  "
+                f"A:(mounted={sd.slot0_mounted} mgen={sd.slot0_mount_gen} rc={sd.slot0_rc:#x})  "
+                f"B:(mounted={sd.slot1_mounted} mgen={sd.slot1_mount_gen} rc={sd.slot1_rc:#x})  "
+                f"stage={owner} fs_open={sd.fs_fd_open} snap={sd.snap_active}"
+            )
+            return
+
+        if sub == "props":
+            items, trunc = self._with_write(lambda: self.client.rtos_diag_props())
+            if as_json:
+                print(
+                    json.dumps(
+                        {
+                            "truncated": trunc,
+                            "props": [{"prop_id": f"{x.prop_id:#010x}", "value": f"{x.value:#010x}", "dec": x.value} for x in items],
+                        },
+                        indent=2,
+                    )
+                )
+                return
+            print(f"{self.st.bold_cyan('Audited UI/Display Properties')} (count={len(items)}, truncated={trunc}):")
+            for x in items:
+                print(f"  {self.st.cyan(f'{x.prop_id:#010x}')} = {self.st.bold_green(f'{x.value:#010x}')} ({x.value})")
+            return
+
+        raise ValueError(f"Unknown rtos diagnostic subcommand: {sub!r} (expected list, disp, ref-tsk, imb, sd, or props)")
+
+    def complete_rtos(self, text: str, line: str, *_args: Any) -> list[str]:
+        parts = line.split()
+        if len(parts) <= 1 or (len(parts) == 2 and not line.endswith(" ")):
+            return [c for c in ("list", "disp", "ref-tsk", "imb", "sd", "props") if c.startswith(text)]
         return []

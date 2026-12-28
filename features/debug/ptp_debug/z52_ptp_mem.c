@@ -131,7 +131,7 @@ static int ptp_safe_write_unit(uint64_t va, uint32_t width, const uint8_t *src) 
 #endif
 }
 
-static void ptp_translate_va(uint64_t va, uint32_t is_write, fxp2_translate_resp_t *out) {
+void z52_ptp_translate_va(uint64_t va, uint32_t is_write, fxp2_translate_resp_t *out) {
 #ifdef Z52_PTP_HOST_TEST
     z52_ptp_host_translate(va, is_write, out);
     out->is_flash = (uint32_t)z52_ptp_is_flash_addr(va, out->pa);
@@ -252,7 +252,7 @@ uint32_t z52_ptp_exec_translate(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
     z52_mem_copy64(&req, st->req_buf, sizeof(req));
     fxp2_translate_resp_t resp;
     z52_mem_zero(&resp, sizeof(resp));
-    ptp_translate_va(req.va, req.write_check ? 1u : 0u, &resp);
+    z52_ptp_translate_va(req.va, req.write_check ? 1u : 0u, &resp);
     z52_mem_copy64(st->resp_buf, &resp, sizeof(resp));
     *out_len = (uint32_t)sizeof(resp);
     return FXP2_ST_OK;
@@ -288,7 +288,7 @@ uint32_t z52_ptp_exec_mem_read(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
         for (;;) {
             fxp2_translate_resp_t tr;
             z52_mem_zero(&tr, sizeof(tr));
-            ptp_translate_va(page, 0u, &tr);
+            z52_ptp_translate_va(page, 0u, &tr);
             if (tr.fault != 0u) {
                 return FXP2_ST_ERR_FAULT;
             }
@@ -349,7 +349,7 @@ uint32_t z52_ptp_exec_mem_write(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
         }
         fxp2_translate_resp_t tr;
         z52_mem_zero(&tr, sizeof(tr));
-        ptp_translate_va(page, 1u, &tr);
+        z52_ptp_translate_va(page, 1u, &tr);
         if (tr.fault != 0u) {
             return FXP2_ST_ERR_FAULT;
         }
@@ -407,7 +407,7 @@ uint32_t z52_ptp_exec_native_call(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
     }
     fxp2_translate_resp_t tr;
     z52_mem_zero(&tr, sizeof(tr));
-    ptp_translate_va(req.fn_va, 0u, &tr);
+    z52_ptp_translate_va(req.fn_va, 0u, &tr);
     if (tr.fault != 0u) {
         return FXP2_ST_ERR_FAULT;
     }

@@ -25,12 +25,22 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from tools.ptp import (  # noqa: E402
+    FXP2_CAP_DISP_DIAG,
+    FXP2_CAP_RTOS_DIAG,
+    FXP2_CAP_SCREENSHOT,
+    FXP2_CMD_RTOS_DIAG,
     FXP2_MEM_FLAG_BYPASS_TRANSLATE,
     FXP2_OP_HELLO,
+    FXP2_SNAP_OP_ABORT,
+    FXP2_SNAP_OP_BEGIN,
+    FXP2_ST_ERR_BUSY,
+    FXP2_ST_ERR_UNSUPPORTED,
     Fxp2Client,
     Fxp2Error,
     QemuUsbIpTransport,
     RC_OP_NOT_SUPPORTED,
+    capture_screenshot,
+    decode_png_rgb24,
 )
 from tools.qemu_harness import (  # noqa: E402
     DEFAULT_USBIP_SOCK,
@@ -86,9 +96,63 @@ def main() -> int:
             h = c.hello()
             assert h.gate_active and h.task_running and not h.write_unlocked
             assert h.loader_id == expected_loader_id
+            assert (h.caps & (FXP2_CAP_DISP_DIAG | FXP2_CAP_SCREENSHOT | FXP2_CAP_RTOS_DIAG)) == (
+                FXP2_CAP_DISP_DIAG | FXP2_CAP_SCREENSHOT | FXP2_CAP_RTOS_DIAG
+            ), f"Missing C2 caps in HELLO: {h.caps:#x}"
             ident = c.identity()
             assert ident.target == "z52_c120" and ident.task_id > 0 and ident.task_ticks > 0
             print(f"[+] [LiveView] HELLO + IDENTITY OK (task_id={ident.task_id}, ticks={ident.task_ticks})")
+
+            # C2: Read-only DISP_INFO in LiveView + strict screenshot rejection outside static menu & on EVF
+            d_lv = c.disp_info()
+            assert d_lv.units[1].running and d_lv.units[1].l0_format == 6
+            assert not d_lv.menu_valid and d_lv.stage_owner_name == "NONE"
+            try:
+                capture_screenshot(c, unit="lcd", retries=0)
+                raise AssertionError("Expected screenshot V1 to reject non-menu LiveView")
+            except Fxp2Error as exc:
+                assert exc.status == FXP2_ST_ERR_UNSUPPORTED, f"Expected ERR_UNSUPPORTED, got {exc}"
+            try:
+                capture_screenshot(c, unit="evf", retries=0)
+                raise AssertionError("Expected screenshot V1 to reject unverified EVF")
+            except Fxp2Error as exc:
+                assert exc.status == FXP2_ST_ERR_UNSUPPORTED, f"Expected ERR_UNSUPPORTED, got {exc}"
+            print(
+                f"[+] [C2 LiveView] disp_info OK (LCD {d_lv.units[1].roi_w}x{d_lv.units[1].roi_h} "
+                f"fmt={d_lv.units[1].l0_format} attr={d_lv.units[1].color_attr:#06x}); non-menu & EVF rejected cleanly"
+            )
+
+            # C2: Audited RTOS diagnostic whitelist (RO ops, unknown op rejection, unlock-gated ops, truncation)
+            dver, op_mask, unlock_mask = c.rtos_diag_list()
+            assert dver == 1 and op_mask == 0x3F and unlock_mask == 0x3C
+            _dsum = c.rtos_diag_disp()
+            assert _dsum.units[1].running
+            try:
+                c.rtos_diag(99)
+                raise AssertionError("Expected unknown RTOS diag op to fail with ERR_BAD_CMD")
+            except Fxp2Error as exc:
+                assert exc.status == 1, f"Expected ERR_BAD_CMD(1), got {exc}"
+            try:
+                c.rtos_diag_ref_tsk(ident.task_id)
+                raise AssertionError("Expected ref_tsk to fail while read-only")
+            except Fxp2Error as exc:
+                assert exc.status == 3, f"Expected ERR_READ_ONLY(3), got {exc}"
+            c.unlock_write()
+            rtsk = c.rtos_diag_ref_tsk(ident.task_id)
+            assert rtsk.fw_rc == 0 and rtsk.stksz == 8192 and rtsk.tskpri == 180
+            imb_pools, imb_trunc = c.rtos_diag_imb_pools(0, 64)
+            assert len(imb_pools) == 64 and not imb_trunc
+            sd_diag = c.rtos_diag_sd_slots()
+            assert sd_diag.stage_owner == 0 and not sd_diag.snap_active
+            props_all, props_trunc = c.rtos_diag_props()
+            assert len(props_all) == 8 and not props_trunc
+            props_cut, props_cut_trunc = c.rtos_diag_props(max_out=24)
+            assert len(props_cut) == 3 and props_cut_trunc
+            c.lock_write()
+            print(
+                f"[+] [C2 RTOS Diag] Whitelist OK (ref_tsk tid={rtsk.tid} stat={rtsk.stat_name} pri={rtsk.tskpri}, "
+                f"imb={sum(1 for p in imb_pools if p.active)}/64 active, props={len(props_all)}, trunc_check=OK)"
+            )
 
             sr = c.sysregs()
             assert sr.current_el == 0x4, f"Unexpected CurrentEL={sr.current_el:#x}"
@@ -249,7 +313,90 @@ def main() -> int:
             )
             print("[+] [Stage 2B] Live fw_rtos_printf (0x40C05710) AAPCS64 va_list capture verified!")
 
-        # CLI smoke for `z52_ptp.py crash-dump` and `z52_ptp.py log`
+            # --- Phase 4 (C2): Staging Mutex + EN & ZH Menu Screenshot V1 vs QMP screendump ---
+            # 4a. Staging mutex: BEGIN holds Slot 0 (stage_owner=SNAP) and blocks FS_CRC32 with ERR_BUSY
+            b_resp, _ = c.disp_snap(FXP2_SNAP_OP_BEGIN, unit=1)
+            assert b_resp.active and c.disp_info().stage_owner_name == "SNAP"
+            try:
+                c.fs_crc32("A:\\Z52\\WL.PATCH")
+                raise AssertionError("Expected FS_CRC32 to fail with ERR_BUSY while screenshot holds staging")
+            except Fxp2Error as exc:
+                assert exc.status == FXP2_ST_ERR_BUSY, f"Expected ERR_BUSY(10), got {exc}"
+            c.disp_snap(FXP2_SNAP_OP_ABORT, capture_id=b_resp.capture_id)
+            assert c.disp_info().stage_owner_name == "NONE"
+            print("[+] [C2 Mutex] DISP_SNAP exclusive staging borrow blocks FS_CRC32 (ERR_BUSY) and releases on ABORT")
+
+            # 4b. Switch UI language to English (lang=1), re-enter Menu, and verify exact pixel match vs QMP
+            def _switch_lang_and_reopen_menu(lang_id: int, prev_frame):
+                # State-driven exit from Menu -> LiveView before switching language
+                for _ in range(4):
+                    if q.menu_state() is None:
+                        break
+                    q.key("menu", hold=0.45, delay=1.0)
+                    t0 = time.monotonic()
+                    while time.monotonic() - t0 < 5.0:
+                        if q.menu_state() is None:
+                            break
+                        time.sleep(0.2)
+                assert q.menu_state() is None, "Failed to exit Menu before switching language"
+                c.unlock_write()
+                c.native_call(0x40338F2C, [lang_id])  # fw_language_set(lang_id)
+                c.lock_write()
+                # State-driven re-entry into Menu so UI redraws in the requested language
+                for _ in range(4):
+                    if q.menu_state() is not None:
+                        break
+                    q.key("menu", hold=0.45, delay=1.2)
+                    t0 = time.monotonic()
+                    while time.monotonic() - t0 < 5.0:
+                        if q.menu_state() is not None:
+                            break
+                        time.sleep(0.2)
+                assert q.menu_state() is not None, f"Camera did not re-enter Menu for lang={lang_id}"
+                return q.wait_screen_stable(before=prev_frame, samples=2, interval=0.25)
+
+            q_init = q.wait_screen_stable(samples=2, interval=0.25)
+            q_en = _switch_lang_and_reopen_menu(1, q_init)
+            en_png = RUN_DIR / "c2_menu_en.png"
+            en_meta = RUN_DIR / "c2_menu_en.json"
+            s_en = capture_screenshot(c, unit="lcd", retries=3, out_png=en_png, out_meta=en_meta)
+            assert s_en.width == q_en.width and s_en.height == q_en.height
+            assert s_en.meta["consistency"] == "verified_static_menu" and s_en.meta["baseline_eligible"]
+            assert s_en.meta["target"] == "z52_c120" and s_en.meta["profile"] == "debug"
+            assert s_en.meta["display_unit"] == "LCD" and s_en.meta["layer_format"] == "format6_yyuv422_a8"
+            assert s_en.meta["language_id"] == 1, f"Expected English lang=1, got {s_en.meta['language_id']}"
+            assert s_en.rgb == q_en.rgb, (
+                f"EN screenshot RGB mismatch vs QMP screendump! "
+                f"diff_bytes={sum(a != b for a, b in zip(s_en.rgb, q_en.rgb))}"
+            )
+            dw, dh, drgb = decode_png_rgb24(en_png.read_bytes())
+            assert (dw, dh, drgb) == (q_en.width, q_en.height, q_en.rgb)
+            print(
+                f"[+] [C2 Screenshot EN] 100% EXACT pixel match vs QMP screendump! "
+                f"({s_en.width}x{s_en.height}, page={s_en.meta['menu_page']}, "
+                f"timing={s_en.meta['timing_ms']}, sha={s_en.meta['rgb_sha256'][:16]})"
+            )
+
+            # 4c. Switch UI language to Simplified Chinese (lang=8), re-enter same menu, and verify exact match
+            q_zh = _switch_lang_and_reopen_menu(8, q_en)
+            zh_png = RUN_DIR / "c2_menu_zh.png"
+            zh_meta = RUN_DIR / "c2_menu_zh.json"
+            s_zh = capture_screenshot(c, unit="lcd", retries=3, out_png=zh_png, out_meta=zh_meta)
+            assert s_zh.width == q_zh.width and s_zh.height == q_zh.height
+            assert s_zh.meta["consistency"] == "verified_static_menu" and s_zh.meta["baseline_eligible"]
+            assert s_zh.meta["language_id"] == 8, f"Expected Chinese lang=8, got {s_zh.meta['language_id']}"
+            assert s_zh.rgb == q_zh.rgb, (
+                f"ZH screenshot RGB mismatch vs QMP screendump! "
+                f"diff_bytes={sum(a != b for a, b in zip(s_zh.rgb, q_zh.rgb))}"
+            )
+            assert s_zh.rgb != s_en.rgb, "Expected ZH and EN menu pixels to differ!"
+            print(
+                f"[+] [C2 Screenshot ZH] 100% EXACT pixel match vs QMP screendump! "
+                f"({s_zh.width}x{s_zh.height}, page={s_zh.meta['menu_page']}, "
+                f"timing={s_zh.meta['timing_ms']}, sha={s_zh.meta['rgb_sha256'][:16]})"
+            )
+
+        # CLI smoke for `z52_ptp.py crash-dump`, `log`, `disp`, `rtos list`, and `screenshot`
         cd_cli = subprocess.check_output(
             [sys.executable, str(ROOT / "tools" / "z52_ptp.py"), "--usbip", str(usbip_sock), "crash-dump"],
             text=True,
@@ -260,7 +407,28 @@ def main() -> int:
             text=True,
         )
         assert len(log_cli.strip()) > 0, "Expected non-empty output from `z52_ptp.py log`"
-        print("[+] [Stage 2B] CLI `z52_ptp.py crash-dump` & `z52_ptp.py log` OK!")
+        disp_cli = subprocess.check_output(
+            [sys.executable, str(ROOT / "tools" / "z52_ptp.py"), "--usbip", str(usbip_sock), "disp"],
+            text=True,
+        )
+        assert "Display State:" in disp_cli and "LCD" in disp_cli, f"Unexpected disp CLI output: {disp_cli}"
+        rtos_cli = subprocess.check_output(
+            [sys.executable, str(ROOT / "tools" / "z52_ptp.py"), "--usbip", str(usbip_sock), "rtos", "list"],
+            text=True,
+        )
+        assert "Audited RTOS Diagnostic Whitelist" in rtos_cli, f"Unexpected rtos CLI output: {rtos_cli}"
+        cli_png = RUN_DIR / "c2_menu_cli.png"
+        cli_meta = RUN_DIR / "c2_menu_cli.json"
+        shot_cli = subprocess.check_output(
+            [
+                sys.executable, str(ROOT / "tools" / "z52_ptp.py"), "--usbip", str(usbip_sock),
+                "screenshot", str(cli_png), "--meta", str(cli_meta),
+            ],
+            text=True,
+        )
+        assert "verified_static_menu" in shot_cli and cli_png.is_file() and cli_meta.is_file()
+        assert decode_png_rgb24(cli_png.read_bytes())[2] == q_zh.rgb
+        print("[+] [Stage 2B + C2] CLI `crash-dump`, `log`, `disp`, `rtos list`, & `screenshot` ALL OK!")
 
     print("[+] STAGE 2 QEMU USB/IP E2E ALL PASSED")
     return 0

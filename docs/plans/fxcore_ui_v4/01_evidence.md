@@ -71,3 +71,36 @@
 
 - 同一菜单有可复核的中英文图、显示模式与采样信息，诊断改动对 release 补丁和双档常驻零影响。
 - 各项原型结论交给对应阶段。无缺口时沿用冻结基线。有获批改动时先完成双档配对和透传回归，再重新冻结。未验证的路径保持不可用。
+
+## 阶段 1 落盘与 C2 交接信息（宿主 / QEMU 已验，待 `G1` 实机确认）
+
+> 以下为 `feat/ui-v4` 分支 **C2（阶段 1 截图与只读诊断）** 的已落盘基线，供 `G1` 实机集中取证与后续 `C3`～`C7` 阶段衔接使用。未实机验证项均显式标明待 `G1` 确认。
+
+### 1. 构建基线与 `release` 零漂移
+
+- **常驻 Loader（双档相对 C1 逐字节零漂移、免重刷 `.bi`）**：`release`（62 槽 / 109+9 点）与 `debug`（78 槽 / 147+9 点）常驻身份与最新快照统一查[变更记录「当前版本」](../../CHANGELOG.md#当前版本)及同版 `loader_manifest.json`。
+- **动态 `WL.PATCH`**：`release full` 相对 C1 逐字节零漂移（详见[变更记录「当前版本」](../../CHANGELOG.md#当前版本)）；`debug full` 保持 `data = 0 B, bss = 0 B`，`ptp_debug` 维持原有 `37 KiB`（`0x9400`）核心槽与 `8 KiB` 后台任务栈，**零新增 RAM、零新增 RTOS 任务**。
+
+### 2. 已落地能力与接口契约（仅 `--profile debug`）
+
+| 能力 | 机身侧 / 宿主入口 | 已验证边界与安全红线 |
+| --- | --- | --- |
+| 只读显示诊断 | `FXP2_CMD_DISP_INFO (0x001E)` · [z52_ptp_diag.c](../../../features/debug/ptp_debug/z52_ptp_diag.c) · `z52_ptp.py disp` | 无需写解锁；原子读取 `DISP0/DISP1` MMIO、`FW_UI_LANG_VA (0x0A03058E28)`、菜单栈及 `stage_owner` 归属 |
+| 静态菜单 `screenshot` V1 | `FXP2_CMD_DISP_SNAP (0x001F)` · [screenshot.py](../../../tools/ptp/screenshot.py) · `z52_ptp.py screenshot <png> --meta <json>` | 仅开放已验证 LCD（unit 1）Format 6 `YYUV+A8` 单槽静态菜单；显式拒 EVF/未知格式/Layer 1/多槽/翻页中 `layer_req!=0`/非菜单；逐页 `AT S1E1R` 验 NC DRAM（`0x44`）且不对普通内存盲目失效缓存；前后描述符 + 菜单状态 + `pre_crc32 == stream_crc32 == post_crc32` 防 ABA，坏帧绝不写盘 |
+| 暂存槽独占互斥 | `z52_ptp_debug_ram_t.stage_owner`（原子 CAS `NONE/FS/SNAP`） | 无活跃 SD 流时独占借用单槽 0（`256 KiB` 沿用 `FXP2_OP_FETCH`），期间拒 `FS_OPEN`/`FS_CRC32`/`FS_WRITE (ERR_BUSY)`，零侵入 `z52_ptp_fs` 4 态异步流水线；`END`/`ABORT`/`CANCEL`/断线/`WL.DBG` 撤销自动释放 |
+| 审计 `rtos` 白名单 | `FXP2_CMD_RTOS_DIAG (0x0020)` · `z52_ptp.py rtos <list\|disp\|ref-tsk\|imb\|sd\|props>` | 机身端数字操作码白名单（无字符串透传），未知码拒 `ERR_BAD_CMD`；`ref-tsk`/`imb`/`sd`/`props` 强制写解锁与宿主 `_with_write` 自动复锁；原子 `diag_busy` 拒重入，输出有界并带 `truncated` 标志 |
+
+### 3. 宿主与无头 QEMU 验证证据
+
+- **宿主**：`PYTHONDONTWRITEBYTECODE=1 python3 tools/selftest.py` 235/235（29 模块）+ `check_docs.py`（25 篇 0 问题）全绿；双档全量 `verify_package_pair` 与 `.fxpatch` 通过。
+- **无头 QEMU `--usbip`**：[qemu_ptp_e2e.py](../../../tools/qemu_ptp_e2e.py) 与 [qemu_observer_e2e.py](../../../tools/qemu_observer_e2e.py) 全通；同菜单（`0x001` 照片拍摄菜单 `1024×682` Format 6，`alpha_all_opaque=true`）英文（`lang=1`）与简体中文（`lang=8`）经 `--usbip` 抓图均与 QMP `screendump` **100% 像素零差一致**（单帧 `~336–346 ms`，其中传输 `~174–186 ms`、解码 `~146–149 ms`、PNG 编码 `~13 ms`）。
+
+### 4. 移交 `G1` 实机与后续阶段的待核验项
+
+1. **待 `G1` 实机核验**（经 `python3 tools/z52_ptp.py --wpd push-patch` 推送 `build/sd_card_debug/Z52/WL.PATCH` 并按 5–10 秒断电重载）：
+   - 真机 `--wpd` 连续多次 `screenshot` 成功率、重试次数、传输与 PNG 编码耗时分布及 LCD 拍屏比对；
+   - 真机核实菜单态 `DISP1` 平面 `AT S1E1R` 属性（确认是否同为 `0x44` NC DRAM）；
+   - 真机 `disp` 与 `rtos list/disp/ref-tsk/imb/sd/props` 无副作用核验及断线自动复锁/释放暂存槽；
+   - 无 `Z52/WL.DBG` 时 130 原厂 PTP 操作码 100% 透传复核。
+2. **范围外保留**：外部 `z52-qemu` 主副拨轮 4 根 GPIO 引脚（C2 可选项）未改动；EVF 截图与 LiveView+HUD 合成留归后续 V2/V3 独立增强。
+

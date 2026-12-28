@@ -315,6 +315,7 @@ int32_t z52_ptp_fs_close_active(z52_ptp_debug_ram_t *st) {
     st->fs_file_size = 0ULL;
     st->fs_crc_state = 0xFFFFFFFFu;
     ptp_fs_reset_pipeline_state(st);
+    z52_ptp_stage_release_fs(st);
     return rc;
 }
 
@@ -394,7 +395,14 @@ uint32_t z52_ptp_exec_fs_open(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
         return FXP2_ST_ERR_FAULT;
     }
 
+    if (!z52_ptp_stage_try_acquire_fs(st)) {
+        return FXP2_ST_ERR_BUSY;
+    }
+
     (void)z52_ptp_fs_close_active(st);
+    if (!z52_ptp_stage_try_acquire_fs(st)) {
+        return FXP2_ST_ERR_BUSY;
+    }
 
     if (req.mode == FXP2_FS_OPEN_MODE_REPLACE && (req.flags & FXP2_FS_OPEN_FLAG_MKDIRS) != 0u) {
         char dirbuf[FXP2_FS_LIST_PATH_MAX];
@@ -415,10 +423,12 @@ uint32_t z52_ptp_exec_fs_open(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
         uint8_t stat_buf[FW_FS_STAT_BUF_SIZE];
         z52_mem_zero(stat_buf, sizeof(stat_buf));
         if (fw_fs_stat(path, stat_buf) != 0) {
+            z52_ptp_stage_release_fs(st);
             return FXP2_ST_ERR_FAULT;
         }
         /* M3: Reject opening a directory as a file stream */
         if ((stat_buf[0x20E] & 0x10u) != 0u) {
+            z52_ptp_stage_release_fs(st);
             return FXP2_ST_ERR_BAD_ARG;
         }
         for (uint32_t b = 0u; b < 8u; b++) {
@@ -428,6 +438,7 @@ uint32_t z52_ptp_exec_fs_open(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
 
     uint32_t mgen = z52_fs_mount_gen(path[0]);
     if ((mgen & 1u) == 0u) {
+        z52_ptp_stage_release_fs(st);
         return FXP2_ST_ERR_FAULT;
     }
 
@@ -435,6 +446,7 @@ uint32_t z52_ptp_exec_fs_open(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
     uint32_t oattr  = (req.mode == FXP2_FS_OPEN_MODE_REPLACE) ? FW_FS_ATTR_ARCHIVE : FW_FS_ATTR_NONE;
     int32_t fd = fw_fs_open(path, oflags, oattr);
     if (fd < 0) {
+        z52_ptp_stage_release_fs(st);
         return FXP2_ST_ERR_FAULT;
     }
 
@@ -620,13 +632,17 @@ uint32_t z52_ptp_exec_fs_close(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
 
 uint32_t z52_ptp_exec_fs_crc32(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
     *out_len = 0u;
-    /* C1: Never clobber ptp_sd_staging() while an open streaming fd/pipeline owns it */
+    /* C1: Never clobber ptp_sd_staging() while an open streaming fd/pipeline or screenshot owns it */
     z52_ptp_fs_drain_pipe_all(st);
     if (st->fs_fd >= 0) {
         return FXP2_ST_ERR_BAD_ARG;
     }
+    if (!z52_ptp_stage_try_acquire_fs(st)) {
+        return FXP2_ST_ERR_BUSY;
+    }
     st->fs_rd_pre_state = 0u;
     if (st->req_len < sizeof(fxp2_fs_crc32_req_t)) {
+        z52_ptp_stage_release_fs(st);
         return FXP2_ST_ERR_BAD_ARG;
     }
     fxp2_fs_crc32_req_t req;
@@ -635,9 +651,11 @@ uint32_t z52_ptp_exec_fs_crc32(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
 
     char path[FXP2_FS_LIST_PATH_MAX];
     if (!ptp_fs_norm_and_check_path(req.path, path, 0)) {
+        z52_ptp_stage_release_fs(st);
         return FXP2_ST_ERR_BAD_ARG;
     }
     if (!ptp_fs_slot_ready(path[0])) {
+        z52_ptp_stage_release_fs(st);
         return FXP2_ST_ERR_FAULT;
     }
     uint32_t mgen = z52_fs_mount_gen(path[0]);
@@ -645,9 +663,11 @@ uint32_t z52_ptp_exec_fs_crc32(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
     uint8_t stat_buf[FW_FS_STAT_BUF_SIZE];
     z52_mem_zero(stat_buf, sizeof(stat_buf));
     if (fw_fs_stat(path, stat_buf) != 0) {
+        z52_ptp_stage_release_fs(st);
         return FXP2_ST_ERR_FAULT;
     }
     if ((stat_buf[0x20E] & 0x10u) != 0u) {
+        z52_ptp_stage_release_fs(st);
         return FXP2_ST_ERR_BAD_ARG;
     }
     uint64_t fsz = 0ULL;
@@ -657,6 +677,7 @@ uint32_t z52_ptp_exec_fs_crc32(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
 
     int32_t fd = fw_fs_open(path, FW_FS_O_RDONLY, FW_FS_ATTR_NONE);
     if (fd < 0) {
+        z52_ptp_stage_release_fs(st);
         return FXP2_ST_ERR_FAULT;
     }
 
@@ -692,6 +713,7 @@ uint32_t z52_ptp_exec_fs_crc32(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
     if (rc == 0 && close_rc != 0) {
         rc = close_rc;
     }
+    z52_ptp_stage_release_fs(st);
 
     fxp2_fs_crc32_resp_t resp;
     resp.file_size = fsz;

@@ -68,4 +68,47 @@ _Static_assert(sizeof(fw_ptp_desc_t) == 64u, "fw_ptp_desc_t must be 64 bytes");
 /* FW_STOCK_VBAR_EL1_VA, FW_LOADER_CAVE_BASE & FW_LOADER_CAVE_LIMIT come from z52_memory_map_gen.h */
 #define FW_STOCK_VBAR_EL1_LIMIT   (FW_STOCK_VBAR_EL1_VA + 0x800ULL)
 
+/* ---- Verified UI Language Global & DISP0/DISP1 Read-Only Diagnostic Offsets (C1.20) ---- */
+/* Disassembly-verified from fw_language (0x40338F84): ldr w0, [0x0A03058E28]; ret */
+#define FW_UI_LANG_VA             0x0A03058E28ULL
+
+/* Display Units: 0 = EVF (FW_DISP0_BASE 0x15480000), 1 = LCD (FW_DISP1_BASE 0x15484000).
+ * V1 screenshot strictly allows verified LCD (unit 1) Format 6 static menu surfaces only. */
+#define FW_DISP_UNIT_COUNT               2u
+#define FW_DISP_VERIFIED_SCREENSHOT_UNIT 1u
+#define FW_DISP_BUS_ALIAS_SHIFT          34u
+#define FW_DISP_BUS_ALIAS_TAG            3ULL
+#define FW_DISP_BUS_ALIAS_OFFSET         0x400000000ULL
+
+#define FW_DISP_R_DIRECT_CTRL     0x0100u
+#define FW_DISP_R_DIRECT_FMT      0x0200u
+#define FW_DISP_R_DIRECT_SIZE     0x0208u
+#define FW_DISP_R_CONTROL         0x1200u
+#define FW_DISP_R_H0              0x1328u
+#define FW_DISP_R_W0              0x132Cu
+#define FW_DISP_R_H1              0x13A8u
+#define FW_DISP_R_W1              0x13ACu
+#define FW_DISP_R_OUTLUT          0x1530u
+#define FW_DISP_R_OUTMODE         0x15CCu
+#define FW_DISP_R_L0_FORMAT       0x2200u
+#define FW_DISP_R_L0_CANVAS       0x2204u
+#define FW_DISP_R_L0_ORIGIN       0x2208u
+#define FW_DISP_R_L0_ROIEXT       0x2400u
+#define FW_DISP_R_L0_ADDR0_LO     0x2440u
+#define FW_DISP_R_L0_ADDR0_HI     0x2444u
+#define FW_DISP_R_L0_ALPHA0_LO    0x2500u
+#define FW_DISP_R_L0_ALPHA0_HI    0x2504u
+#define FW_DISP_R_L0_STRIDE       0x2580u
+#define FW_DISP_R_L0_ASTRIDE      0x25C0u
+#define FW_DISP_R_L0_PLACE        0x2600u
+#define FW_DISP_R_L0_ROIEN        0x2640u
+#define FW_DISP_R_L0_LAYERREQ     0x2684u
+#define FW_DISP_R_L0_CSC0         0x2864u
+#define FW_DISP_R_L0_CSC1         0x2868u
+#define FW_DISP_R_L0_CSC2         0x286Cu
+#define FW_DISP_R_L1_ROIEN        0x3640u
+
+/* Audited read-only Nikon property IDs exposed by FXP2_DIAG_OP_PROP_WHITELIST */
+#define FW_DIAG_PROP_COUNT        8u
+
 #endif /* Z52_PTP_ADDRS_H */

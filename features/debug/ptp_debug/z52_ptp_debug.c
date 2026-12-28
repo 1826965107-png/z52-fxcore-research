@@ -52,6 +52,9 @@ static void ptp_refresh_gate(z52_ptp_debug_ram_t *st) {
         if (st->fs_fd >= 0) {
             __atomic_store_n(&st->fs_close_pending, 1u, __ATOMIC_RELEASE);
         }
+        if (__atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE) == Z52_PTP_STAGE_OWNER_SNAP) {
+            __atomic_store_n(&st->snap_release_pending, 1u, __ATOMIC_RELEASE);
+        }
         if (was_active != 0u ||
             __atomic_load_n(&ptp_bb()->wp_ctrl.active_mask, __ATOMIC_ACQUIRE) != 0u) {
             z52_ptp_wp_request_disarm(st);
@@ -83,9 +86,10 @@ void z52_ptp_on_session_change(z52_ptp_debug_ram_t *st, uint32_t new_sid) {
         st->tombstones[i] = 0u;
     }
     st->tombstone_pos = 0u;
-    /* C2: Auto-disarm all hardware watchpoints & close any open SD stream on session change */
+    /* C2: Auto-disarm all hardware watchpoints, close SD stream & release screenshot borrow on session change */
     z52_ptp_wp_request_disarm(st);
     __atomic_store_n(&st->fs_close_pending, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&st->snap_release_pending, 1u, __ATOMIC_RELEASE);
     (void)z52_rtos_signal(z52_rtos_task_id(&st->task));
     z52_ptp_ext_session_fn_t sess_fn = __atomic_load_n(&st->ext_sess_fn, __ATOMIC_ACQUIRE);
     if (sess_fn) {
@@ -245,6 +249,11 @@ void z52_ptp_poll(void) {
         (void)z52_ptp_fs_close_active(st);
         __atomic_store_n(&st->fs_close_pending, 0u, __ATOMIC_RELEASE);
     }
+    if (__atomic_load_n(&st->snap_release_pending, __ATOMIC_ACQUIRE) != 0u &&
+        __atomic_load_n(&st->req_state, __ATOMIC_ACQUIRE) != Z52_PTP_REQ_READY) {
+        z52_ptp_snap_abort_active(st);
+        __atomic_store_n(&st->snap_release_pending, 0u, __ATOMIC_RELEASE);
+    }
 
     /* Opt 3: Drain one queued ping-pong async SD write chunk before dispatching next command */
     z52_ptp_fs_drain_pipe_one(st);
@@ -287,6 +296,9 @@ void z52_ptp_poll(void) {
         case FXP2_CMD_BP_SET:      status = z52_ptp_exec_bp_set(st, &out_len); break;
         case FXP2_CMD_BP_CLEAR:    status = z52_ptp_exec_bp_clear(st, &out_len); break;
         case FXP2_CMD_DBG_SNAP:    status = z52_ptp_exec_dbg_snap(st, &out_len); break;
+        case FXP2_CMD_DISP_INFO:   status = z52_ptp_exec_disp_info(st, &out_len); break;
+        case FXP2_CMD_DISP_SNAP:   status = z52_ptp_exec_disp_snap(st, &out_len); break;
+        case FXP2_CMD_RTOS_DIAG:   status = z52_ptp_exec_rtos_diag(st, &out_len); break;
         default: {
             z52_ptp_ext_cmd_fn_t ext_fn = __atomic_load_n(&st->ext_cmd_fn, __ATOMIC_ACQUIRE);
             if (ext_fn) {
@@ -341,6 +353,7 @@ static int z52_ptp_has_immediate_work(const z52_ptp_debug_ram_t *st) {
     if (__atomic_load_n(&st->req_state, __ATOMIC_ACQUIRE) == Z52_PTP_REQ_PENDING) return 1;
     if (__atomic_load_n(&st->wp_disarm_pending, __ATOMIC_ACQUIRE) != 0u) return 1;
     if (__atomic_load_n(&st->fs_close_pending, __ATOMIC_ACQUIRE) != 0u) return 1;
+    if (__atomic_load_n(&st->snap_release_pending, __ATOMIC_ACQUIRE) != 0u) return 1;
     if (z52_ptp_fs_pipe_has_work(st)) return 1;
     if (z52_ptp_fs_can_prefetch(st)) return 1;
     return 0;

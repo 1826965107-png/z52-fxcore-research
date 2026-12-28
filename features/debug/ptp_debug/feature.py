@@ -26,6 +26,7 @@ class PtpDebugFeature(Feature):
         _HERE / "z52_ptp_usb.c",
         _HERE / "z52_ptp_wp.c",
         _HERE / "z52_ptp_fs.c",
+        _HERE / "z52_ptp_diag.c",
         _HERE / "z52_rtos_log.c",
         _HERE / "z52_vbar_vec.S",
     )

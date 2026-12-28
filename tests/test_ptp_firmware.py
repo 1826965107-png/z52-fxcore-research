@@ -97,6 +97,7 @@ class TestPtpDebugArchitectureAndReleaseZeroDrift(unittest.TestCase):
                 PTP_DIR / "z52_ptp_usb.c",
                 PTP_DIR / "z52_ptp_wp.c",
                 PTP_DIR / "z52_ptp_fs.c",
+                PTP_DIR / "z52_ptp_diag.c",
                 PTP_DIR / "z52_rtos_log.c",
                 PTP_DIR / "z52_vbar_vec.S",
             ],
@@ -127,7 +128,14 @@ class TestPtpDebugArchitectureAndReleaseZeroDrift(unittest.TestCase):
                 "fw_tslp_tsk": 0x40186F2C,
                 "fw_wup_tsk": 0x401870B8,
                 "fw_dly_tsk": 0x40187B18,
+                "fw_ref_tsk": 0x40186630,
                 "fw_mig_tsk": 0x401858E8,
+                "fw_imb_pid_active": 0x4101F794,
+                "fw_imb_pool_free_query": 0x41025700,
+                "fw_imb_pool_total_query": 0x41025744,
+                "fw_sd_active_slot": 0x40883B18,
+                "fw_sd_slot_is_mounted": 0x40883CEC,
+                "fw_prop_get": 0x403F8D44,
                 "fw_fs_open": 0x402E3E94,
                 "fw_fs_close": 0x402E3EF4,
                 "fw_fs_read": 0x402E3F94,
@@ -151,6 +159,7 @@ class TestPtpDebugArchitectureAndReleaseZeroDrift(unittest.TestCase):
                     PTP_DIR / "z52_ptp_usb.c",
                     PTP_DIR / "z52_ptp_wp.c",
                     PTP_DIR / "z52_ptp_fs.c",
+                    PTP_DIR / "z52_ptp_diag.c",
                     PTP_DIR / "z52_rtos_log.c",
                     PTP_DIR / "z52_vbar_vec.S",
                 ],
@@ -344,10 +353,108 @@ void z52_ptp_host_translate(uint64_t va, uint32_t is_write, fxp2_translate_resp_
     } else if (va == 0x45980000ULL || va == 0x0E007000ULL || va == 0x17800000ULL || va == 0x40168000ULL) {
         out->fault = 0u; out->pa = va;
         out->attr = 0x04u; out->is_device = 0u; out->par_el1 = (0x04ULL << 56) | (va & ~0xFFFULL);
+    } else if (va >= 0x0A1E8F0000ULL && va < 0x0A1EB00000ULL) {
+        /* Simulated C1.20 System DRAM NC OSD surface window (AttrIndx=4 -> 0x44 Normal NC) */
+        out->fault = 0u; out->pa = va;
+        out->attr = 0x44u; out->is_device = 0u; out->par_el1 = (0x44ULL << 56) | (va & ~0xFFFULL);
     } else {
         out->fault = 1u; out->pa = 0ULL; out->attr = 0u; out->is_device = 0u; out->par_el1 = 1ULL;
     }
 }
+
+/* Host mocks for z52_ptp_diag.c (Stage 1 screenshot V1 + audited RTOS whitelist) */
+#define MOCK_DISP_W 64u
+#define MOCK_DISP_H 16u
+#define MOCK_COLOR_PA 0x0A1E8FE000ULL
+#define MOCK_ALPHA_PA 0x0A1E900000ULL
+static uint8_t g_mock_color_plane[MOCK_DISP_W * 2u * MOCK_DISP_H];
+static uint8_t g_mock_alpha_plane[MOCK_DISP_W * MOCK_DISP_H];
+static uint32_t g_mock_disp_ctrl[2]     = { 0u, 3u };
+static uint32_t g_mock_disp_fmt[2]      = { 6u, 6u };
+static uint32_t g_mock_disp_roien[2]    = { 0u, 1u };
+static uint32_t g_mock_disp_l1_roien[2] = { 0u, 0u };
+static uint32_t g_mock_disp_lreq[2]     = { 0u, 0u };
+static uint32_t g_mock_disp_direct[2]   = { 0u, 0u };
+static uint64_t g_mock_color_bus        = MOCK_COLOR_PA + 0x400000000ULL;
+static uint64_t g_mock_alpha_bus        = MOCK_ALPHA_PA + 0x400000000ULL;
+static uint32_t g_mock_disp_va_state    = 2u;
+static uint32_t g_mock_menu_valid       = 1u;
+static uint32_t g_mock_menu_page        = 0x01Au;
+static uint32_t g_mock_menu_row         = 3u;
+static uint32_t g_mock_lang_id          = 1u;
+
+uint32_t z52_ptp_host_disp_rd32(uint32_t unit, uint32_t off) {
+    if (unit >= 2u) return 0u;
+    switch (off) {
+    case FW_DISP_R_CONTROL:      return g_mock_disp_ctrl[unit];
+    case FW_DISP_R_OUTMODE:      return 0u;
+    case FW_DISP_R_W0:           return MOCK_DISP_W;
+    case FW_DISP_R_H0:           return MOCK_DISP_H;
+    case FW_DISP_R_OUTLUT:       return 0x101u;
+    case FW_DISP_R_DIRECT_CTRL:  return g_mock_disp_direct[unit];
+    case FW_DISP_R_L0_FORMAT:    return g_mock_disp_fmt[unit];
+    case FW_DISP_R_L0_ROIEN:     return g_mock_disp_roien[unit];
+    case FW_DISP_R_L0_LAYERREQ:  return g_mock_disp_lreq[unit];
+    case FW_DISP_R_L1_ROIEN:     return g_mock_disp_l1_roien[unit];
+    case FW_DISP_R_L0_ROIEXT:    return MOCK_DISP_W | (MOCK_DISP_H << 16);
+    case FW_DISP_R_L0_STRIDE:    return MOCK_DISP_W * 2u;
+    case FW_DISP_R_L0_ASTRIDE:   return MOCK_DISP_W;
+    case FW_DISP_R_L0_ADDR0_LO:  return (uint32_t)(g_mock_color_bus & 0xFFFFFFFFULL);
+    case FW_DISP_R_L0_ADDR0_HI:  return (uint32_t)((g_mock_color_bus >> 32) & 0xFu);
+    case FW_DISP_R_L0_ALPHA0_LO: return (uint32_t)(g_mock_alpha_bus & 0xFFFFFFFFULL);
+    case FW_DISP_R_L0_ALPHA0_HI: return (uint32_t)((g_mock_alpha_bus >> 32) & 0xFu);
+    case FW_DISP_R_L0_CSC0:      return 0x005A0040u;
+    case FW_DISP_R_L0_CSC1:      return 0x00D2EA40u;
+    case FW_DISP_R_L0_CSC2:      return 0x00007140u;
+    default:                     return 0u;
+    }
+}
+
+void z52_ptp_host_ui_state(
+    uint32_t *disp_state, uint32_t *va_variant, uint32_t *shoot_mode,
+    uint32_t *lang_id, uint32_t *state_flags, uint32_t *menu_page,
+    uint32_t *menu_row, uint32_t *menu_count, uint32_t *stack_depth,
+    uint64_t *items_va, uint64_t *events_va) {
+    *disp_state  = g_mock_disp_va_state;
+    *va_variant  = 0u;
+    *shoot_mode  = 0u;
+    *lang_id     = g_mock_lang_id;
+    *state_flags = g_mock_menu_valid ? FXP2_DISP_STATE_FLAG_MENU_VALID : 0u;
+    *menu_page   = g_mock_menu_page;
+    *menu_row    = g_mock_menu_row;
+    *menu_count  = 48u;
+    *stack_depth = 2u;
+    *items_va    = 0x43C87158ULL;
+    *events_va   = 0x43C87998ULL;
+}
+
+const uint8_t *z52_ptp_host_surface_ptr(uint64_t pa, uint32_t len) {
+    if (pa == MOCK_COLOR_PA && len <= sizeof(g_mock_color_plane)) return g_mock_color_plane;
+    if (pa == MOCK_ALPHA_PA && len <= sizeof(g_mock_alpha_plane)) return g_mock_alpha_plane;
+    return NULL;
+}
+
+int32_t z52_ptp_host_ref_tsk(int32_t tid, void *rtsk_out) {
+    uint32_t *w = (uint32_t *)rtsk_out;
+    w[0] = 0x04u; /* WAI */
+    w[1] = 180u;  /* tskpri */
+    w[2] = 180u;  /* tskbpri */
+    w[8] = 1u;    /* prcid */
+    uint64_t stksz = 8192ULL, stk = 0x0A16480000ULL;
+    memcpy((uint8_t *)rtsk_out + 0x30, &stksz, 8u);
+    memcpy((uint8_t *)rtsk_out + 0x38, &stk, 8u);
+    return (tid == 42) ? 0 : -42;
+}
+
+uint32_t z52_ptp_host_imb_pid_active(uint32_t pid) { return (pid == 0x29u || pid == 0x49u) ? 1u : 0u; }
+uint32_t z52_ptp_host_imb_free(uint32_t pid) { return (pid == 0x29u) ? 0x100000u : 0x200000u; }
+uint32_t z52_ptp_host_imb_total(uint32_t pid) { return (pid == 0x29u) ? 0x400000u : 0x800000u; }
+uint32_t z52_ptp_host_sd_active_slot(void) { return 0u; }
+uint32_t z52_ptp_host_sd_slot_mounted(uint32_t slot, uint8_t *out_mounted) {
+    *out_mounted = (slot == 0u) ? 1u : 0u;
+    return 0x04320080u;
+}
+uint32_t z52_ptp_host_prop_get(uint32_t prop_id) { return prop_id ^ 0x5A5Au; }
 void z52_ptp_host_read_sysregs(fxp2_sysregs_resp_t *out) {
     memset(out, 0, sizeof(*out));
     out->current_el = 0x4ULL;
@@ -426,6 +533,7 @@ int z52_ptp_host_safe_write(uint64_t va, uint32_t width, uint64_t val) {
 #include "z52_rtos_log.c"
 #include "z52_ptp_wp.c"
 #include "z52_ptp_fs.c"
+#include "z52_ptp_diag.c"
 #include "z52_ptp_mem.c"
 #include "z52_ptp_usb.c"
 #include "z52_ptp_debug.c"
@@ -878,6 +986,165 @@ int main(void) {
     z52_ptp_session_clear_after(NULL);
     z52_ptp_poll();
     assert(g_mock_sd_open == 0);
+    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+
+    /* 11. Stage 1 Display Diagnostics, Screenshot V1, Staging Mutex & Audited RTOS Whitelist */
+    g_fw_session = 4u;
+    z52_ptp_session_open_after(NULL);
+    z52_ptp_poll();
+    d_hello->execute_fn(NULL, cmd);
+    memcpy(&h, g_last_send_buf, sizeof(h));
+    assert((h.caps & (FXP2_CAP_DISP_DIAG | FXP2_CAP_SCREENSHOT | FXP2_CAP_RTOS_DIAG)) ==
+           (FXP2_CAP_DISP_DIAG | FXP2_CAP_SCREENSHOT | FXP2_CAP_RTOS_DIAG));
+
+    for (uint32_t i = 0u; i < sizeof(g_mock_color_plane); i++) g_mock_color_plane[i] = (uint8_t)((i * 13u + 7u) & 0xFFu);
+    memset(g_mock_alpha_plane, 0xFF, sizeof(g_mock_alpha_plane));
+
+    /* 11a. Read-only DISP_INFO works without write unlock */
+    assert(run_fxp2(d_sub, d_fetch, 200u, 4u, h.generation, FXP2_CMD_DISP_INFO, NULL, 0u, out, &out_len) == FXP2_ST_OK);
+    assert(out_len == sizeof(fxp2_disp_info_resp_t));
+    fxp2_disp_info_resp_t dinfo;
+    memcpy(&dinfo, out, sizeof(dinfo));
+    assert(dinfo.disp_va_state == 2u && dinfo.menu_page == 0x01Au && dinfo.units[1].l0_format == 6u);
+    assert(dinfo.units[1].color_pa == MOCK_COLOR_PA && dinfo.units[1].alpha_pa == MOCK_ALPHA_PA);
+    assert((dinfo.units[1].color_attr & 0xFFu) == 0x44u);
+
+    /* 11b. Screenshot V1 rejections (unverified EVF, unknown format, layer1, multi-slot, layer_req, non-menu) */
+    fxp2_disp_snap_req_t sreq = { FXP2_SNAP_OP_BEGIN, FXP2_SNAP_UNIT_EVF, 0u, 0u, 0u, 0u };
+    assert(run_fxp2(d_sub, d_fetch, 201u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_UNSUPPORTED);
+    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+
+    sreq.unit = FXP2_SNAP_UNIT_LCD;
+    g_mock_disp_fmt[1] = 2u;
+    assert(run_fxp2(d_sub, d_fetch, 202u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_UNSUPPORTED);
+    g_mock_disp_fmt[1] = 6u;
+
+    g_mock_disp_l1_roien[1] = 1u;
+    assert(run_fxp2(d_sub, d_fetch, 203u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_UNSUPPORTED);
+    g_mock_disp_l1_roien[1] = 0u;
+
+    g_mock_disp_roien[1] = 3u;
+    assert(run_fxp2(d_sub, d_fetch, 204u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_UNSUPPORTED);
+    g_mock_disp_roien[1] = 1u;
+
+    g_mock_disp_lreq[1] = 1u;
+    assert(run_fxp2(d_sub, d_fetch, 205u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_CHANGED);
+    g_mock_disp_lreq[1] = 0u;
+
+    g_mock_disp_va_state = 1u;
+    assert(run_fxp2(d_sub, d_fetch, 206u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_UNSUPPORTED);
+    g_mock_disp_va_state = 2u;
+
+    /* 11c. Staging mutex: FS_OPEN blocks DISP_SNAP(BEGIN) with ERR_BUSY */
+    fo.mode = FXP2_FS_OPEN_MODE_RDONLY;
+    fo.flags = 0u;
+    assert(run_fxp2(d_sub, d_fetch, 207u, 4u, h.generation, FXP2_CMD_FS_OPEN, &fo, sizeof(fo), out, &out_len) == FXP2_ST_OK);
+    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_FS);
+    assert(run_fxp2(d_sub, d_fetch, 208u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_BUSY);
+    assert(run_fxp2(d_sub, d_fetch, 209u, 4u, h.generation, FXP2_CMD_FS_CLOSE, NULL, 0u, out, &out_len) == FXP2_ST_OK);
+    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+
+    /* 11d. Staging mutex: DISP_SNAP(BEGIN) blocks FS_OPEN and FS_CRC32 with ERR_BUSY, then streams & verifies triple-CRC32 */
+    assert(run_fxp2(d_sub, d_fetch, 210u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_OK);
+    fxp2_disp_snap_resp_t sresp;
+    memcpy(&sresp, out, sizeof(sresp));
+    assert(sresp.active == 1u && sresp.width == MOCK_DISP_W && sresp.height == MOCK_DISP_H);
+    assert(sresp.total_bytes == sizeof(g_mock_color_plane) + sizeof(g_mock_alpha_plane));
+    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_SNAP);
+
+    assert(run_fxp2(d_sub, d_fetch, 211u, 4u, h.generation, FXP2_CMD_FS_OPEN, &fo, sizeof(fo), out, &out_len) == FXP2_ST_ERR_BUSY);
+    assert(run_fxp2(d_sub, d_fetch, 212u, 4u, h.generation, FXP2_CMD_FS_CRC32, &fcrq, sizeof(fcrq), out, &out_len) == FXP2_ST_ERR_BUSY);
+
+    /* Stream in 2 chunks across the color/alpha seam */
+    uint32_t split_sz = 2048u + 128u;
+    static uint8_t snap_rx[sizeof(g_mock_color_plane) + sizeof(g_mock_alpha_plane)];
+    fxp2_disp_snap_req_t rreq = { FXP2_SNAP_OP_READ, FXP2_SNAP_UNIT_LCD, sresp.capture_id, 0u, split_sz, 0u };
+    assert(run_fxp2(d_sub, d_fetch, 213u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &rreq, sizeof(rreq), big_out, &out_len) == FXP2_ST_OK);
+    fxp2_disp_snap_resp_t rresp;
+    memcpy(&rresp, big_out, sizeof(rresp));
+    assert(rresp.chunk_len == split_sz && out_len == sizeof(rresp) + split_sz);
+    memcpy(snap_rx, big_out + sizeof(rresp), split_sz);
+
+    rreq.offset = split_sz;
+    rreq.max_len = sresp.total_bytes - split_sz;
+    assert(run_fxp2(d_sub, d_fetch, 214u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &rreq, sizeof(rreq), big_out, &out_len) == FXP2_ST_OK);
+    memcpy(&rresp, big_out, sizeof(rresp));
+    assert(rresp.chunk_len == sresp.total_bytes - split_sz);
+    memcpy(snap_rx + split_sz, big_out + sizeof(rresp), rresp.chunk_len);
+    assert(memcmp(snap_rx, g_mock_color_plane, sizeof(g_mock_color_plane)) == 0);
+    assert(memcmp(snap_rx + sizeof(g_mock_color_plane), g_mock_alpha_plane, sizeof(g_mock_alpha_plane)) == 0);
+
+    fxp2_disp_snap_req_t ereq = { FXP2_SNAP_OP_END, FXP2_SNAP_UNIT_LCD, sresp.capture_id, 0u, 0u, 0u };
+    assert(run_fxp2(d_sub, d_fetch, 215u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &ereq, sizeof(ereq), out, &out_len) == FXP2_ST_OK);
+    memcpy(&sresp, out, sizeof(sresp));
+    assert(sresp.active == 0u && sresp.pre_crc32 == sresp.stream_crc32 && sresp.post_crc32 == sresp.pre_crc32);
+    assert((sresp.consistency_flags & (FXP2_SNAP_CONS_DESC_STABLE | FXP2_SNAP_CONS_MENU_STABLE |
+           FXP2_SNAP_CONS_PRE_EQ_STREAM | FXP2_SNAP_CONS_POST_EQ_PRE | FXP2_SNAP_CONS_STATIC_MENU |
+           FXP2_SNAP_CONS_LAYER_REQ_ZERO | FXP2_SNAP_CONS_DIRECT_INACTIVE | FXP2_SNAP_CONS_ALPHA_OPAQUE)) ==
+           (FXP2_SNAP_CONS_DESC_STABLE | FXP2_SNAP_CONS_MENU_STABLE | FXP2_SNAP_CONS_PRE_EQ_STREAM |
+            FXP2_SNAP_CONS_POST_EQ_PRE | FXP2_SNAP_CONS_STATIC_MENU | FXP2_SNAP_CONS_LAYER_REQ_ZERO |
+            FXP2_SNAP_CONS_DIRECT_INACTIVE | FXP2_SNAP_CONS_ALPHA_OPAQUE));
+    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+
+    /* 11e. Mid-transfer pixel mutation MUST be detected by triple-CRC32 consistency */
+    assert(run_fxp2(d_sub, d_fetch, 216u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_OK);
+    memcpy(&sresp, out, sizeof(sresp));
+    g_mock_color_plane[10] ^= 0xFFu;
+    rreq.capture_id = sresp.capture_id; rreq.offset = 0u; rreq.max_len = sresp.total_bytes;
+    assert(run_fxp2(d_sub, d_fetch, 217u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &rreq, sizeof(rreq), big_out, &out_len) == FXP2_ST_OK);
+    ereq.capture_id = sresp.capture_id;
+    assert(run_fxp2(d_sub, d_fetch, 218u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &ereq, sizeof(ereq), out, &out_len) == FXP2_ST_OK);
+    memcpy(&sresp, out, sizeof(sresp));
+    assert((sresp.consistency_flags & FXP2_SNAP_CONS_PRE_EQ_STREAM) == 0u);
+    assert((sresp.consistency_flags & FXP2_SNAP_CONS_POST_EQ_PRE) == 0u);
+    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+
+    /* 11f. CANCEL automatically releases borrowed staging slot */
+    assert(run_fxp2(d_sub, d_fetch, 219u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_OK);
+    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_SNAP);
+    make_cmd(cmd, FXP2_CTRL_CANCEL, 0u, 0u);
+    d_ctrl->execute_fn(NULL, cmd);
+    assert(g_last_rc == FW_PTP_RC_OK);
+    h.generation = g_last_params[1];
+    z52_ptp_poll();
+    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+
+    /* 11g. Audited RTOS_DIAG whitelist: read-only ops, unknown rejection, unlock gating, truncation & busy guard */
+    fxp2_rtos_diag_req_t dreq = { FXP2_DIAG_OP_LIST, 0u, 0u, 0u, 0u, 0u };
+    assert(run_fxp2(d_sub, d_fetch, 220u, 4u, h.generation, FXP2_CMD_RTOS_DIAG, &dreq, sizeof(dreq), out, &out_len) == FXP2_ST_OK);
+    fxp2_rtos_diag_resp_hdr_t dhdr;
+    memcpy(&dhdr, out, sizeof(dhdr));
+    assert(dhdr.op_id == FXP2_DIAG_OP_LIST && dhdr.truncated == 0u && dhdr.returned_items == 6u);
+
+    /* Unknown op_id MUST be rejected */
+    dreq.op_id = 99u;
+    assert(run_fxp2(d_sub, d_fetch, 221u, 4u, h.generation, FXP2_CMD_RTOS_DIAG, &dreq, sizeof(dreq), out, &out_len) == FXP2_ST_ERR_BAD_CMD);
+
+    /* Native-call whitelist ops MUST reject while read-only */
+    dreq.op_id = FXP2_DIAG_OP_REF_TSK; dreq.arg0 = 42u;
+    assert(run_fxp2(d_sub, d_fetch, 222u, 4u, h.generation, FXP2_CMD_RTOS_DIAG, &dreq, sizeof(dreq), out, &out_len) == FXP2_ST_ERR_READ_ONLY);
+
+    /* Unlock write -> audited whitelist ops succeed & enforce argument bounds + truncation flag */
+    make_cmd(cmd, FXP2_CTRL_UNLOCK_WRITE, FXP2_UNLOCK_MAGIC, 0u);
+    d_ctrl->execute_fn(NULL, cmd);
+    assert(run_fxp2(d_sub, d_fetch, 223u, 4u, h.generation, FXP2_CMD_RTOS_DIAG, &dreq, sizeof(dreq), out, &out_len) == FXP2_ST_OK);
+    memcpy(&dhdr, out, sizeof(dhdr));
+    assert(dhdr.fw_rc == 0 && dhdr.payload_len == sizeof(fxp2_diag_ref_tsk_t));
+
+    dreq.arg0 = 0u; /* invalid tid */
+    assert(run_fxp2(d_sub, d_fetch, 224u, 4u, h.generation, FXP2_CMD_RTOS_DIAG, &dreq, sizeof(dreq), out, &out_len) == FXP2_ST_ERR_BAD_ARG);
+
+    /* Truncation flag when max_out < full prop whitelist */
+    dreq.op_id = FXP2_DIAG_OP_PROP_WHITELIST; dreq.arg0 = 0u; dreq.max_out = 24u;
+    assert(run_fxp2(d_sub, d_fetch, 225u, 4u, h.generation, FXP2_CMD_RTOS_DIAG, &dreq, sizeof(dreq), out, &out_len) == FXP2_ST_OK);
+    memcpy(&dhdr, out, sizeof(dhdr));
+    assert(dhdr.truncated == 1u && dhdr.total_items == FW_DIAG_PROP_COUNT && dhdr.returned_items == 3u);
+
+    /* Re-entry guard rejects while diag_busy == 1 */
+    ptp_ram()->diag_busy = 1u;
+    dreq.op_id = FXP2_DIAG_OP_LIST; dreq.max_out = 0u;
+    assert(run_fxp2(d_sub, d_fetch, 226u, 4u, h.generation, FXP2_CMD_RTOS_DIAG, &dreq, sizeof(dreq), out, &out_len) == FXP2_ST_ERR_BUSY);
+    ptp_ram()->diag_busy = 0u;
 
     printf("FXP2_HOST_C_ALL_OK\n");
     return 0;

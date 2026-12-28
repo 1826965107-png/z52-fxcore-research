@@ -24,6 +24,47 @@
 #define Z52_PTP_REQ_RUNNING       2u
 #define Z52_PTP_REQ_READY         3u
 
+/* Exclusive staging buffer (Z52_SD_STAGING_VA) ownership state machine */
+#define Z52_PTP_STAGE_OWNER_NONE  0u
+#define Z52_PTP_STAGE_OWNER_FS    1u
+#define Z52_PTP_STAGE_OWNER_SNAP  2u
+
+typedef struct z52_ptp_snap_state {
+    uint32_t active;
+    uint32_t capture_id;
+    uint32_t session_id;
+    uint32_t generation;
+    uint32_t unit;
+    uint32_t format;
+    uint32_t width;
+    uint32_t height;
+    uint32_t stride;
+    uint32_t astride;
+    uint32_t color_bytes;
+    uint32_t alpha_bytes;
+    uint32_t total_bytes;
+    uint32_t cursor;
+    uint32_t pre_crc32;
+    uint32_t stream_crc_state;
+    uint32_t post_crc32;
+    uint32_t alpha_min;
+    uint32_t csc[3];
+    uint32_t disp_va_state;
+    uint32_t menu_page;
+    uint32_t menu_row;
+    uint32_t menu_count;
+    uint32_t language_id;
+    uint32_t color_attr;
+    uint32_t alpha_attr;
+    uint32_t out_lut;
+    uint32_t direct_ctrl;
+    uint32_t state_flags;
+    uint32_t req_flags;
+    uint64_t color_pa;
+    uint64_t alpha_pa;
+    uint64_t start_us;
+} z52_ptp_snap_state_t;
+
 typedef uint32_t (*z52_ptp_ext_cmd_fn_t)(
     uint16_t cmd,
     uint16_t flags,
@@ -135,6 +176,13 @@ typedef struct z52_ptp_debug_ram {
     /* Real-time CNTPCT_EL0 deadline for WL.DBG gate refresh (~50 ms pacing under Opt 4 wakeup) */
     uint64_t gate_next_cnt;
 
+    /* Exclusive Z52_SD_STAGING_VA ownership, Screenshot V1 borrow state & Diag re-entry guard */
+    uint32_t             stage_owner;
+    uint32_t             snap_release_pending;
+    uint32_t             snap_seq;
+    uint32_t             diag_busy;
+    z52_ptp_snap_state_t snap;
+
     /* Request & response payload buffers */
     uint8_t  req_buf[FXP2_MAX_REQ_BODY];
     uint8_t  resp_buf[FXP2_MAX_RESP_BODY];
@@ -225,6 +273,20 @@ extern int32_t z52_ptp_host_fs_enum_dir(const char *path, uint8_t attr_mask, int
 extern void z52_ptp_host_dcache_clean(uint64_t va, uint32_t len);
 extern int  z52_ptp_host_safe_read(uint64_t va, uint32_t width, void *out);
 extern int  z52_ptp_host_safe_write(uint64_t va, uint32_t width, uint64_t val);
+extern uint32_t z52_ptp_host_disp_rd32(uint32_t unit, uint32_t off);
+extern void z52_ptp_host_ui_state(
+    uint32_t *disp_state, uint32_t *va_variant, uint32_t *shoot_mode,
+    uint32_t *lang_id, uint32_t *state_flags, uint32_t *menu_page,
+    uint32_t *menu_row, uint32_t *menu_count, uint32_t *stack_depth,
+    uint64_t *items_va, uint64_t *events_va);
+extern const uint8_t *z52_ptp_host_surface_ptr(uint64_t pa, uint32_t len);
+extern int32_t  z52_ptp_host_ref_tsk(int32_t tid, void *rtsk_out);
+extern uint32_t z52_ptp_host_imb_pid_active(uint32_t pid);
+extern uint32_t z52_ptp_host_imb_free(uint32_t pid);
+extern uint32_t z52_ptp_host_imb_total(uint32_t pid);
+extern uint32_t z52_ptp_host_sd_active_slot(void);
+extern uint32_t z52_ptp_host_sd_slot_mounted(uint32_t slot, uint8_t *out_mounted);
+extern uint32_t z52_ptp_host_prop_get(uint32_t prop_id);
 #endif
 
 /* Core task/session/mailbox submodule (z52_ptp_debug.c) */
@@ -237,6 +299,7 @@ void     z52_ptp_debug_init(void);
 
 /* Memory, VBAR, AT, sysregs, native_call, and crash_dump submodule (z52_ptp_mem.c) */
 int      z52_ptp_is_flash_addr(uint64_t va, uint64_t pa);
+void     z52_ptp_translate_va(uint64_t va, uint32_t is_write, fxp2_translate_resp_t *out);
 void     z52_ptp_vbar_sync_all_cores(void);
 uint32_t z52_ptp_exec_sysregs(z52_ptp_debug_ram_t *st, uint32_t *out_len);
 uint32_t z52_ptp_exec_translate(z52_ptp_debug_ram_t *st, uint32_t *out_len);
@@ -277,5 +340,13 @@ uint32_t z52_ptp_exec_fs_write(z52_ptp_debug_ram_t *st, uint32_t *out_len);
 uint32_t z52_ptp_exec_fs_read(z52_ptp_debug_ram_t *st, uint32_t *out_len);
 uint32_t z52_ptp_exec_fs_close(z52_ptp_debug_ram_t *st, uint32_t *out_len);
 uint32_t z52_ptp_exec_fs_crc32(z52_ptp_debug_ram_t *st, uint32_t *out_len);
+
+/* Display diagnostics, Screenshot V1 & Audited RTOS whitelist submodule (z52_ptp_diag.c) */
+int      z52_ptp_stage_try_acquire_fs(z52_ptp_debug_ram_t *st);
+void     z52_ptp_stage_release_fs(z52_ptp_debug_ram_t *st);
+void     z52_ptp_snap_abort_active(z52_ptp_debug_ram_t *st);
+uint32_t z52_ptp_exec_disp_info(z52_ptp_debug_ram_t *st, uint32_t *out_len);
+uint32_t z52_ptp_exec_disp_snap(z52_ptp_debug_ram_t *st, uint32_t *out_len);
+uint32_t z52_ptp_exec_rtos_diag(z52_ptp_debug_ram_t *st, uint32_t *out_len);
 
 #endif /* Z52_PTP_INTERNAL_H */

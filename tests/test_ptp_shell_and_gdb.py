@@ -765,6 +765,70 @@ class TestSymbolShellAndGdbStub(unittest.TestCase):
         self.assertEqual(out.count("[FX] hello=42\n"), 2)
         self.assertNotIn("[mod ts=", out)
 
+    def test_shell_disp_screenshot_and_rtos_diag_commands(self) -> None:
+        from tools.ptp.proto import (
+            DiagPropItem,
+            DispInfo,
+            DispUnitInfo,
+            ImbPoolInfo,
+            RtosRefTaskInfo,
+            SdSlotsDiagInfo,
+        )
+
+        class _DiagMockClient(_MockFxp2ForShellGdb):
+            def disp_info(self) -> DispInfo:
+                u0 = DispUnitInfo(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (0, 0, 0), 0x100, 0x100, 0, 0)
+                u1 = DispUnitInfo(
+                    1, 3, 0, 1024, 682, 0x101, 0, 4, 0, 0, 6, 1, 0, 0, 1024, 682, 0, 0,
+                    2048, 1024, (0x005A0040, 0x00D2EA40, 0x00007140), 0x44, 0x44, 0x0A1E8FE400, 0x0A1EA53400,
+                )
+                return DispInfo(100, 24000000, 2, 0, 0, 8, 8, 0, 0x01A, 2, 48, 2, 0x43C87158, 0x43C87998, (u0, u1))
+
+            def rtos_diag_list(self) -> tuple[int, int, int]:
+                return (1, 0x3F, 0x3C)
+
+            def rtos_diag_disp(self) -> DispInfo:
+                return self.disp_info()
+
+            def rtos_diag_ref_tsk(self, tid: int) -> RtosRefTaskInfo:
+                assert self.unlocked, "ref-tsk must unlock write before native call"
+                return RtosRefTaskInfo(tid, 0, 4, 180, 180, 1, 0, -1, 0, 0, 1, 1, 0xF, 8192, 0x0A16480000, 0)
+
+            def rtos_diag_imb_pools(self, start: int = 0, count: int = 64) -> tuple[tuple[ImbPoolInfo, ...], bool]:
+                assert self.unlocked, "imb must unlock write before native call"
+                return ((ImbPoolInfo(0x29, True, 0x100000, 0x400000),), False)
+
+            def rtos_diag_sd_slots(self) -> SdSlotsDiagInfo:
+                assert self.unlocked, "sd must unlock write before native call"
+                return SdSlotsDiagInfo(0, 0x04320080, True, 1, 0x04320080, False, 0, 0, False, False)
+
+            def rtos_diag_props(self) -> tuple[tuple[DiagPropItem, ...], bool]:
+                assert self.unlocked, "props must unlock write before native call"
+                return ((DiagPropItem(0x040018C6, 1),), False)
+
+        cli = _DiagMockClient()
+        sh = Z52PtpShell(cli, color=False)
+        buf = io.StringIO()
+        with redirect_stdout(buf):
+            sh.onecmd("disp")
+            self.assertFalse(cli.unlocked)
+            sh.onecmd("rtos list")
+            self.assertFalse(cli.unlocked)
+            sh.onecmd("rtos ref-tsk 42")
+            self.assertFalse(cli.unlocked)  # auto re-locked
+            sh.onecmd("rtos imb 0 64")
+            self.assertFalse(cli.unlocked)
+            sh.onecmd("rtos sd")
+            self.assertFalse(cli.unlocked)
+            sh.onecmd("rtos props")
+            self.assertFalse(cli.unlocked)
+        out = buf.getvalue()
+        self.assertIn("page=0x01a", out)
+        self.assertIn("ref_tsk(42)", out)
+        self.assertIn("PID 0x29", out)
+        self.assertIn("SD Slots:", out)
+        self.assertIn("0x040018c6", out)
+
 
 if __name__ == "__main__":
     unittest.main()
