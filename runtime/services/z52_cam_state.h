@@ -62,6 +62,28 @@ static inline int z52_cam_is_menu_or_pb(void) {
     return (d == 2u || d == 3u) ? 1 : 0;
 }
 
+/* Return 1 iff camera is in Playback mode (LV_MODE == 11) or active MoviePlay
+ * (including Live Photo borrowed-shell playback). LiveView pixel effects
+ * (Video 3D LUT, False Color, Photo Mist/Grain) must bypass playback frames
+ * even when MoviePlay submits 8-bit NV12 frames with disp_state <= 1. */
+static inline int z52_cam_is_playback_active(void) {
+#ifdef Z52_CAM_STATE_HOST_HOOKS
+    return 0;
+#elif defined(__aarch64__) && defined(FW_CAM_MOVIEPLAY_ACTIVE_VA) && defined(FW_CAM_LV_MODE_VA)
+    if (*(const volatile uint8_t *)(uintptr_t)FW_CAM_MOVIEPLAY_ACTIVE_VA != 0u) {
+        return 1;
+    }
+    if (*(const volatile uint32_t *)(uintptr_t)FW_CAM_LV_MODE_VA == FW_CAM_LV_MODE_PLAYBACK) {
+        return 1;
+    }
+    return 0;
+#elif defined(Z52_CAM_STATE_TEST_PB_VA)
+    return (*(const volatile uint32_t *)(uintptr_t)Z52_CAM_STATE_TEST_PB_VA != 0u) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
 static inline int z52_cam_is_recording(void) {
 #ifdef Z52_CAM_STATE_HOST_HOOKS
     return z52_cam_host_is_recording();

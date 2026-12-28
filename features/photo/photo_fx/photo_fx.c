@@ -197,10 +197,11 @@ static int fx_lv_grade_frame(
         return 0;
     }
 
-    /* Photo LiveView only (shoot_mode == 0, disp_state <= 1, never collide with False Color) */
+    /* Photo LiveView only (shoot_mode == 0, disp_state <= 1, never in Playback/MoviePlay or False Color) */
     uint32_t shoot_mode = z52_cam_shoot_mode();
     uint32_t disp_state = z52_cam_disp_state();
-    if (shoot_mode != 0u || disp_state > 1u || z52_lv_pipe_fc_active()) {
+    int      in_pb      = z52_cam_is_playback_active();
+    if (shoot_mode != 0u || disp_state > 1u || in_pb || z52_lv_pipe_fc_active()) {
         if (task_submit) {
             fx_lv_reset_pair_state(st);
         }
@@ -209,7 +210,7 @@ static int fx_lv_grade_frame(
             if (!z52_lv_pipe_video_active()) {
                 z52_lv_pipe_note_bypass(Z52_LV_OWNER_PHOTO_FX, Z52_LV_BYPASS_WRONG_SHOOT_MODE);
             }
-        } else if (disp_state > 1u) {
+        } else if (disp_state > 1u || in_pb) {
             z52_lv_pipe_note_bypass(Z52_LV_OWNER_PHOTO_FX, Z52_LV_BYPASS_DISP_STATE);
         } else {
             z52_lv_pipe_note_bypass(Z52_LV_OWNER_PHOTO_FX, Z52_LV_BYPASS_FC_PRIORITY);

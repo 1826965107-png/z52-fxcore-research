@@ -484,6 +484,16 @@ static int lv_pipe_grade_frame(
         return 0;
     }
 
+    /* Never grade Playback / MoviePlay frames (including Live Photo SDR playback
+     * when shoot_mode == 1 with Video 3D LUT or False Color armed). */
+    if (z52_cam_is_playback_active()) {
+        z52_lv_pipe_note_bypass(owner, Z52_LV_BYPASS_DISP_STATE);
+        if (task_submit) {
+            lv_fc_reset_pair(cache);
+        }
+        return 0;
+    }
+
     /* Require active LiveView (disp_state <= 1) and Video shoot mode (1).
      * Exception for Video 3D LUT: while the menu OSD is open (disp_state == 2), the ISP
      * may still submit LiveView frames behind the menu overlay; grading those ISP-queue
