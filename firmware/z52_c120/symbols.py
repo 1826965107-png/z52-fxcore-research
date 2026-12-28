@@ -283,10 +283,7 @@ FW_FUNCS: dict[str, int] = {
 
     # PCNNP AI Subject Detection & CEVA-XM6 ELF loader verified ROM callees (--profile debug; Slots 78..79)
     "fw_pcnnp_load":                  0x40C9B680,  # PCNNP model DMA loader (steps 0..14)
-    "fw_pcnnp_dma":                   0x40CABFB8,  # NPU/DSP DMA copy (ch, dst, src, len)
-    "fw_pcnnp_dcache_clean":          0x40D30C4C,  # D-cache clean (va, len)
     "fw_xm6_elf_load":                0x40C92E64,  # CEVA-XM6 ELF loader (elf_rom, int_dst, ext_dst)
-    "fw_xm6_va_to_dram":              0x40CB8EE4,  # CEVA-XM6 VA -> A53 DRAM VA lookup (slot=0x60)
 }
 for _vbar_off in range(0, 0x800, 0x80):
     FW_FUNCS[f"fw_vbar_slot_{_vbar_off:03x}"] = STOCK_VBAR_VA + _vbar_off

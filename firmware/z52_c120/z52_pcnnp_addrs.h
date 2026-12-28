@@ -19,18 +19,22 @@
 /* PCNNP model descriptor and status tables. */
 #define FW_PCNNP_TABLE_VA           0x0A02813840ULL
 #define FW_PCNNP_TABLE_STRIDE       0x18u
-#define FW_PCNNP_STATUS_VA          0x0A02813930ULL
-#define FW_PCNNP_STATUS_STRIDE      0x14u
 #define FW_PCNNP_SLOT_COUNT         10u
-
-/* Runtime NPU DRAM pool and DMA channel configuration. */
-#define FW_PCNNP_NPU_BASE_PTR_VA    0x0A02FBD798ULL
-#define FW_PCNNP_NPU_CFG_PTR_VA     0x0A02FBD818ULL
 #define FW_PCNNP_LOADER_STEP_VA     0x0A02FBD820ULL
 #define FW_PCNNP_LOADER_STEP_DONE   15u
-#define FW_PCNNP_DMA_CH_TBL_PTR_VA  0x0A02C17010ULL
-#define FW_PCNNP_DMA_CH_INDEX       2u
-#define FW_PCNNP_DMA_CH_BIAS        0x1BFu
+
+/* C1.20 descriptor endpoints in slot order. Never follow a mutable RAM
+ * descriptor unless both endpoints match the signed-off ROM extent. */
+static inline int fw_pcnnp_rom_matches(uint32_t slot, uint64_t start, uint64_t end) {
+    static const uint32_t bounds[FW_PCNNP_SLOT_COUNT][2] = {
+        {0x42040000u, 0x42180000u}, {0x421B0000u, 0x421E0000u},
+        {0x421E0000u, 0x42230000u}, {0x42230000u, 0x42350000u},
+        {0x424D0000u, 0x425F0000u}, {0x42770000u, 0x42870000u},
+        {0x42870000u, 0x428A0000u}, {0x428A0000u, 0x428D0000u},
+        {0x42350000u, 0x424D0000u}, {0x425F0000u, 0x42770000u},
+    };
+    return slot < FW_PCNNP_SLOT_COUNT && start == bounds[slot][0] && end == bounds[slot][1];
+}
 
 /* PCNNP v2.01 binary header constants. */
 #define FW_PCNNP_MAGIC_LO           0x4E4E4350u
@@ -45,6 +49,15 @@
 #define FW_XM6_MMU_ENTRY_STRIDE     0x18u
 #define FW_XM6_DRAM_WIN_LO          0x0A01800000ULL
 #define FW_XM6_DRAM_WIN_HI          0x0A02800000ULL
+
+/* ELF2_AI .data.external and .data.external.clone (0x4F9B8 B each).
+ * XM6 crt0 (__init_data_sections) saves .data.external -> .data.external.clone
+ * on first boot (count == 0) and restores clone -> .data.external on every
+ * subsequent XM6 restart (e.g. Photo <-> Video switch without ELF reload). */
+#define FW_XM6_DATA_EXT_VA          0x421F0000u
+#define FW_XM6_DATA_EXT_CLONE_VA    0x42243A80u
+#define FW_XM6_DATA_EXT_BYTES       0x4F9B8u
+#define FW_XM6_CLONE_DELTA          (FW_XM6_DATA_EXT_CLONE_VA - FW_XM6_DATA_EXT_VA)
 
 /* Animal and Bird detection tables. */
 #define FW_XM6_ANIMAL_EFF_TH_VA     0x421F17A8u
@@ -63,12 +76,5 @@
 #define FW_XM6_VEHICLE_THRESH_VA    0x421FD3A8u
 #define FW_XM6_VEHICLE_THRESH_CNT   3u
 #define FW_XM6_VEHICLE_TBL_BYTES    44u
-
-/* Verified ROM function addresses. */
-#define FW_PCNNP_FN_LOAD            0x40C9B680ULL
-#define FW_PCNNP_FN_DMA             0x40CABFB8ULL
-#define FW_PCNNP_FN_DCACHE_CLEAN    0x40D30C4CULL
-#define FW_XM6_FN_ELF_LOAD          0x40C92E64ULL
-#define FW_XM6_FN_VA_TO_DRAM        0x40CB8EE4ULL
 
 #endif /* Z52_PCNNP_ADDRS_H */

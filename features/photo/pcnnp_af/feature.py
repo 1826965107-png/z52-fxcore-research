@@ -6,6 +6,7 @@ from pathlib import Path
 
 from z52patch.builder import ChoiceWidget, Feature, PageSpec, SettingSpec, Text
 from z52patch.hooks import HookSpec
+from z52patch.image import ROOT
 from z52patch.target import TargetProfile, load_target
 
 FEAT_DIR = Path(__file__).resolve().parent
@@ -16,17 +17,23 @@ class PcnnpAfFeature(Feature):
     domain = "photo"
     description = (
         "CEVA-XM6 AI subject-detection threshold tuning and SD PCNNP/Z8M1 "
-        "model verification with guarded loading (--profile debug)"
+        "read-only model verification (--profile debug)"
     )
     debug_only = True
     supported_targets = ("z52_c120",)
     required_capabilities = ("native_menu", "c120_pcnnp_af", "snor_settings")
     requires = ("gate",)
-    c_sources = (FEAT_DIR / "pcnnp_af.c",)
+    c_sources = (
+        FEAT_DIR / "pcnnp_af.c",
+        FEAT_DIR / "pcnnp_validate.c",
+        FEAT_DIR / "pcnnp_worker.c",
+        ROOT / "runtime" / "services" / "z52_crc32.c",
+    )
     include_dirs = (FEAT_DIR,)
     init_fn = "z52_pcnnp_init"
     tick_fn = "z52_pcnnp_tick"
-    ram_bytes = 512
+    ram_bytes = 5632  # state + aligned I/O and private verification task stack
+    ram_align = 64
 
     def settings(self) -> tuple[SettingSpec, ...]:
         return (
@@ -52,7 +59,7 @@ class PcnnpAfFeature(Feature):
                         Text("标准默认", "Stock"),
                         Text("高灵敏度 (弱光/小目标)", "High-Sens (Far/LowLight)"),
                         Text("减少误识别 (防误检)", "Strict (Anti-FalseLock)"),
-                        Text("SD 自定义模型 (标准阈值)", "SD Custom (Stock Th)"),
+                        Text("SD 模型校验 (只读)", "SD Check (Read Only)"),
                     ),
                     short_options=(
                         Text("标准", "STD"),
@@ -62,6 +69,7 @@ class PcnnpAfFeature(Feature):
                     ),
                     get_fn="z52_pcnnp_menu_get",
                     pick_fn="z52_pcnnp_menu_pick",
+                    get_short_label_fn="z52_pcnnp_short_label",
                     setting_key="pcnnp_af.mode",
                 ),
                 after_stock_row=9,
