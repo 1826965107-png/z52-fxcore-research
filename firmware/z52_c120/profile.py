@@ -46,6 +46,7 @@ Z52_C120_CAPABILITIES: frozenset[str] = frozenset(
         # Portable framework paths wired through TargetProfile in Batch 5
         "png_service",
         "native_menu",
+        "native_vg_gui",
         "resource_alloc",
         "loader_v3",
         "snor_settings",

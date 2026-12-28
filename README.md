@@ -211,8 +211,8 @@ Z52_CUSTOM_FIRMWARE/
 ├── runtime/                       第二层：相机端公共服务（Pure-RO，零 libc/libm，五子目录职责隔离）
 │   ├── core/                      z52_gate、z52_loader、z52_fwver、z52_ram.h、z52_mem.h
 │   ├── services/                  z52_persist、z52_fs/fs_replace、z52_settings、z52_card_cfg、z52_lut_io、z52_str
-│   ├── drivers/                   z52_lv_pipe/lut3d、z52_disp_va、z52_isp_mipu/still、z52_still、z52_hud、z52_osd、z52_png_service
-│   ├── ui/                        z52_menu_kit、z52_ui_kit、z52_ui_bars、z52_view_stack、widgets/*、z52_i18n.h
+│   ├── drivers/                   z52_lv_pipe/lut3d、z52_disp_va、z52_isp_mipu/still、z52_still、z52_hud、z52_osd、z52_png_service、z52_vg、z52_gui_object
+│   ├── ui/                        z52_menu_kit、z52_ui_kit、z52_ui_memory、z52_ui_draw、z52_view_stack、widgets/*、z52_i18n.h
 │   └── codecs/                    z52_cube_fit（photo/video）、z52_wav_io（按需链接，不依赖 ui/）
 ├── features/                      第三层：业务与调试功能策略（禁止裸地址、跨功能包含与绕过驱动直访状态）
 │   ├── __init__.py                ALL_FEATURES、PRESETS 与冲突/依赖解析

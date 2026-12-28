@@ -18,13 +18,20 @@
  * always use the active frame's exact config and navigation policy.
  */
 
-#define Z52_UI_BAR_NONE          0u
-#define Z52_UI_BAR_SEGMENTS      1u /* Cumulative rounded small blocks (0..value-1 lit) */
-#define Z52_UI_BAR_RADIO         2u /* Discrete rounded small blocks (active index 0..count-1 lit) */
-#define Z52_UI_BAR_TOGGLE        3u /* Stock Nikon right-aligned pill toggle switch (0=OFF, 1=ON) */
-#define Z52_UI_BAR_CHEVRON       4u /* Right-aligned '>' branch chevron for nested sub-page rows */
-#define Z52_UI_BAR_SEGMENTS_EDIT 5u /* Active-edit SEGMENTS bar with flanking '< >' adjustment arrows */
-#define Z52_UI_BAR_RADIO_EDIT    6u /* Active-edit RADIO bar with flanking '< >' adjustment arrows */
+/* Hardware-agnostic vector control kinds (rendered by z52_ui_draw -> z52_vg -> z52_gui_object) */
+#define Z52_UI_CTRL_NONE        0u
+#define Z52_UI_CTRL_SEGMENTS    1u /* Cumulative rounded segment blocks (value 0..count) */
+#define Z52_UI_CTRL_RADIO       2u /* Exclusive single-lit rounded segment (active index 0..count-1) */
+#define Z52_UI_CTRL_SLIDER      3u /* Continuous single-ended slider (min_val..max_val) */
+#define Z52_UI_CTRL_BIDIR       4u /* Bidirectional slider with center zero tick (min_val < 0 < max_val) */
+#define Z52_UI_CTRL_TOGGLE      5u /* Native-look rounded capsule pill toggle (0=OFF, 1=ON) */
+#define Z52_UI_CTRL_SUBPAGE     6u /* Single right-pointing branch chevron '>' */
+
+#define Z52_UI_CTRL_F_EDITING   (1u << 0) /* Active edit mode: flanking '< >' adjustment arrows */
+#define Z52_UI_CTRL_F_DISABLED  (1u << 1) /* Dimmed / non-interactive row */
+#define Z52_UI_CTRL_F_FOCUSED   (1u << 2) /* Highlighted yellow focus row (high-contrast ink) */
+#define Z52_UI_CTRL_F_AT_MIN    (1u << 3) /* Endpoint-clamped lower bound: dim left arrow */
+#define Z52_UI_CTRL_F_AT_MAX    (1u << 4) /* Endpoint-clamped upper bound: dim right arrow */
 
 /* Native adapter input-capability bitmask (computed per top page, never single-bool override) */
 #define Z52_UI_CAP_STAY_ON_PICK  (1u << 0) /* OK/Right/Touch stays on leaf page (0x6E2) */
@@ -33,12 +40,15 @@
 #define Z52_UI_CAP_EDIT          (1u << 3) /* Intercepts MENU(0x2AA)/UP/DOWN/L/R for staged edit */
 #define Z52_UI_CAP_READONLY      (1u << 4) /* Empty / all-disabled / InfoViewer: back & read only */
 
-typedef struct z52_ui_row_bar {
-    uint8_t mode;     /* Z52_UI_BAR_* */
-    uint8_t value;    /* SEGMENTS: filled count 0..count; RADIO: selected idx 0..count-1 */
-    uint8_t count;    /* Total adaptive block count (2..8) */
-    uint8_t disabled; /* 1 = dimmed inactive row */
-} z52_ui_row_bar_t;
+typedef struct z52_ui_control {
+    uint8_t kind;     /* Z52_UI_CTRL_* */
+    uint8_t flags;    /* Z52_UI_CTRL_F_* */
+    uint8_t count;    /* SEGMENTS / RADIO: total segments (2..8) */
+    uint8_t _pad;
+    int32_t value;    /* SEGMENTS: filled 0..count; RADIO: idx; TOGGLE: 0/1; SLIDER/BIDIR: current */
+    int32_t min_val;  /* SLIDER / BIDIR: lower bound */
+    int32_t max_val;  /* SLIDER / BIDIR: upper bound */
+} z52_ui_control_t;
 
 typedef struct z52_ui_view_snapshot {
     const char *title;           /* UTF-8 title or status banner override */
@@ -58,8 +68,17 @@ typedef struct z52_ui_view_snapshot {
         char *buf,
         uint32_t cap,
         const void *cfg);
+    /* Optional independent right-aligned value formatter for native leaf 0x4B19 column */
+    const char *(*format_row_value)(
+        const z52_view_stack_t *vs,
+        const z52_view_frame_t *frame,
+        uint32_t row,
+        uint32_t lang,
+        char *buf,
+        uint32_t cap,
+        const void *cfg);
     uint8_t (*is_row_disabled)(uint32_t row, const void *cfg);
-    uint8_t (*get_row_bar)(uint32_t row, const void *cfg, z52_ui_row_bar_t *out);
+    uint8_t (*get_row_control)(uint32_t row, const void *cfg, z52_ui_control_t *out);
     const void *row_cfg;
 } z52_ui_view_snapshot_t;
 
@@ -84,7 +103,6 @@ typedef struct z52_widget_choice {
     int                       (*on_pick)(uint32_t idx);
     const char               *(*get_short_label)(uint32_t idx);
     z52_bilingual_text_t        confirm_prompt; /* Optional: non-empty en triggers native 0x021 Yes/No popup */
-    const z52_ui_row_bar_t     *row_bars;       /* Optional: per-row adaptive block indicator descriptors */
 } z52_widget_choice_t;
 
 /* ---- 2. Multi-Row Parameter Panel Widget (7 declarative row kinds) ---- */

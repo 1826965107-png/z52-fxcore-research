@@ -1,5 +1,6 @@
 #include "z52_menu_kit.h"
 #include "z52_mem.h"
+#include "fw_platform_backend.h"
 
 #define Z52_FN(f) ((uint64_t)(uintptr_t)(f))
 
@@ -76,8 +77,18 @@ static void ensure_ui_pool_initialized(void) {
 
 /* ---- Bilingual UTF-8 (mode=4) Text Storage & Per-Script Font Binding ---- */
 
+static int is_allowed_font_slot(uint32_t slot) {
+    if (slot >= Z52_MENU_SLOT_FONT_FIRST && slot <= Z52_MENU_SLOT_FONT_LAST) {
+        return 1;
+    }
+    if (slot >= Z52_MM_TEXT_SLOT_LEAF_VAL_BASE && slot <= Z52_MM_TEXT_SLOT_LEAF_VAL_MAX) {
+        return 1;
+    }
+    return 0;
+}
+
 static void apply_font_record(uint32_t slot, uint32_t rec_idx, uint32_t base_style, uint32_t lang, int keep_size_align) {
-    if (slot < Z52_MENU_SLOT_FONT_FIRST || slot > Z52_MENU_SLOT_FONT_LAST || rec_idx >= 6u) {
+    if (!is_allowed_font_slot(slot) || rec_idx >= 6u) {
         return;
     }
     uint64_t cache = fw_font_cache();
@@ -217,6 +228,342 @@ void z52_menu_refresh_all_texts(void) {
     }
 }
 
+/* ---- Native GUI Overlay Object & Vector Draw Batch Lifecycle (Phase 3A-2, on-demand linked) ---- */
+
+#if defined(Z52_UI_MENU_USES_VG) && (Z52_UI_MENU_USES_VG != 0u)
+#  if !defined(Z52_UI_MENU_USES_POOL) || (Z52_UI_MENU_USES_POOL == 0u)
+#    error "Z52_UI_MENU_USES_VG requires Z52_UI_MENU_USES_POOL (ui_pool obj_block + draw_batch)"
+#  endif
+
+#include "z52_gui_object.h"
+#include "z52_ui_draw.h"
+
+_Static_assert(sizeof(z52_gui_mount_t) <= sizeof(((z52_ui_shared_ram_t *)0)->gui_mount_storage),
+               "gui_mount_storage must fit z52_gui_mount_t");
+
+static inline z52_gui_mount_t *z52_ui_gui_mount(void) {
+    return (z52_gui_mount_t *)(void *)&z52_ui_ram()->gui_mount_storage[0];
+}
+
+static int menu_vg_batch_acquire(void *ctx, uint64_t *out_token, const void **out_ptr, uint32_t *out_len) {
+    z52_ui_mem_t *mem = (z52_ui_mem_t *)ctx;
+    z52_ui_batch_handle_t bh = {0u, 0u};
+    if (z52_ui_mem_batch_acquire_read(mem, &bh, out_ptr, out_len, NULL) != Z52_UI_MEM_OK) {
+        return 0;
+    }
+    *out_token = ((uint64_t)bh.gen << 32u) | (uint64_t)bh.slot;
+    return 1;
+}
+
+static void menu_vg_batch_release(void *ctx, uint64_t token) {
+    z52_ui_mem_t *mem = (z52_ui_mem_t *)ctx;
+    z52_ui_batch_handle_t bh;
+    bh.slot = (uint32_t)(token & 0xFFFFFFFFULL);
+    bh.gen  = (uint32_t)(token >> 32u);
+    (void)z52_ui_mem_batch_release_read(mem, bh);
+}
+
+static void teardown_gui_overlay(int target_valid) {
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    z52_ui_mem_t *mem = z52_ui_mem();
+    z52_gui_mount_t *gm = z52_ui_gui_mount();
+    if (z52_ui_mem_is_valid(mem)) {
+        (void)z52_ui_mem_batch_unpublish(mem);
+    }
+    if (gm->magic != Z52_GUI_MOUNT_MAGIC || r->gui_handle_gen == 0u) {
+        return;
+    }
+    z52_gui_handle_t gh = { r->gui_handle_gen };
+    (void)z52_gui_obj_revoke(gm, gh);
+    int rc = z52_gui_obj_remove_and_reclaim(gm, gh, target_valid);
+    if (rc == Z52_GUI_OK) {
+        if (r->gui_obj_handle.gen != 0u && z52_ui_mem_is_valid(mem)) {
+            (void)z52_ui_mem_obj_release(mem, r->gui_obj_handle);
+        }
+        r->gui_obj_handle.slot = 0u;
+        r->gui_obj_handle.gen  = 0u;
+        r->gui_handle_gen      = 0u;
+    } else if (rc == Z52_GUI_ERR_QUARANTINED) {
+        if (r->gui_obj_handle.gen != 0u && z52_ui_mem_is_valid(mem)) {
+            (void)z52_ui_mem_obj_quarantine(mem, r->gui_obj_handle);
+        }
+        r->gui_obj_handle.slot = 0u;
+        r->gui_obj_handle.gen  = 0u;
+        r->gui_handle_gen      = 0u;
+    } else if (rc == Z52_GUI_ERR_BUSY) {
+        if (r->gui_obj_handle.gen != 0u && z52_ui_mem_is_valid(mem)) {
+            (void)z52_ui_mem_obj_retire(mem, r->gui_obj_handle);
+        }
+    }
+}
+
+static int ensure_gui_overlay_mounted(void *window, uint32_t page_id) {
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    z52_ui_mem_t *mem = z52_ui_mem();
+    z52_gui_mount_t *gm = z52_ui_gui_mount();
+    void *container = fw_be_win_list_container(window);
+    if (!window || !container || !z52_ui_mem_is_valid(mem)) {
+        return 0;
+    }
+    z52_gui_mount_init(gm);
+    if (gm->state == Z52_GUI_ST_MOUNTED &&
+        gm->window == window &&
+        gm->container == container &&
+        r->gui_handle_gen != 0u) {
+        return 1;
+    }
+    if (gm->state != Z52_GUI_ST_UNMOUNTED) {
+        teardown_gui_overlay(gm->window == window ? 1 : 0);
+        if (gm->state != Z52_GUI_ST_UNMOUNTED) {
+            return 0;
+        }
+    }
+
+    z52_ui_obj_handle_t obj_h = {0u, 0u};
+    void *obj_ptr = NULL;
+    uint32_t obj_sz = 0u;
+    if (z52_ui_mem_obj_acquire(mem, &obj_h, &obj_ptr, &obj_sz) != Z52_UI_MEM_OK) {
+        return 0;
+    }
+    z52_gui_batch_consumer_t consumer;
+    consumer.ctx     = mem;
+    consumer.acquire = menu_vg_batch_acquire;
+    consumer.release = menu_vg_batch_release;
+
+    z52_gui_handle_t gh = {0u};
+    int prc = z52_gui_obj_prepare(
+        gm, window, container, page_id, obj_ptr, obj_sz, NULL, &consumer, NULL, NULL, &gh);
+    if (prc != Z52_GUI_OK) {
+        (void)z52_ui_mem_obj_release(mem, obj_h);
+        return 0;
+    }
+
+    int mrc = z52_gui_obj_mount(gm, gh);
+    if (mrc != Z52_GUI_OK) {
+        if (gm->state == Z52_GUI_ST_UNMOUNTED) {
+            (void)z52_ui_mem_obj_release(mem, obj_h);
+        } else {
+            r->gui_obj_handle = obj_h;
+            r->gui_handle_gen = gh.mount_gen;
+            teardown_gui_overlay(1);
+        }
+        return 0;
+    }
+    r->gui_obj_handle = obj_h;
+    r->gui_handle_gen = gh.mount_gen;
+    return 1;
+}
+
+static void teardown_gui_overlay_for_window(void *window) {
+    z52_gui_mount_t *gm = z52_ui_gui_mount();
+    if (gm->magic == Z52_GUI_MOUNT_MAGIC && gm->window == window && window != NULL) {
+        teardown_gui_overlay(1);
+    }
+}
+
+static void reset_gui_fault_for_new_page(void) {
+    z52_gui_mount_t *gm = z52_ui_gui_mount();
+    if (gm->magic == Z52_GUI_MOUNT_MAGIC && gm->state == Z52_GUI_ST_UNMOUNTED) {
+        gm->fault_latched = 0u;
+    }
+}
+
+static void mark_list_container_dirty(void *window) {
+    void *container = fw_be_win_list_container(window);
+    if (container) {
+        (void)fw_gui_container_mark_dirty(container, 1u);
+    }
+}
+
+static void sync_leaf_layout_and_vg(
+    void *window, const z52_menu_entry_t *entry, const z52_ui_view_snapshot_t *snap, uint32_t cursor) {
+    if (!window || !entry || !snap) return;
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    z52_ui_mem_t *mem = z52_ui_mem();
+    z52_gui_mount_t *gm = z52_ui_gui_mount();
+    uint32_t visible = (snap->row_count <= entry->capacity) ? (uint32_t)snap->row_count : entry->capacity;
+
+    if (!snap->get_row_control && !snap->format_row_value) {
+        int had_vg = (gm->magic == Z52_GUI_MOUNT_MAGIC && gm->state == Z52_GUI_ST_MOUNTED);
+        if (z52_ui_mem_is_valid(mem)) {
+            (void)z52_ui_mem_batch_unpublish(mem);
+        }
+        if (had_vg && gm->native_obj) {
+            fw_be_gui_obj_mark_dirty(gm->native_obj, 0u);
+            mark_list_container_dirty(window);
+        }
+        /* Hide any inherited 0x4B19 right-value widgets and restore full row label text width
+         * when a non-VG child page (e.g. List/FilePicker) shares the native sub-page window. */
+        for (uint32_t i = 0u; i < visible; i++) {
+            void *val_w = fw_row_value(window, entry->opt_item_base + i, FW_MENU_VALUE_WIDGET);
+            if (val_w) {
+                fw_widget_show(val_w, 0u);
+            }
+            void *row_w = fw_widget_find(entry->opt_item_base + i, (uint8_t *)window + 0x18);
+            if (row_w) {
+                int16_t raw_rr[4] = {0, 0, 0, 0};
+                int16_t lbl_r[4]  = {0, 0, 0, 0};
+                fw_be_widget_get_rect(row_w, raw_rr);
+                fw_be_widget_get_text_rect(row_w, lbl_r);
+                int16_t full_x1 = (int16_t)(raw_rr[2] - 16);
+                if (raw_rr[2] > raw_rr[0] + 48 && full_x1 > lbl_r[0] + 32 && lbl_r[2] < full_x1) {
+                    lbl_r[2] = full_x1;
+                    fw_be_widget_set_text_rect(row_w, lbl_r);
+                }
+            }
+        }
+        return;
+    }
+
+    /* Fault-latch recovery (03a2_graphics.md): if a previous draw latched a VG error,
+     * revoke & remove the faulted overlay on this GUI dispatch and refresh the affected
+     * container background while keeping text, values, layout, and input 100% intact. */
+    int fault_stopped = (gm->magic == Z52_GUI_MOUNT_MAGIC && gm->fault_latched != 0u);
+    if (fault_stopped && gm->state != Z52_GUI_ST_UNMOUNTED) {
+        teardown_gui_overlay(gm->window == window ? 1 : 0);
+    }
+
+    int mounted = 0;
+    if (!fault_stopped && snap->get_row_control) {
+        mounted = ensure_gui_overlay_mounted(window, k_sub_page_id[entry->sub_domain]);
+    } else if (z52_ui_mem_is_valid(mem)) {
+        (void)z52_ui_mem_batch_unpublish(mem);
+    }
+
+    const z52_view_stack_t *vs = z52_ui_view_stack();
+    const z52_view_frame_t *top = z52_view_current(vs);
+    uint32_t page_gen = top ? top->page_gen : 0u;
+
+    z52_ui_batch_handle_t bh = {0u, 0u};
+    void *bptr = NULL;
+    uint32_t bcap = 0u;
+    int has_batch = 0;
+    z52_vg_builder_t builder;
+    if (mounted && snap->get_row_control && z52_ui_mem_is_valid(mem)) {
+        int brc = z52_ui_mem_batch_begin_write(mem, &bh, &bptr, &bcap);
+        if (brc == Z52_UI_MEM_OK) {
+            r->gui_batch_seq++;
+            if (r->gui_batch_seq == 0u) r->gui_batch_seq = 1u;
+            if (z52_vg_builder_begin(&builder, bptr, bcap, r->gui_batch_seq, r->gui_handle_gen, page_gen, NULL) == Z52_VG_OK) {
+                has_batch = 1;
+            } else {
+                (void)z52_ui_mem_batch_discard(mem, bh, bcap + 1u);
+                (void)z52_ui_mem_batch_unpublish(mem);
+                mark_list_container_dirty(window);
+            }
+        } else {
+            /* All draw batches busy (fast dial turn): withdraw stale graphics & refresh native rows */
+            (void)z52_ui_mem_batch_unpublish(mem);
+            mark_list_container_dirty(window);
+        }
+    }
+
+    z52_vg_rect_t union_bounds = { 0, 0, 0, 0 };
+    int has_bounds = 0;
+    uint32_t lang = r->active_lang;
+
+    for (uint32_t i = 0u; i < visible; i++) {
+        void *row_w = fw_widget_find(entry->opt_item_base + i, (uint8_t *)window + 0x18);
+        if (!row_w) continue;
+
+        int16_t raw_rr[4] = {0, 0, 0, 0};
+        fw_be_widget_get_rect(row_w, raw_rr);
+        z52_vg_rect_t row_rect = { raw_rr[0], raw_rr[1], raw_rr[2], raw_rr[3] };
+        if (z52_vg_rect_is_empty(&row_rect)) continue;
+
+        z52_ui_control_t ctrl;
+        z52_mem_zero(&ctrl, sizeof(ctrl));
+        int has_ctrl = (snap->get_row_control && snap->get_row_control(i, snap->row_cfg, &ctrl) &&
+                        ctrl.kind != Z52_UI_CTRL_NONE);
+
+        const char *val_txt = "";
+        int has_val_slot = (snap->format_row_value != NULL &&
+                            entry->val_slot_count > 0u &&
+                            i < (uint32_t)entry->val_slot_count);
+        if (has_val_slot) {
+            val_txt = snap->format_row_value(vs, top, i, lang, r->leaf_val_buf, sizeof(r->leaf_val_buf), snap->row_cfg);
+            if (!val_txt) val_txt = "";
+        }
+        int show_val = (has_val_slot && val_txt[0] != '\0');
+
+        z52_ui_row_layout_t lay;
+        z52_ui_draw_compute_row_layout(&row_rect, has_ctrl ? ctrl.kind : Z52_UI_CTRL_NONE, show_val, &lay);
+
+        void *val_w = fw_row_value(window, entry->opt_item_base + i, FW_MENU_VALUE_WIDGET);
+        if (val_w) {
+            if (show_val && !z52_vg_rect_is_empty(&lay.val_rect)) {
+                uint32_t vslot = (uint32_t)entry->val_slot_base + i;
+                z52_menu_set_value(val_txt, vslot);
+                int16_t cur_vr[4] = {0, 0, 0, 0};
+                fw_be_widget_get_rect(val_w, cur_vr);
+                int16_t new_vr[4] = {
+                    lay.val_rect.x0,
+                    (cur_vr[3] > cur_vr[1]) ? cur_vr[1] : lay.val_rect.y0,
+                    lay.val_rect.x1,
+                    (cur_vr[3] > cur_vr[1]) ? cur_vr[3] : lay.val_rect.y1,
+                };
+                fw_be_widget_set_rect_full(val_w, new_vr);
+                fw_widget_set_align(val_w, FW_WIDGET_ALIGN_RIGHT);
+                z52_menu_bind_utf8(val_w, vslot);
+                fw_widget_show(val_w, 1u);
+            } else {
+                fw_widget_show(val_w, 0u);
+            }
+        }
+
+        /* Synchronize left label text rect (+0xC0) to current column budget (both clamp & restore) */
+        {
+            int16_t lbl_r[4] = {0, 0, 0, 0};
+            fw_be_widget_get_text_rect(row_w, lbl_r);
+            int16_t target_x1 = (has_ctrl || show_val) ? lay.label_max_x : (int16_t)(row_rect.x1 - 16);
+            if (target_x1 > (int16_t)(row_rect.x1 - 12)) {
+                target_x1 = (int16_t)(row_rect.x1 - 12);
+            }
+            if (target_x1 > lbl_r[0] + 32 && lbl_r[2] != target_x1) {
+                lbl_r[2] = target_x1;
+                fw_be_widget_set_text_rect(row_w, lbl_r);
+            }
+        }
+
+        if (has_ctrl && has_batch) {
+            if (!snap->all_disabled && i == cursor) {
+                ctrl.flags |= Z52_UI_CTRL_F_FOCUSED;
+            }
+            (void)z52_ui_draw_emit_control(&builder, &lay.ctrl_rect, &ctrl);
+            z52_vg_rect_union(&union_bounds, &has_bounds, &lay.ctrl_rect);
+        }
+    }
+
+    if (has_batch) {
+        uint32_t used_b = 0u, needed_b = 0u;
+        if (z52_vg_builder_finish(&builder, &used_b, &needed_b) == Z52_VG_OK) {
+            if (z52_ui_mem_batch_publish(mem, bh, used_b, r->gui_batch_seq) == Z52_UI_MEM_OK) {
+                z52_gui_handle_t gh = { r->gui_handle_gen };
+                if (z52_gui_obj_notify_batch(gm, gh, has_bounds ? &union_bounds : NULL) == Z52_GUI_ERR_FAULT) {
+                    teardown_gui_overlay(1);
+                }
+            }
+        } else {
+            /* Command overflow: discard incomplete batch, record required bytes, refresh native rows */
+            (void)z52_ui_mem_batch_discard(mem, bh, needed_b);
+            (void)z52_ui_mem_batch_unpublish(mem);
+            mark_list_container_dirty(window);
+        }
+    }
+}
+
+#else
+
+static inline void teardown_gui_overlay(int target_valid) { (void)target_valid; }
+static inline void teardown_gui_overlay_for_window(void *window) { (void)window; }
+static inline void reset_gui_fault_for_new_page(void) {}
+static inline void sync_leaf_layout_and_vg(
+    void *window, const z52_menu_entry_t *entry, const z52_ui_view_snapshot_t *snap, uint32_t cursor) {
+    (void)window; (void)entry; (void)snap; (void)cursor;
+}
+
+#endif /* Z52_UI_MENU_USES_VG */
+
 /* ---- Native Sub-Page Descriptor & Capability-Driven Event Table Selection ---- */
 
 __attribute__((noinline)) static void set_sub_descriptor_for(
@@ -347,7 +694,7 @@ static void bind_target_rows(void *window, uint32_t target, int do_refresh) {
 
 static uint64_t z52_menu_parent_entry(
     void *window, uint32_t target, uint64_t (*stock_entry)(void *), uint32_t unhide_custom) {
-    z52_ui_ram()->bar_active = 0u;
+    teardown_gui_overlay(0);
     z52_menu_state()->video_entry_cnt++;
     z52_menu_refresh_all_texts();
     uint64_t ret = stock_entry ? stock_entry(window) : 0ULL;
@@ -369,7 +716,7 @@ static uint64_t z52_menu_parent_entry(
 
 static uint64_t z52_menu_parent_refresh(
     void *window, uint32_t target, uint64_t (*stock_refresh)(void *)) {
-    z52_ui_ram()->bar_active = 0u;
+    teardown_gui_overlay(0);
     uint64_t ret = stock_refresh ? stock_refresh(window) : 0ULL;
     z52_menu_state()->video_refresh_cnt++;
     bind_target_rows(window, target, 1);
@@ -521,6 +868,7 @@ static void redraw_active_subpage(void *window, const z52_menu_entry_t *entry, c
         fw_menu_highlight(window, cur, 1u);
     }
     fw_menu_layout_rows(window);
+    sync_leaf_layout_and_vg(window, entry, snap, cur);
     fw_menu_layout_view(window);
     fw_menu_scroll_cursor(window);
     fw_menu_scrollbar(window);
@@ -538,9 +886,10 @@ static uint64_t z52_menu_sub_entry_domain(
     void *window, uint32_t sub_domain, uint64_t (*stock_entry)(void *)) {
     int idx = find_active_custom_item_in_domain(sub_domain);
     if (idx < 0) {
-        z52_ui_ram()->bar_active = 0u;
+        teardown_gui_overlay(0);
         return stock_entry ? stock_entry(window) : 0ULL;
     }
+    ensure_ui_pool_initialized();
     const z52_menu_entry_t *entry = &k_z52_menu_entries[(uint32_t)idx];
     z52_menu_state()->sub_entry_cnt++;
 
@@ -552,7 +901,7 @@ static uint64_t z52_menu_sub_entry_domain(
     z52_ui_view_snapshot_t snap;
     if (!z52_widget_build_top_snapshot(vs, lang, &snap)) {
         /* Root push failed (e.g. pool OOM) -> abort sub-page entry cleanly back to parent */
-        r->bar_active = 0u;
+        teardown_gui_overlay(0);
         fw_menu_goto_page(0x6E3u);
         return 0ULL;
     }
@@ -568,11 +917,24 @@ static uint64_t z52_menu_sub_entry_domain(
         1u
     );
     render_view_snapshot(window, entry, &snap, 1);
-    if (snap.get_row_bar) {
-        r->bar_item_idx = (uint8_t)idx;
-        r->bar_active   = 1u;
-    } else {
-        r->bar_active   = 0u;
+
+    /* For pages with leaf 0x4B19 values or OpenVG controls, run layout_rows/layout_view now,
+     * shift 0x4B19 left, mount the single GUI overlay object & publish initial VG batch, then set
+     * PageDesc bit 25 so 0x403B8B84 does not overwrite our 0x4B19 rects right before initial draw. */
+    if (snap.get_row_control != NULL || snap.format_row_value != NULL) {
+        uint32_t visible = (snap.row_count <= entry->capacity) ? (uint32_t)snap.row_count : entry->capacity;
+        uint32_t cur = (visible > 0u && snap.cursor < visible) ? (uint32_t)snap.cursor : 0u;
+        if (visible > 0u && !snap.all_disabled && snap.is_row_disabled &&
+            snap.is_row_disabled(cur, snap.row_cfg)) {
+            cur = find_first_enabled_row(&snap, visible);
+        }
+        fw_menu_layout_rows(window);
+        reset_gui_fault_for_new_page();
+        sync_leaf_layout_and_vg(window, entry, &snap, cur);
+        fw_menu_layout_view(window);
+        *(volatile uint64_t *)(uintptr_t)(k_sub_page_va[entry->sub_domain] + 0x00ULL) =
+            FW_SUB_HDR_CLEAN_LIST | FW_SUB_HDR_SKIP_AUTO_LAYOUT;
+        z52_mem_wmb();
     }
     return 0ULL;
 }
@@ -581,9 +943,14 @@ static uint64_t z52_menu_sub_entry_domain(
 
 static uint64_t z52_menu_sub_exit_domain(
     void *window, uint32_t sub_domain, uint64_t (*stock_exit)(void *)) {
+    /* Unconditionally detach any active overlay mounted on this window BEFORE win_teardown runs,
+     * even if the page descriptor was already restored to stock. */
+    teardown_gui_overlay_for_window(window);
     if (find_active_custom_item_in_domain(sub_domain) >= 0) {
-        z52_ui_shared_ram_t *r = z52_ui_ram();
-        r->bar_active = 0u;
+        teardown_gui_overlay(1);
+        *(volatile uint64_t *)(uintptr_t)(k_sub_page_va[sub_domain] + 0x00ULL) = FW_SUB_HDR_CLEAN_LIST;
+        z52_mem_wmb();
+
         /* When transitioning into our own 0x021 confirm dialog, keep ViewStack alive until Yes/No returns.
          * On all other exits (parent return, half-press, lever, PLAY, MENU), unwind & zero page_arena! */
         if (!z52_ui_confirm_is_active()) {
@@ -597,8 +964,7 @@ static uint64_t z52_menu_sub_exit_domain(
 }
 
 uint64_t z52_menu_app_on_stop(void) {
-    z52_ui_shared_ram_t *r = z52_ui_ram();
-    r->bar_active = 0u;
+    teardown_gui_overlay(0);
     if (z52_ui_confirm_is_active()) {
         z52_ui_confirm_clear();
 #ifdef Z52_CONFIRM_DESC_VA
@@ -616,7 +982,7 @@ uint64_t z52_menu_app_on_stop(void) {
 /* Restore stock Video sub-page 0x114 descriptor if the stock row is ever opened */
 void z52_menu_restore_stock_sub(struct z52_nav *n) {
     (void)n;
-    z52_ui_ram()->bar_active = 0u;
+    teardown_gui_overlay(0);
     z52_menu_state()->active_custom_idx = 0xFFFFFFFFu;
     z52_view_stack_t *vs = z52_ui_view_stack();
     if (vs->magic == Z52_VIEW_STACK_MAGIC && vs->depth > 0u) {
@@ -668,7 +1034,7 @@ static void z52_menu_open_custom(uint32_t item_idx) {
     z52_view_stack_init(vs, (uint8_t)entry->sub_domain, drv, mgen, (uint8_t)lang);
     z52_view_stack_attach_mem(vs, z52_ui_mem());
     if (z52_view_push(vs, entry->root_binding, item_idx) != Z52_VIEW_OK) {
-        r->bar_active = 0u;
+        teardown_gui_overlay(0);
         /* Point descriptor at safe minimal entry so sub_entry aborts cleanly back to parent */
         set_sub_descriptor_for(
             entry->sub_domain,
@@ -684,7 +1050,7 @@ static void z52_menu_open_custom(uint32_t item_idx) {
     z52_ui_view_snapshot_t snap;
     if (!z52_widget_build_top_snapshot(vs, lang, &snap)) {
         z52_view_reset(vs, Z52_VIEW_RESET_NORMAL);
-        r->bar_active = 0u;
+        teardown_gui_overlay(0);
         set_sub_descriptor_for(
             entry->sub_domain,
             (uint64_t)(uintptr_t)select_sub_elements(entry->has_subtitle),
@@ -715,12 +1081,6 @@ static void z52_menu_open_custom(uint32_t item_idx) {
             ? snap.format_row(vs, top, i, lang, r->row_buf, sizeof(r->row_buf), snap.row_cfg)
             : "";
         z52_menu_set_label(lbl, entry->row_slot_base + i);
-    }
-    if (snap.get_row_bar) {
-        r->bar_item_idx = (uint8_t)item_idx;
-        r->bar_active   = 1u;
-    } else {
-        r->bar_active   = 0u;
     }
 }
 
@@ -851,7 +1211,6 @@ static void dispatch_subpage_fw_event(struct z52_nav *n, uint32_t fw_evt, int16_
                 }
                 snap.cursor = (uint16_t)fb;
             }
-            z52_ui_ram()->bar_active = snap.get_row_bar ? 1u : 0u;
             redraw_active_subpage(n->window, entry, &snap);
         }
     }
@@ -861,7 +1220,7 @@ static void dispatch_subpage_fw_event(struct z52_nav *n, uint32_t fw_evt, int16_
 /* ---- Native Yes/No Confirmation Popup Adapter (Page 0x021) ---- */
 
 uint64_t z52_menu_confirm_entry(void *window) {
-    z52_ui_ram()->bar_active = 0u;
+    teardown_gui_overlay(0);
     if (!z52_ui_confirm_is_active()) {
         return fw_confirm_entry(window);
     }
@@ -1123,27 +1482,4 @@ void z52_menu_panel_right_custom(struct z52_nav *n) {
 
 void z52_menu_panel_ok_custom(struct z52_nav *n) {
     z52_menu_panel_activate(n, Z52_FW_EVT_OK);
-}
-
-int z52_menu_query_row_bar(uint32_t row, z52_ui_row_bar_t *out) {
-    if (!out) {
-        return 0;
-    }
-    const z52_ui_shared_ram_t *r = z52_ui_ram();
-    if (!r->bar_active || r->bar_item_idx >= Z52_MENU_ITEM_COUNT) {
-        return 0;
-    }
-    const z52_menu_entry_t *entry = &k_z52_menu_entries[r->bar_item_idx];
-    if (find_active_custom_item_in_domain(entry->sub_domain) != (int)r->bar_item_idx) {
-        return 0;
-    }
-    const z52_view_stack_t *vs = z52_ui_view_stack();
-    z52_ui_view_snapshot_t snap;
-    if (!z52_widget_build_top_snapshot(vs, r->active_lang, &snap) || !snap.get_row_bar) {
-        return 0;
-    }
-    if (row >= snap.row_count) {
-        return 0;
-    }
-    return snap.get_row_bar(row, snap.row_cfg, out) ? 1 : 0;
 }

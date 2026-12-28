@@ -92,6 +92,8 @@ class TargetBudgets:
     menu_max_options: int
     loader_max_slots: int
     loader_max_ticks: int
+    text_slot_leaf_val_base: int = 274
+    text_slot_leaf_val_max: int = 299
     patch_ext_ram_code_va: int = 0
     patch_ext_ram_va: int = 0
     patch_ext_ram_size: int = 0
@@ -148,6 +150,14 @@ class TargetBudgets:
         if self.text_slot_max < self.text_slot_item_base - 1:
             raise ValueError(
                 f"Invalid text slot budget: max {self.text_slot_max} < base {self.text_slot_item_base}"
+            )
+        if self.text_slot_leaf_val_max < self.text_slot_leaf_val_base:
+            raise ValueError(
+                f"Invalid leaf value text slot budget: max {self.text_slot_leaf_val_max} < base {self.text_slot_leaf_val_base}"
+            )
+        if self.text_slot_leaf_val_base <= self.text_slot_max:
+            raise ValueError(
+                f"Leaf value text slot base {self.text_slot_leaf_val_base} overlaps item pool max {self.text_slot_max}"
             )
         if self.loader_max_slots <= 0 or self.loader_max_ticks <= 0:
             raise ValueError("Loader slot/tick budgets must be positive")
@@ -209,6 +219,10 @@ class TargetBudgets:
     def text_slot_item_capacity(self) -> int:
         return max(0, self.text_slot_max - self.text_slot_item_base + 1)
 
+    @property
+    def text_slot_leaf_val_capacity(self) -> int:
+        return max(0, self.text_slot_leaf_val_max - self.text_slot_leaf_val_base + 1)
+
     def to_manifest_dict(self) -> dict[str, object]:
         return {
             "cave_code_start": hex(self.cave_code_start),
@@ -223,6 +237,9 @@ class TargetBudgets:
             "text_slot_item_base": self.text_slot_item_base,
             "text_slot_max": self.text_slot_max,
             "text_slot_item_capacity": self.text_slot_item_capacity,
+            "text_slot_leaf_val_base": self.text_slot_leaf_val_base,
+            "text_slot_leaf_val_max": self.text_slot_leaf_val_max,
+            "text_slot_leaf_val_capacity": self.text_slot_leaf_val_capacity,
             "view_stack_max_depth": self.view_stack_max_depth,
             "ui_pool_size": self.ui_pool_size,
             "ui_pool_partitions": {

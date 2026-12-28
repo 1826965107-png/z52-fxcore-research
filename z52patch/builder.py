@@ -320,6 +320,8 @@ def write_memory_map_header(target: TargetProfile, out_h: Path) -> Path:
         f"#define Z52_MM_UI_POOL_PAGE_ARENA_SIZE {b.ui_pool_page_arena_size:#x}u",
         f"#define Z52_MM_UI_POOL_OBJ_BLOCK_SIZE  {b.ui_pool_obj_block_size:#x}u",
         f"#define Z52_MM_UI_POOL_DRAW_BATCH_SIZE {b.ui_pool_draw_batch_size:#x}u",
+        f"#define Z52_MM_TEXT_SLOT_LEAF_VAL_BASE {b.text_slot_leaf_val_base}u",
+        f"#define Z52_MM_TEXT_SLOT_LEAF_VAL_MAX  {b.text_slot_leaf_val_max}u",
         f"#define Z52_MM_LUT_POOL_VA            {b.lut_pool_va:#x}ULL",
         f"#define Z52_MM_LUT_POOL_SIZE          {b.lut_pool_size:#x}u",
         f"#define Z52_MM_QSD_MAILBOX_VA         {b.qsd_mailbox_va:#x}ULL",

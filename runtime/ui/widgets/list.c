@@ -99,10 +99,11 @@ static void list_build_snapshot(
     out->input_caps      = caps;
     out->show_chevrons   = 0u;
     out->all_disabled    = (cnt == 0u) ? 1u : 0u;
-    out->format_row      = list_format_row;
-    out->is_row_disabled = NULL;
-    out->get_row_bar     = NULL;
-    out->row_cfg         = cfg;
+    out->format_row       = list_format_row;
+    out->format_row_value = NULL;
+    out->is_row_disabled  = NULL;
+    out->get_row_control  = NULL;
+    out->row_cfg          = cfg;
 }
 
 const char *z52_widget_list_parent_value(const void *cfg, uint32_t lang, char *buf, uint32_t cap) {

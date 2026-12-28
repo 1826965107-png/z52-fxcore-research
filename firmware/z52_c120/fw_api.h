@@ -18,7 +18,8 @@
  * Never use 0x0F2D (0x0A03EA23FC) or 0x0F2E (0x0A03EA2400) — they are u32 video items. */
 
 /* ---- Native Menus & Domain-Isolated Leaf Sub-pages ---- */
-#define FW_SUB_HDR_CLEAN_LIST     0x80001008ULL   /* Full-height sidebar list layout */
+#define FW_SUB_HDR_CLEAN_LIST       0x80001008ULL   /* Full-height sidebar list layout */
+#define FW_SUB_HDR_SKIP_AUTO_LAYOUT 0x02000000ULL   /* PageDesc+0x00 bit 25: adapter owns layout_rows/layout_view */
 
 #define FW_MENU_TITLE_WIDGET      0x07FBu
 #define FW_MENU_SUBTITLE_WIDGET   0x06A2u         /* Frame size/frame rate (0x113) subtitle */
@@ -129,6 +130,36 @@ extern void     fw_widget_set_enabled(void *widget, uint32_t enabled);
 extern void     fw_widget_set_align(void *widget, uint32_t align);
 extern void     fw_widget_set_fg(void *widget, uint32_t idx, uint32_t color);
 extern void     fw_widget_set_bg(void *widget, uint32_t idx, uint32_t color);
+extern uint32_t fw_widget_set_rect(void *widget, const int16_t rect_xyxy[4]);
+extern void     fw_widget_get_rect(void *widget, int16_t out_rect_xyxy[4]);
+
+/* Native GUI container list & GRAPHIC-task synchronous OpenVG IPC wrappers (G1/C4 verified) */
+typedef struct fw_vg_fill_req {
+    int32_t  x;
+    int32_t  y;
+    int32_t  w;
+    int32_t  h;
+    uint32_t color_rgba; /* 0xRRGGBBAA */
+    int32_t  radius;     /* corner radius in px (0 = sharp rect, 2*r <= min(w,h)) */
+    uint32_t blend_a;    /* 0 = default SRC_OVER */
+    uint32_t blend_b;    /* 0 = default */
+} fw_vg_fill_req_t;
+
+_Static_assert(sizeof(fw_vg_fill_req_t) == 32u, "fw_vg_fill_req_t must be 32 bytes");
+
+/* fw_vg_get_surface_info(2, &val64) writes 8-byte ((h << 16) | w) via str x9, [x8]! */
+extern void     fw_vg_get_surface_info(uint32_t kind, uint64_t *out);
+extern void     fw_vg_finish(void);
+extern void     fw_vg_set_scissor_tl(const int16_t *rect_xyxy);
+extern void     fw_vg_fill_rect_tl(const fw_vg_fill_req_t *req);
+extern void     fw_vg_stroke_rect_tl(
+    int32_t x, int32_t y, int32_t w, int32_t h,
+    uint32_t color_rgba, int32_t stroke_w, int32_t radius);
+extern void     fw_vg_clear_rect_tl(const fw_vg_fill_req_t *req);
+extern void     fw_gui_container_add(void *container, void *obj);
+extern uint32_t fw_gui_container_remove(void *container, void *obj);
+extern void     fw_gui_container_find_node(void *container, void *obj, void **out_node);
+extern uint32_t fw_gui_container_mark_dirty(void *container, uint32_t dirty);
 
 /* Widget text horizontal alignment codes (0x40336D10 -> table 0x4297CF10: {1,0,2,3}) */
 #define FW_WIDGET_ALIGN_CENTER    0u

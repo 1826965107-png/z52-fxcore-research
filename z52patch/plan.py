@@ -172,7 +172,7 @@ class PlannedMenuItem:
     deepest_path: tuple[str, ...] = ()
     reachable_kinds: tuple[str, ...] = ()
     reachable_pages: tuple[str, ...] = ()
-    uses_bars: bool = False
+    uses_vg: bool = False
     uses_ui_pool: bool = False
     page_arena_peak_bytes: int = 0
     page_arena_peak_path: tuple[str, ...] = ()
@@ -185,7 +185,7 @@ class PlannedMenuItem:
             "capacity": self.capacity,
             "row_slot_pool": self.row_slot_pool,
             "row_slot_base": self.row_slot_base,
-            "uses_bars": self.uses_bars,
+            "uses_vg": self.uses_vg,
             "uses_ui_pool": self.uses_ui_pool,
             "id": pspec.id,
             "title": pspec.title.en,
@@ -777,18 +777,26 @@ def _stage_allocate_resources(
     ]
     max_menu_depth = max((a.max_depth for a in analyses), default=0)
 
-    # Compute static GUI pool bounds across all ui_pool consumers
+    # Compute static GUI pool bounds across all ui_pool consumers (including VG control menus when patch_ext is open)
+    has_gate = any(bool(getattr(f, "resident_core", False)) for f in active_for_hooks_png)
+    allow_patch_ext = allow_ext_ram and (mode == "dynamic" or has_gate)
+
     b = target.budgets
     pool_consumers = tuple(
         f"{owner}:{spec.id}"
         for (owner, spec), ana in zip(menu_pairs, analyses, strict=True)
-        if ana.uses_ui_pool
+        if ana.uses_ui_pool or ana.uses_vg
     )
     uses_ui_pool = bool(pool_consumers)
+    if uses_ui_pool and not allow_patch_ext:
+        raise ValueError(
+            f"GUI ui_pool required by {', '.join(pool_consumers)} needs 'patch_ext' RAM "
+            f"(mode={mode!r} without resident 'gate' cannot zero patch_ext on cold/warm boot)"
+        )
     page_arena_bound = 0
     page_arena_peak_path: tuple[str, ...] = ()
     for ana in analyses:
-        if ana.uses_ui_pool and ana.page_arena_peak_bytes > page_arena_bound:
+        if (ana.uses_ui_pool or ana.uses_vg) and ana.page_arena_peak_bytes > page_arena_bound:
             page_arena_bound = ana.page_arena_peak_bytes
             page_arena_peak_path = ana.page_arena_peak_path
     obj_block_bound = UI_POOL_OBJ_BLOCK_STATIC_BOUND if uses_ui_pool else 0
@@ -815,8 +823,6 @@ def _stage_allocate_resources(
             )
 
     # 3b. Allocate RAM arenas ONCE (static mode opens patch_ext only when gate provides cold/warm early-reset zeroing)
-    has_gate = any(bool(getattr(f, "resident_core", False)) for f in active_for_hooks_png)
-    allow_patch_ext = allow_ext_ram and (mode == "dynamic" or has_gate)
     ram = RamAllocator.from_target(
         target,
         allow_ext=allow_ext_ram,
@@ -910,8 +916,8 @@ def _stage_allocate_resources(
                     deepest_path=ana.deepest_path,
                     reachable_kinds=ana.reachable_kinds,
                     reachable_pages=ana.reachable_pages,
-                    uses_bars=ana.uses_bars,
-                    uses_ui_pool=ana.uses_ui_pool,
+                    uses_vg=ana.uses_vg,
+                    uses_ui_pool=ana.uses_ui_pool or ana.uses_vg,
                     page_arena_peak_bytes=ana.page_arena_peak_bytes,
                     page_arena_peak_path=ana.page_arena_peak_path,
                 )
@@ -1021,11 +1027,13 @@ def _stage_collect_sources(
                         owner_tag,
                         f"Linked into {target_label} for reachable '{kind}' widget",
                     )
-        has_bars = any(m.uses_bars for m in planned_menus)
+        has_vg = any(m.uses_vg for m in planned_menus)
         _add_linked(RUNTIME_SERVICES_DIR / "z52_str.c", "str_service", f"Linked into {target_label} for UTF-8 string/name helpers")
         _add_linked(RUNTIME_UI_DIR / "z52_ui_kit.c", "ui_kit", f"Linked into {target_label} for UTF-8 UI helpers")
-        if has_bars:
-            _add_linked(RUNTIME_UI_DIR / "z52_ui_bars.c", "ui_bars", f"Linked into {target_label} for native Slot 43 adaptive row bar PNGs")
+        if has_vg:
+            _add_linked(RUNTIME_DRIVERS_DIR / "z52_vg.c", "vg_driver", f"Linked into {target_label} for synchronous GRAPHIC OpenVG primitive batches")
+            _add_linked(RUNTIME_DRIVERS_DIR / "z52_gui_object.c", "gui_object", f"Linked into {target_label} for single native GUI overlay object lifecycle")
+            _add_linked(RUNTIME_UI_DIR / "z52_ui_draw.c", "ui_draw", f"Linked into {target_label} for declarative vector control rendering")
         _add_linked(RUNTIME_UI_DIR / "z52_menu_kit.c", "menu_kit", f"Linked into {target_label} for declarative menus")
         _add_inc(RUNTIME_UI_DIR)
 

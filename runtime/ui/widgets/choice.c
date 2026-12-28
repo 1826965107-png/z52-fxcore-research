@@ -83,13 +83,6 @@ static const char *choice_format_row(
     return z52_ui_tr(&w->options[row], lang);
 }
 
-static uint8_t choice_get_row_bar(uint32_t row, const void *cfg, z52_ui_row_bar_t *out) {
-    const z52_widget_choice_t *w = (const z52_widget_choice_t *)cfg;
-    if (!w || !w->row_bars || !out || row >= w->option_count) return 0u;
-    *out = w->row_bars[row];
-    return (out->mode != Z52_UI_BAR_NONE) ? 1u : 0u;
-}
-
 static void choice_build_snapshot(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
     uint32_t lang, const void *cfg, z52_ui_view_snapshot_t *out) {
@@ -102,18 +95,19 @@ static void choice_build_snapshot(
     if (!w || w->option_count == 0u) {
         caps |= Z52_UI_CAP_READONLY;
     }
-    out->title           = w ? z52_ui_tr(&w->title, lang) : "";
-    out->subtitle        = NULL;
-    out->row_count       = w ? (uint16_t)w->option_count : 0u;
-    out->cursor          = frame ? frame->row : (uint16_t)cur;
-    out->checked_row     = (w && w->option_count > 0u) ? (int32_t)cur : -1;
-    out->input_caps      = caps;
-    out->show_chevrons   = 0u;
-    out->all_disabled    = (w && w->option_count > 0u) ? 0u : 1u;
-    out->format_row      = choice_format_row;
-    out->is_row_disabled = NULL;
-    out->get_row_bar     = (w && w->row_bars) ? choice_get_row_bar : NULL;
-    out->row_cfg         = cfg;
+    out->title            = w ? z52_ui_tr(&w->title, lang) : "";
+    out->subtitle         = NULL;
+    out->row_count        = w ? (uint16_t)w->option_count : 0u;
+    out->cursor           = frame ? frame->row : (uint16_t)cur;
+    out->checked_row      = (w && w->option_count > 0u) ? (int32_t)cur : -1;
+    out->input_caps       = caps;
+    out->show_chevrons    = 0u;
+    out->all_disabled     = (w && w->option_count > 0u) ? 0u : 1u;
+    out->format_row       = choice_format_row;
+    out->format_row_value = NULL;
+    out->is_row_disabled  = NULL;
+    out->get_row_control  = NULL;
+    out->row_cfg          = cfg;
 }
 
 const char *z52_widget_choice_parent_value(const void *cfg, uint32_t lang, char *buf, uint32_t cap) {

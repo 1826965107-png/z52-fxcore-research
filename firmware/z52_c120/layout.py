@@ -200,6 +200,8 @@ BUDGETS_SPEC: dict[str, int] = {
     "text_slot_sub_opt_base": int(_BUD["text_slot_sub_opt_base"]),
     "text_slot_item_base": int(_BUD["text_slot_item_base"]),
     "text_slot_max": int(_BUD["text_slot_max"]),
+    "text_slot_leaf_val_base": int(_BUD.get("text_slot_leaf_val_base", 274)),
+    "text_slot_leaf_val_max": int(_BUD.get("text_slot_leaf_val_max", 299)),
     "menu_item_id_base": int(_BUD["menu_item_id_base"]),
     "menu_list_capacity": int(_BUD["menu_list_capacity"]),
     "menu_max_options": int(_BUD["menu_max_options"]),

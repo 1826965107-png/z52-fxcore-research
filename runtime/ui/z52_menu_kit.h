@@ -54,7 +54,10 @@ typedef struct z52_menu_entry {
     uint32_t                  capacity;       /* allocated sub-page widget row capacity */
     uint32_t                  row_slot_base;  /* dynamic text slot base for sub-page rows */
     uint8_t                   has_subtitle;   /* 0=plain, 1=top subtitle, 2=panel footer */
-    uint8_t                   _pad[3];
+    uint8_t                   has_vg_ctrl;    /* 1=page uses OpenVG controls / leaf 0x4B19 column */
+    uint16_t                  val_slot_base;  /* dynamic text slot base (274..299) for leaf 0x4B19 */
+    uint16_t                  val_slot_count; /* bounded leaf value slot count (0..26) */
+    uint16_t                  _pad;
     const uint32_t          (*sub_items)[11];
     const z52_page_binding_t *root_binding;   /* Per-frame RO PageBinding for root layer */
     const char             *(*format_parent_value)(const void *cfg, uint32_t lang, char *buf, uint32_t cap);
@@ -70,6 +73,5 @@ void     z52_menu_bind_utf8(void *w, uint32_t slot);
 void     z52_menu_set_label(const char *text, uint32_t slot);
 void     z52_menu_set_value(const char *short_text, uint32_t slot);
 void     z52_menu_set_title(const char *text, uint32_t slot);
-int      z52_menu_query_row_bar(uint32_t row, z52_ui_row_bar_t *out);
 
 #endif /* Z52_MENU_KIT_H */

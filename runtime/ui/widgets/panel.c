@@ -512,56 +512,58 @@ static uint32_t panel_get_state_ver(
 static const char *panel_format_row(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
     uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
+    (void)vs;
+    (void)frame;
+    const z52_widget_panel_t *w = (const z52_widget_panel_t *)cfg;
+    const z52_panel_row_desc_t *rd = panel_map_visible_row(w, row, NULL);
+    if (!rd || !buf || cap == 0u) return "";
+    z52_ui_strlcpy(buf, z52_ui_tr(&rd->label, lang), cap);
+    return buf;
+}
+
+static const char *panel_format_row_value(
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
     const z52_widget_panel_t *w = (const z52_widget_panel_t *)cfg;
     uint32_t abs_idx = 0u;
     const z52_panel_row_desc_t *rd = panel_map_visible_row(w, row, &abs_idx);
     if (!rd || !buf || cap == 0u) return "";
-    z52_ui_strlcpy(buf, z52_ui_tr(&rd->label, lang), cap);
+    buf[0] = '\0';
 
     if (rd->kind == Z52_PANEL_ROW_SUBPAGE || rd->kind == Z52_PANEL_ROW_INFO) {
         if (rd->get_value_label) {
-            char vbuf[64];
-            const char *vl = rd->get_value_label(lang, vbuf, sizeof(vbuf));
-            if (vl && vl[0] != '\0') {
-                z52_ui_strlcat(buf, ": ", cap);
-                z52_ui_strlcat(buf, vl, cap);
-            }
+            const char *vl = rd->get_value_label(lang, buf, cap);
+            if (vl && vl != buf) z52_ui_strlcpy(buf, vl, cap);
         }
         return buf;
     }
     if (rd->kind == Z52_PANEL_ROW_ACTION) {
         if (rd->is_busy && rd->is_busy()) {
-            z52_ui_strlcat(buf, ": ", cap);
-            z52_ui_strlcat(buf, z52_ui_tr(&k_str_panel_hint_busy, lang), cap);
+            z52_ui_strlcpy(buf, z52_ui_tr(&k_str_panel_hint_busy, lang), cap);
         }
         return buf;
     }
+    if (rd->kind == Z52_PANEL_ROW_TOGGLE) {
+        return "";
+    }
     if (rd->kind == Z52_PANEL_ROW_NUMBER) {
         int32_t val = row_display_i32(vs, frame, row, rd, abs_idx);
-        char vbuf[48];
-        vbuf[0] = '\0';
-        const char *formatted = NULL;
         if (rd->format_num_val) {
-            formatted = rd->format_num_val(val, lang, vbuf, sizeof(vbuf));
-        } else {
-            int force_plus = (rd->min_val < 0 && rd->max_val > 0);
-            z52_ui_fmt_i32(vbuf, sizeof(vbuf), val, force_plus);
-            if (rd->unit.en && rd->unit.en[0] != '\0') {
-                z52_ui_strlcat(vbuf, z52_ui_tr(&rd->unit, lang), sizeof(vbuf));
-            }
-            formatted = vbuf;
+            const char *formatted = rd->format_num_val(val, lang, buf, cap);
+            if (formatted && formatted != buf) z52_ui_strlcpy(buf, formatted, cap);
+            return buf;
         }
-        if (formatted && formatted[0] != '\0') {
-            z52_ui_strlcat(buf, ": ", cap);
-            z52_ui_strlcat(buf, formatted, cap);
+        int force_plus = (rd->min_val < 0 && rd->max_val > 0);
+        z52_ui_fmt_i32(buf, cap, val, force_plus);
+        if (rd->unit.en && rd->unit.en[0] != '\0') {
+            z52_ui_strlcat(buf, z52_ui_tr(&rd->unit, lang), cap);
         }
         return buf;
     }
 
     uint32_t cur = row_display_val(vs, frame, row, rd, abs_idx);
-    if (rd->kind != Z52_PANEL_ROW_TOGGLE && rd->value_labels && cur < rd->count) {
-        z52_ui_strlcat(buf, ": ", cap);
-        z52_ui_strlcat(buf, z52_ui_tr(&rd->value_labels[cur], lang), cap);
+    if (rd->value_labels && cur < rd->count) {
+        z52_ui_strlcpy(buf, z52_ui_tr(&rd->value_labels[cur], lang), cap);
     }
     return buf;
 }
@@ -579,63 +581,76 @@ static uint8_t panel_is_row_disabled(uint32_t row, const void *cfg) {
     return row_is_disabled(rd);
 }
 
-static uint8_t panel_get_row_bar(uint32_t row, const void *cfg, z52_ui_row_bar_t *out) {
+static uint8_t panel_get_row_control(uint32_t row, const void *cfg, z52_ui_control_t *out) {
     const z52_widget_panel_t *w = (const z52_widget_panel_t *)cfg;
     uint32_t abs_idx = 0u;
     const z52_panel_row_desc_t *rd = panel_map_visible_row(w, row, &abs_idx);
     if (!rd || !out) return 0u;
+    out->kind    = Z52_UI_CTRL_NONE;
+    out->flags   = 0u;
+    out->count   = 0u;
+    out->_pad    = 0u;
+    out->value   = 0;
+    out->min_val = 0;
+    out->max_val = 0;
+
     const z52_view_stack_t *vs = z52_ui_view_stack();
     const z52_view_frame_t *top = z52_view_current(vs);
     const int editing_any = panel_is_editing_any(vs, top);
     const int editing_row = panel_is_editing_row(vs, top, row, rd, abs_idx);
-    const uint8_t dimmed = (row_is_disabled(rd) || (editing_any && !editing_row)) ? 1u : 0u;
+    const int dimmed      = (row_is_disabled(rd) || (editing_any && !editing_row)) ? 1 : 0;
+    uint8_t flags         = dimmed ? Z52_UI_CTRL_F_DISABLED : 0u;
+    if (editing_row) flags |= Z52_UI_CTRL_F_EDITING;
 
     if (rd->kind == Z52_PANEL_ROW_SUBPAGE) {
-        out->mode     = Z52_UI_BAR_CHEVRON;
-        out->value    = 0u;
-        out->count    = 1u;
-        out->disabled = dimmed;
+        out->kind  = Z52_UI_CTRL_SUBPAGE;
+        out->flags = flags;
+        out->count = 1u;
         return 1u;
     }
     if (rd->kind == Z52_PANEL_ROW_TOGGLE) {
         uint32_t cur = row_cur_val(rd);
-        out->mode     = Z52_UI_BAR_TOGGLE;
-        out->value    = (cur != 0u) ? 1u : 0u;
-        out->count    = 2u;
-        out->disabled = dimmed;
+        out->kind    = Z52_UI_CTRL_TOGGLE;
+        out->flags   = flags;
+        out->count   = 2u;
+        out->value   = (cur != 0u) ? 1 : 0;
+        out->min_val = 0;
+        out->max_val = 1;
         return 1u;
     }
     if (rd->kind == Z52_PANEL_ROW_ACTION || rd->kind == Z52_PANEL_ROW_INFO) {
         return 0u;
     }
     if (rd->kind == Z52_PANEL_ROW_NUMBER) {
-        /* Quantize signed range onto 8-step segment bar for C3 z52_ui_bars (C4 replaces with OpenVG slider) */
-        int64_t span = (int64_t)rd->max_val - (int64_t)rd->min_val;
         int32_t cur = row_display_i32(vs, top, row, rd, abs_idx);
-        uint8_t filled = 1u;
-        if (span > 0) {
-            int64_t pos = (int64_t)cur - (int64_t)rd->min_val;
-            filled = (uint8_t)((pos * 8) / span);
-            if (filled > 8u) filled = 8u;
-            if (pos > 0 && filled == 0u) filled = 1u;
-        }
-        out->mode     = editing_row ? Z52_UI_BAR_SEGMENTS_EDIT : Z52_UI_BAR_SEGMENTS;
-        out->value    = filled;
-        out->count    = 8u;
-        out->disabled = dimmed;
+        if (cur <= rd->min_val) flags |= Z52_UI_CTRL_F_AT_MIN;
+        if (cur >= rd->max_val) flags |= Z52_UI_CTRL_F_AT_MAX;
+        out->kind    = (rd->min_val < 0 && rd->max_val > 0) ? Z52_UI_CTRL_BIDIR : Z52_UI_CTRL_SLIDER;
+        out->flags   = flags;
+        out->value   = cur;
+        out->min_val = rd->min_val;
+        out->max_val = rd->max_val;
         return 1u;
     }
     if (rd->count < 2u || rd->count > 8u) return 0u;
     uint32_t cur = row_display_val(vs, top, row, rd, abs_idx);
     if (rd->kind == Z52_PANEL_ROW_RADIO) {
-        out->mode  = editing_row ? Z52_UI_BAR_RADIO_EDIT : Z52_UI_BAR_RADIO;
-        out->value = (uint8_t)cur;
-    } else {
-        out->mode  = editing_row ? Z52_UI_BAR_SEGMENTS_EDIT : Z52_UI_BAR_SEGMENTS;
-        out->value = (uint8_t)(cur + 1u);
+        out->kind    = Z52_UI_CTRL_RADIO;
+        out->flags   = flags;
+        out->count   = rd->count;
+        out->value   = (int32_t)cur;
+        out->min_val = 0;
+        out->max_val = (int32_t)rd->count - 1;
+        return 1u;
     }
-    out->count    = rd->count;
-    out->disabled = dimmed;
+    if (cur == 0u) flags |= Z52_UI_CTRL_F_AT_MIN;
+    if (cur + 1u >= rd->count) flags |= Z52_UI_CTRL_F_AT_MAX;
+    out->kind    = Z52_UI_CTRL_SEGMENTS;
+    out->flags   = flags;
+    out->count   = rd->count;
+    out->value   = (int32_t)(cur + 1u);
+    out->min_val = 1;
+    out->max_val = (int32_t)rd->count;
     return 1u;
 }
 
@@ -711,10 +726,11 @@ static void panel_build_snapshot(
     out->input_caps      = caps;
     out->show_chevrons   = 0u;
     out->all_disabled    = (uint8_t)(all_dis ? 1u : 0u);
-    out->format_row      = panel_format_row;
-    out->is_row_disabled = panel_is_row_disabled;
-    out->get_row_bar     = panel_get_row_bar;
-    out->row_cfg         = cfg;
+    out->format_row       = panel_format_row;
+    out->format_row_value = panel_format_row_value;
+    out->is_row_disabled  = panel_is_row_disabled;
+    out->get_row_control  = panel_get_row_control;
+    out->row_cfg          = cfg;
 }
 
 const char *z52_widget_panel_parent_value(const void *cfg, uint32_t lang, char *buf, uint32_t cap) {

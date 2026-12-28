@@ -158,13 +158,8 @@ static const z52_bilingual_text_t k_choice_opts[3] = {
 static const z52_bilingual_text_t k_choice_shorts[3] = {
     {"关", "OFF"}, {"ARRI", "ARRI"}, {"SmHD", "SmHD"}
 };
-static const z52_ui_row_bar_t k_choice_bars[3] = {
-    {Z52_UI_BAR_SEGMENTS, 1u, 3u, 0u},
-    {Z52_UI_BAR_SEGMENTS, 2u, 3u, 0u},
-    {Z52_UI_BAR_SEGMENTS, 3u, 3u, 0u},
-};
 static const z52_widget_choice_t k_choice_w = {
-    {"曝光色彩", "False color"}, k_choice_opts, k_choice_shorts, 3u, mock_choice_get, mock_choice_pick, NULL, {NULL, NULL}, k_choice_bars
+    {"曝光色彩", "False color"}, k_choice_opts, k_choice_shorts, 3u, mock_choice_get, mock_choice_pick, NULL, {NULL, NULL}
 };
 static const z52_page_binding_t k_choice_bind = {
     &k_z52_widget_choice_page.base, &k_choice_w, 1u, 1u, Z52_NAV_CLOSE, 0u, 0u
@@ -341,8 +336,10 @@ int main(void) {
     assert((snap.input_caps & (Z52_UI_CAP_STAY_ON_PICK | Z52_UI_CAP_DIAL | Z52_UI_CAP_EDIT)) ==
            (Z52_UI_CAP_STAY_ON_PICK | Z52_UI_CAP_DIAL | Z52_UI_CAP_EDIT));
     assert(strcmp(snap.subtitle, "L Back  [OK] Edit") == 0);
-    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 0u, FW_LANG_EN, buf, sizeof(buf), snap.row_cfg), "Type: White") == 0);
-    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "强度: 1/2") == 0);
+    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 0u, FW_LANG_EN, buf, sizeof(buf), snap.row_cfg), "Type") == 0);
+    assert(strcmp(snap.format_row_value(vs, z52_view_current(vs), 0u, FW_LANG_EN, buf, sizeof(buf), snap.row_cfg), "White") == 0);
+    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "强度") == 0);
+    assert(strcmp(snap.format_row_value(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "1/2") == 0);
 
     /* Browse-mode dial 1st click enters staged edit + steps +1 (staged=2, g_panel_val still 1 = 0 writes!) */
     vs->frames[0].row = 1u;
@@ -359,23 +356,28 @@ int main(void) {
     assert(vs->edit.mode == Z52_VIEW_EDIT_NUMBER && vs->edit.target_row == 1u && vs->edit.staged_val == 1);
     assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &snap));
     assert(strcmp(snap.subtitle, "←→调节 [OK]存 [MENU]取消") == 0);
-    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "强度: 1/2") == 0);
+    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "强度") == 0);
+    assert(strcmp(snap.format_row_value(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "1/2") == 0);
     assert(snap.is_row_disabled(0u, snap.row_cfg) == 1u && snap.is_row_disabled(1u, snap.row_cfg) == 0u);
     {
-        z52_ui_row_bar_t ebar = {0};
-        assert(snap.get_row_bar(1u, snap.row_cfg, &ebar) == 1u && ebar.mode == Z52_UI_BAR_SEGMENTS_EDIT && ebar.value == 2u && ebar.disabled == 0u);
-        assert(snap.get_row_bar(0u, snap.row_cfg, &ebar) == 1u && ebar.disabled == 1u);
+        z52_ui_control_t ectrl = {0};
+        assert(snap.get_row_control(1u, snap.row_cfg, &ectrl) == 1u &&
+               ectrl.kind == Z52_UI_CTRL_SEGMENTS && ectrl.value == 2 &&
+               (ectrl.flags & Z52_UI_CTRL_F_EDITING) != 0u &&
+               (ectrl.flags & Z52_UI_CTRL_F_DISABLED) == 0u);
+        assert(snap.get_row_control(0u, snap.row_cfg, &ectrl) == 1u &&
+               (ectrl.flags & Z52_UI_CTRL_F_DISABLED) != 0u);
     }
     /* RIGHT increments staged_val (updates live display without premature commit); OK commits once -> browse mode */
     assert(send_evt(vs, Z52_FW_EVT_RIGHT, 0) == Z52_VIEW_EVT_CONSUMED);
     assert(vs->edit.staged_val == 2 && g_panel_val == 1);
-    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "强度: 1") == 0);
+    assert(strcmp(snap.format_row_value(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "1") == 0);
     assert(send_evt(vs, Z52_FW_EVT_OK, 0) == Z52_VIEW_EVT_CONSUMED);
     assert(vs->edit.mode == Z52_VIEW_EDIT_NONE && g_panel_val == 2);
     assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &snap));
     assert(strcmp(snap.subtitle, "← 返回  [OK] 编辑") == 0);
     assert(snap.is_row_disabled(0u, snap.row_cfg) == 0u);
-    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "强度: 1") == 0);
+    assert(strcmp(snap.format_row_value(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "1") == 0);
     g_panel_val = 1;
 
     /* Dynamic ZH ASCII sanitizer maps all 18 missing face[2] ASCII chars cleanly */
@@ -512,16 +514,15 @@ int main(void) {
         assert(g_choice_val == 2u && vs->depth == 0u);
     }
 
-    /* 6. Composed multi-widget tests: RowBars + Disabled + Toggle + Subpage + FilePicker nesting */
+    /* 6. Composed multi-widget tests: Row Controls + Disabled + Toggle + Subpage + FilePicker nesting */
     {
-        z52_ui_row_bar_t bar = {0};
+        z52_ui_control_t ctrl = {0};
         z52_view_stack_init(vs, 1u, 'A', 1u, FW_LANG_EN);
         z52_view_stack_attach_mem(vs, mem);
         assert(z52_view_push(vs, &k_choice_bind, 0u) == Z52_VIEW_OK);
         assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap));
-        assert(snap.get_row_bar != NULL);
-        assert(snap.get_row_bar(2u, snap.row_cfg, &bar) == 1u);
-        assert(bar.mode == Z52_UI_BAR_SEGMENTS && bar.value == 3u && bar.count == 3u);
+        assert(snap.get_row_control == NULL);
+        assert(snap.format_row_value == NULL);
 
         g_panel_val = 1;
         g_panel_row1_disabled = 1u;
@@ -531,25 +532,28 @@ int main(void) {
         vs->frames[0].row = 1u;
         assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &snap));
         assert(snap.is_row_disabled != NULL && snap.is_row_disabled(1u, snap.row_cfg) == 1u);
-        assert(snap.get_row_bar(1u, snap.row_cfg, &bar) == 1u && bar.disabled == 1u);
+        assert(snap.get_row_control(1u, snap.row_cfg, &ctrl) == 1u && (ctrl.flags & Z52_UI_CTRL_F_DISABLED) != 0u);
         assert(send_evt(vs, Z52_FW_EVT_MAIN_DIAL_R, 1) == Z52_VIEW_EVT_CONSUMED);
         assert(g_panel_val == 1 && vs->edit.mode == Z52_VIEW_EDIT_NONE);
 
         assert(strcmp(snap.format_row(vs, &vs->frames[0], 2u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "启用预览") == 0);
         assert(strcmp(snap.format_row(vs, &vs->frames[0], 2u, FW_LANG_EN, buf, sizeof(buf), snap.row_cfg), "Preview") == 0);
-        assert(snap.get_row_bar(2u, snap.row_cfg, &bar) == 1u && bar.mode == Z52_UI_BAR_TOGGLE && bar.value == 0u && bar.count == 2u);
+        assert(strcmp(snap.format_row_value(vs, &vs->frames[0], 2u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "") == 0);
+        assert(snap.get_row_control(2u, snap.row_cfg, &ctrl) == 1u && ctrl.kind == Z52_UI_CTRL_TOGGLE && ctrl.value == 0 && ctrl.count == 2u);
         vs->frames[0].row = 2u;
         assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &snap));
         assert(strcmp(snap.subtitle, "← 返回  [OK] 切换") == 0);
         assert(send_evt(vs, Z52_FW_EVT_RIGHT, 0) == Z52_VIEW_EVT_CONSUMED);
         assert(g_panel_tog == 1u && vs->edit.mode == Z52_VIEW_EDIT_NONE);
-        assert(snap.get_row_bar(2u, snap.row_cfg, &bar) == 1u && bar.mode == Z52_UI_BAR_TOGGLE && bar.value == 1u);
+        assert(snap.get_row_control(2u, snap.row_cfg, &ctrl) == 1u && ctrl.kind == Z52_UI_CTRL_TOGGLE && ctrl.value == 1);
         assert(send_evt(vs, Z52_FW_EVT_OK, 0) == Z52_VIEW_EVT_CONSUMED);
         assert(g_panel_tog == 0u && vs->edit.mode == Z52_VIEW_EDIT_NONE);
 
-        assert(strcmp(snap.format_row(vs, &vs->frames[0], 3u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "子页: 内置") == 0);
-        assert(strcmp(snap.format_row(vs, &vs->frames[0], 3u, FW_LANG_EN, buf, sizeof(buf), snap.row_cfg), "Subpage: Stock") == 0);
-        assert(snap.get_row_bar(3u, snap.row_cfg, &bar) == 1u && bar.mode == Z52_UI_BAR_CHEVRON && bar.disabled == 0u);
+        assert(strcmp(snap.format_row(vs, &vs->frames[0], 3u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "子页") == 0);
+        assert(strcmp(snap.format_row_value(vs, &vs->frames[0], 3u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "内置") == 0);
+        assert(strcmp(snap.format_row(vs, &vs->frames[0], 3u, FW_LANG_EN, buf, sizeof(buf), snap.row_cfg), "Subpage") == 0);
+        assert(strcmp(snap.format_row_value(vs, &vs->frames[0], 3u, FW_LANG_EN, buf, sizeof(buf), snap.row_cfg), "Stock") == 0);
+        assert(snap.get_row_control(3u, snap.row_cfg, &ctrl) == 1u && ctrl.kind == Z52_UI_CTRL_SUBPAGE && (ctrl.flags & Z52_UI_CTRL_F_DISABLED) == 0u);
         vs->frames[0].row = 3u;
         assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &snap));
         assert(strcmp(snap.subtitle, "← 返回  [OK] 进入") == 0);
@@ -655,55 +659,8 @@ int main(void) {
             self.assertTrue(rep["dry_run"])
             self.assertEqual(len(rep["menu_items"]), 1)
 
-    def test_adaptive_bar_png_generator_counts_2_to_8(self) -> None:
-        """Adaptive small-block GRAY8 PNG generator supports arbitrary counts 2..8 with valid distinct PNGs."""
-        import struct
-        from z52patch.ui_bar_pngs import PNG_H, PNG_W, render_bar_png, render_chevron_png, render_empty_png
-
-        for special in (render_empty_png(), render_chevron_png(), render_chevron_png(dim=True)):
-            self.assertEqual(special[:8], b"\x89PNG\r\n\x1a\n")
-            w, h, bd, ct = struct.unpack(">IIBB", special[16:26])
-            self.assertEqual((w, h, bd, ct), (PNG_W, PNG_H, 8, 0))
-        self.assertEqual(len({render_empty_png(), render_chevron_png(), render_chevron_png(dim=True)}), 3)
-
-        for cnt in range(2, 9):
-            seen: set[bytes] = set()
-            for val in range(0, cnt + 1):
-                png = render_bar_png(1, val, cnt)
-                self.assertEqual(png[:8], b"\x89PNG\r\n\x1a\n")
-                w, h, bd, ct = struct.unpack(">IIBB", png[16:26])
-                self.assertEqual((w, h, bd, ct), (PNG_W, PNG_H, 8, 0))
-                seen.add(png)
-            self.assertEqual(len(seen), cnt + 1, f"SEGMENTS count={cnt} must produce {cnt + 1} distinct PNGs")
-            rad_seen = {render_bar_png(2, val, cnt) for val in range(cnt)}
-            self.assertEqual(len(rad_seen), cnt, f"RADIO count={cnt} must produce {cnt} distinct PNGs")
-            sege_seen = {render_bar_png(5, val, cnt) for val in range(1, cnt + 1)}
-            self.assertEqual(len(sege_seen), cnt)
-            self.assertNotEqual(render_bar_png(5, 1, cnt), render_bar_png(1, 1, cnt))
-            rade_seen = {render_bar_png(6, val, cnt) for val in range(cnt)}
-            self.assertEqual(len(rade_seen), cnt)
-            self.assertNotEqual(render_bar_png(6, 0, cnt), render_bar_png(2, 0, cnt))
-            self.assertNotEqual(render_bar_png(2, 0, cnt), render_bar_png(1, 0, cnt))
-
-        stock_eg = ROOT / "local" / "unpacked_z52" / "eg2270_0120i0.bi"
-        if stock_eg.is_file():
-            from z52patch.image import Image, MAIN_BYTES
-            img = Image(stock_eg.read_bytes()[:MAIN_BYTES])
-            tbl_va = 0x4316BEB8
-            for iid in (0x1259, 0x125A, 0x125B, 0x125C):
-                desc = img.read(tbl_va + iid * 24, 24)
-                flags = struct.unpack_from("<H", desc, 0)[0]
-                size = struct.unpack_from("<I", desc, 4)[0]
-                ptr = struct.unpack_from("<Q", desc, 16)[0]
-                hdr = img.read(ptr, 26)
-                self.assertEqual(flags, 0, f"Stock toggle 0x{iid:04x} must be RGBA (flags=0)")
-                self.assertGreater(size, 64)
-                self.assertEqual(hdr[:8], b"\x89PNG\r\n\x1a\n")
-                w, h, bd, ct = struct.unpack_from(">IIBB", hdr, 16)
-                self.assertEqual((w, h, bd, ct), (96, 46, 8, 6))
-
     def test_panel_rows_clear_press_flash_bit_and_fsfr_uses_mode4(self) -> None:
-        """Panel rows clear bit 12 (0x1000) to avoid Right-key 50ms flash; FSFR rows use mode-4 (0x2000)."""
+        """Panel rows clear bit 12 (0x1000), enable 0x4B19 right value slot (0x0D), and emit zero legacy bar PNG IDs."""
         stock_eg = ROOT / "local" / "unpacked_z52" / "eg2270_0120i0.bi"
         if not stock_eg.is_file():
             self.skipTest("Stock EG missing")
@@ -721,8 +678,13 @@ int main(void) {
             menu_h = td_p / "z52_menu_gen.h"
             generate_menu_tables_header(img, PhotoFxFeature().menu_items(), menu_h)
             menu_txt = menu_h.read_text(encoding="utf-8")
-            self.assertIn("0x102005u", menu_txt)
+            self.assertIn("0x10200du", menu_txt)
             self.assertNotIn("0x103005u", menu_txt)
+            self.assertIn("0x40004u", menu_txt)
+            self.assertRegex(menu_txt, r"#define\s+Z52_UI_MENU_USES_VG\s+1u")
+            self.assertNotIn("z52_ui_bar_pngs_gen.h", menu_txt)
+            for dead_id in ("0x064a", "0x064b", "0x064c", "0x064d", "0x064e", "0x064f"):
+                self.assertNotIn(dead_id, menu_txt.lower())
             self.assertIn("z52_menu_panel_up_custom", menu_txt)
             self.assertIn("z52_menu_panel_down_custom", menu_txt)
             self.assertIn("z52_menu_panel_left_custom", menu_txt)

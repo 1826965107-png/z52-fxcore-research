@@ -265,4 +265,125 @@ static inline int fw_be_rtos_signal(int32_t task_id) {
 #endif
 }
 
+/* ---- Native GUI Object & Window Struct Offsets (Z5 II C1.20 verified via 0x40334C64/0x403BF628) ---- */
+
+#define FW_GUI_OBJ_SIZE             0xD0u         /* 208 B minimal custom GUI object footprint */
+#define FW_GUI_OBJ_FXCORE_ID        0x46584330u   /* Unique non-stock ID "FXC0" */
+#define FW_GUI_WIN_CONTAINER0_OFF   0x18u         /* void *container0 (static chrome / title / footer) */
+#define FW_GUI_WIN_CONTAINER1_OFF   0x20u         /* void *container1 (scrollable list rows) */
+#define FW_GUI_OBJ_ID_OFF           0x00u         /* uint32_t id */
+#define FW_GUI_OBJ_RECT_OFF         0x10u         /* int16_t[4] {x0, y0, x1, y1} (clip intersection) */
+#define FW_GUI_OBJ_VISIBLE_OFF      0x28u         /* uint8_t visible */
+#define FW_GUI_OBJ_DIRTY_OFF        0x3Cu         /* uint8_t dirty */
+#define FW_GUI_OBJ_PARENT_OFF       0x40u         /* void *parent */
+#define FW_GUI_OBJ_DRAW_V1_OFF      0x48u         /* 2-arg draw callback (unused when V2 set) */
+#define FW_GUI_OBJ_DTOR_OFF         0x58u         /* destructor (not called on non-pool objects by win_teardown) */
+#define FW_GUI_OBJ_RECT2_OFF        0x60u         /* int16_t[4] {x0, y0, x1, y1} (secondary rect) */
+#define FW_GUI_OBJ_DRAW_V2_OFF      0xB0u         /* uint32_t (*)(void *obj, const int16_t *clip, uint32_t (*pred)(void)) */
+#define FW_GUI_OBJ_TEXT_RECT_OFF    0xC0u         /* int16_t[4] {x0, y0, x1, y1} (text/content box) */
+
+typedef uint32_t (*fw_be_gui_draw_fn_t)(void *obj, const int16_t *clip, uint32_t (*pred)(void));
+
+static inline void *fw_be_win_list_container(void *window) {
+    if (!window) return NULL;
+    return *(void *const *)((const uint8_t *)window + FW_GUI_WIN_CONTAINER1_OFF);
+}
+
+static inline void fw_be_widget_get_rect(void *widget, int16_t out_xyxy[4]) {
+    if (!out_xyxy) return;
+    if (!widget) {
+        out_xyxy[0] = out_xyxy[1] = out_xyxy[2] = out_xyxy[3] = 0;
+        return;
+    }
+#if FW_BE_BARE_METAL
+    fw_widget_get_rect(widget, out_xyxy);
+#else
+    const int16_t *r = (const int16_t *)((const uint8_t *)widget + FW_GUI_OBJ_RECT_OFF);
+    for (uint32_t i = 0u; i < 4u; i++) out_xyxy[i] = r[i];
+#endif
+}
+
+static inline void fw_be_widget_get_text_rect(const void *widget, int16_t out_xyxy[4]) {
+    if (!out_xyxy) return;
+    if (!widget) {
+        out_xyxy[0] = out_xyxy[1] = out_xyxy[2] = out_xyxy[3] = 0;
+        return;
+    }
+    const volatile int16_t *r = (const volatile int16_t *)((const uint8_t *)widget + FW_GUI_OBJ_TEXT_RECT_OFF);
+    for (uint32_t i = 0u; i < 4u; i++) out_xyxy[i] = r[i];
+}
+
+static inline void fw_be_widget_set_text_rect(void *widget, const int16_t xyxy[4]) {
+    if (!widget || !xyxy) return;
+    volatile int16_t *r = (volatile int16_t *)((uint8_t *)widget + FW_GUI_OBJ_TEXT_RECT_OFF);
+    for (uint32_t i = 0u; i < 4u; i++) r[i] = xyxy[i];
+}
+
+static inline void fw_be_widget_set_rect_full(void *widget, const int16_t xyxy[4]) {
+    if (!widget || !xyxy) return;
+#if FW_BE_BARE_METAL
+    (void)fw_widget_set_rect(widget, xyxy);
+#else
+    volatile int16_t *r0 = (volatile int16_t *)((uint8_t *)widget + FW_GUI_OBJ_RECT_OFF);
+    volatile int16_t *r1 = (volatile int16_t *)((uint8_t *)widget + FW_GUI_OBJ_RECT2_OFF);
+    for (uint32_t i = 0u; i < 4u; i++) {
+        r0[i] = xyxy[i];
+        r1[i] = xyxy[i];
+    }
+    *(volatile uint8_t *)((uint8_t *)widget + FW_GUI_OBJ_DIRTY_OFF) = 1u;
+#endif
+    fw_be_widget_set_text_rect(widget, xyxy);
+}
+
+static inline void fw_be_gui_obj_set_rect(void *obj, const int16_t xyxy[4]) {
+    if (!obj || !xyxy) return;
+    volatile int16_t *r0 = (volatile int16_t *)((uint8_t *)obj + FW_GUI_OBJ_RECT_OFF);
+    volatile int16_t *r1 = (volatile int16_t *)((uint8_t *)obj + FW_GUI_OBJ_RECT2_OFF);
+    for (uint32_t i = 0u; i < 4u; i++) {
+        r0[i] = xyxy[i];
+        r1[i] = xyxy[i];
+    }
+}
+
+static inline void fw_be_gui_obj_mark_dirty(void *obj, uint8_t dirty) {
+    if (!obj) return;
+    *(volatile uint8_t *)((uint8_t *)obj + FW_GUI_OBJ_DIRTY_OFF) = dirty ? 1u : 0u;
+}
+
+static inline void fw_be_gui_obj_set_draw_cb(void *obj, fw_be_gui_draw_fn_t cb) {
+    if (!obj) return;
+    *(volatile uint64_t *)((uint8_t *)obj + FW_GUI_OBJ_DRAW_V2_OFF) = (uint64_t)(uintptr_t)cb;
+}
+
+static inline void fw_be_gui_obj_init(void *obj, uint32_t obj_id, const int16_t rect[4], fw_be_gui_draw_fn_t draw_cb) {
+    if (!obj) return;
+    uint8_t *b = (uint8_t *)obj;
+    for (uint32_t i = 0u; i < FW_GUI_OBJ_SIZE; i++) b[i] = 0u;
+    *(volatile uint32_t *)(b + FW_GUI_OBJ_ID_OFF)      = obj_id;
+    *(volatile uint8_t  *)(b + FW_GUI_OBJ_VISIBLE_OFF) = 1u;
+    *(volatile uint8_t  *)(b + FW_GUI_OBJ_DIRTY_OFF)   = 0u; /* Initially disabled until mounted & batch valid */
+    if (rect) {
+        fw_be_gui_obj_set_rect(obj, rect);
+    }
+    fw_be_gui_obj_set_draw_cb(obj, draw_cb);
+}
+
+static inline int fw_be_vg_get_surface_wh(uint32_t *out_w, uint32_t *out_h) {
+    if (!out_w || !out_h) return 0;
+#if FW_BE_BARE_METAL
+    uint64_t wh = 0ULL;
+    fw_vg_get_surface_info(2u, &wh);
+    uint32_t w = (uint32_t)(wh & 0xFFFFu);
+    uint32_t h = (uint32_t)((wh >> 16u) & 0xFFFFu);
+    if (w == 0u || h == 0u) return 0;
+    *out_w = w;
+    *out_h = h;
+    return 1;
+#else
+    *out_w = 1024u;
+    *out_h = 682u;
+    return 1;
+#endif
+}
+
 #endif /* Z52_FW_PLATFORM_BACKEND_H */

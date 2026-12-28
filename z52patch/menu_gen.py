@@ -18,7 +18,6 @@ from typing import TYPE_CHECKING
 
 from .image import Image, require
 from .target import TargetProfile, load_target
-from .ui_bar_pngs import UI_BAR_ICON_IDS, UI_BAR_ICON_SLOTS, generate_ui_bar_pngs_header
 from .ui_schema import (
     AssetManagerWidget,
     ChoiceWidget,
@@ -246,7 +245,7 @@ def allocate_menu_items(
             "capacity": capacity,
             "row_slot_pool": analysis.row_slot_pool,
             "row_slot_base": analysis.row_slot_base,
-            "uses_bars": analysis.uses_bars,
+            "uses_vg": analysis.uses_vg,
             "uses_ui_pool": analysis.uses_ui_pool,
             "id": spec.id,
             "title": spec.title.en,
@@ -840,31 +839,11 @@ def _emit_widget_descriptors(
     allocated: Sequence[dict],
     page_specs: Sequence[PageSpec],
     sub_item0: tuple[int, ...],
-    out_dir: Path,
-) -> tuple[list[str], list[tuple[str, str, int, int]]]:
-    bar_counts: set[int] = set()
-    has_any_bars = False
-    for pspec in page_specs:
-        for _nid, _title, w, _up in _collect_reachable_widgets(pspec):
-            if isinstance(w, ChoiceWidget) and w.row_bars:
-                has_any_bars = True
-                for bmode, _bval, bcnt in w.row_bars:
-                    if bmode != "none":
-                        bar_counts.add(bcnt)
-            elif isinstance(w, PanelWidget):
-                has_any_bars = True
-                for r in w.rows:
-                    if r.kind in ("stepper", "radio"):
-                        bar_counts.add(len(r.values))
-                    elif r.kind == "number":
-                        bar_counts.add(8)
-            elif isinstance(w, ToggleWidget):
-                has_any_bars = True
-    if has_any_bars:
-        generate_ui_bar_pngs_header(out_dir / "z52_ui_bar_pngs_gen.h", counts=tuple(sorted(bar_counts)) or (3, 4))
-
+    leaf_val_base: int,
+    leaf_val_cap: int,
+) -> tuple[list[str], list[tuple[str, str, int, int, int, int, int]]]:
     lines: list[str] = []
-    entry_bindings: list[tuple[str, str, int, int]] = []
+    entry_bindings: list[tuple[str, str, int, int, int, int, int]] = []
     next_page_id = [100]
 
     def _emit_node_binding(
@@ -919,13 +898,6 @@ def _emit_widget_descriptors(
             lines.append("};")
             gsl = w.get_short_label_fn if w.get_short_label_fn else "NULL"
             cfm = _c_bilingual(w.confirm_prompt) if w.confirm_prompt else "{NULL, NULL}"
-            bars_sym = "NULL"
-            if w.row_bars:
-                mode_map = {"none": "Z52_UI_BAR_NONE", "segments": "Z52_UI_BAR_SEGMENTS", "radio": "Z52_UI_BAR_RADIO"}
-                lines.append(f"static const z52_ui_row_bar_t z52_w_bars_{tag}[{len(w.row_bars)}] = {{")
-                lines.extend(f"    {{{mode_map[bm]}, {bv}u, {bc}u, 0u}}," for bm, bv, bc in w.row_bars)
-                lines.append("};")
-                bars_sym = f"z52_w_bars_{tag}"
             lines.extend([
                 f"static const z52_widget_choice_t {ctx_sym} = {{",
                 f"    .title           = {_c_bilingual(title)},",
@@ -936,7 +908,6 @@ def _emit_widget_descriptors(
                 f"    .on_pick         = {w.pick_fn},",
                 f"    .get_short_label = {gsl},",
                 f"    .confirm_prompt  = {cfm},",
-                f"    .row_bars        = {bars_sym},",
                 "};",
             ])
             page_sym = "&k_z52_widget_choice_page.base"
@@ -1104,8 +1075,10 @@ def _emit_widget_descriptors(
         w = pspec.widget
         is_mgr = isinstance(w, AssetManagerWidget)
         is_panel = isinstance(w, (PanelWidget, ToggleWidget))
-        has_bars = bool(item["uses_bars"])
+        has_vg = bool(item.get("uses_vg", False))
         base = int(item["row_slot_base"])
+        val_base = leaf_val_base if is_panel else 0
+        val_cnt = min(n_opt, leaf_val_cap) if is_panel else 0
         lines.append("")
         lines.append(
             f"/* Custom item {idx}: {pspec.id} "
@@ -1113,19 +1086,20 @@ def _emit_widget_descriptors(
         )
         lines.append(f"static const uint32_t z52_menu_items_item_{idx}[{n_opt}][11] = {{")
         for oi in range(n_opt):
-            row_flags = sub_item0[4] | 0x2000 | (0x40 if is_mgr else (0x05 if has_bars else 0))
+            # Panel/Toggle rows enable native 0x4B19 right-aligned value widget (tpl 0x04 + row[4] |= 0x0D);
+            # zero virtual PNG icon IDs (row[5] stays stock 0xFFFF).
+            row_flags = sub_item0[4] | 0x2000 | (0x40 if is_mgr else (0x0D if is_panel else 0))
             if is_panel:
                 row_flags &= ~0x1000
-            row_icon = UI_BAR_ICON_IDS[oi % UI_BAR_ICON_SLOTS] if has_bars else sub_item0[5]
             opt_row = (
                 base + oi,
                 sub_item0[1],
                 sub_item0[2],
                 sub_item0[3],
                 row_flags,
-                row_icon,
+                sub_item0[5],
                 item["opt_item_base"] + oi,
-                0x40004 if (is_mgr or has_bars) else sub_item0[7],
+                0x40004 if (is_mgr or is_panel) else sub_item0[7],
                 sub_item0[8],
                 sub_item0[9],
                 sub_item0[10],
@@ -1145,7 +1119,7 @@ def _emit_widget_descriptors(
             sub_by_id=sub_by_id,
             emitted_subs=emitted_subs,
         )
-        entry_bindings.append((f"&{root_bind_sym}", pval_fn, base, has_sub))
+        entry_bindings.append((f"&{root_bind_sym}", pval_fn, base, has_sub, 1 if has_vg else 0, val_base, val_cnt))
     return lines, entry_bindings
 
 
@@ -1153,7 +1127,7 @@ def _emit_master_entries_and_trampolines(
     *,
     allocated: Sequence[dict],
     page_specs: Sequence[PageSpec],
-    entry_bindings: Sequence[tuple[str, str, int, int]],
+    entry_bindings: Sequence[tuple[str, str, int, int, int, int, int]],
     valid_targets: tuple[str, ...],
     by_target: dict[str, list[dict]],
     target_codes: dict[str, str],
@@ -1166,7 +1140,7 @@ def _emit_master_entries_and_trampolines(
         "/* Master uniform entry table for all registered custom menu items (per-frame PageBinding) */",
         f"static const z52_menu_entry_t k_z52_menu_entries[{len(allocated)}] = {{",
     ]
-    for item, pspec, (root_bind, pval_fn, rbase, has_sub) in zip(
+    for item, pspec, (root_bind, pval_fn, rbase, has_sub, has_vg, vbase, vcnt) in zip(
         allocated, page_specs, entry_bindings, strict=True
     ):
         idx = item["index"]
@@ -1182,7 +1156,10 @@ def _emit_master_entries_and_trampolines(
             f"        .capacity            = {item['capacity']}u,",
             f"        .row_slot_base       = {rbase}u,",
             f"        .has_subtitle        = {has_sub}u,",
-            "        ._pad                = {0u, 0u, 0u},",
+            f"        .has_vg_ctrl         = {has_vg}u,",
+            f"        .val_slot_base       = {vbase}u,",
+            f"        .val_slot_count      = {vcnt}u,",
+            "        ._pad                = 0u,",
             f"        .sub_items           = z52_menu_items_item_{idx},",
             f"        .root_binding        = {root_bind},",
             f"        .format_parent_value = {pval_fn},",
@@ -1342,6 +1319,7 @@ def generate_menu_tables_header(
         page_specs.append(spec_by_id[item_id])
 
     any_ui_pool = any(bool(it.get("uses_ui_pool", False)) for it in allocated)
+    any_vg = any(bool(it.get("uses_vg", False)) for it in allocated)
     lines: list[str] = [
         f"#define Z52_LIST_BASE {list_base}u",
         f"#define Z52_LIST_SUBTITLE {subtitle}u",
@@ -1351,6 +1329,7 @@ def generate_menu_tables_header(
         "#define Z52_MENU_GEN_H",
         "",
         f"#define Z52_UI_MENU_USES_POOL    {1 if any_ui_pool else 0}u",
+        f"#define Z52_UI_MENU_USES_VG      {1 if any_vg else 0}u",
         f"#define Z52_MENU_ITEM_COUNT      {len(allocated)}u",
         f"#define Z52_SLOT_SUB_TITLE       {slot_sub_title}u",
         f"#define Z52_SLOT_SUB_OPT_BASE    {slot_sub_opt_base}u",
@@ -1393,7 +1372,8 @@ def generate_menu_tables_header(
         allocated=allocated,
         page_specs=page_specs,
         sub_item0=sub_item0,
-        out_dir=out_path.parent,
+        leaf_val_base=tp.budgets.text_slot_leaf_val_base,
+        leaf_val_cap=tp.budgets.text_slot_leaf_val_capacity,
     )
     lines.extend(widget_lines)
     lines.extend(

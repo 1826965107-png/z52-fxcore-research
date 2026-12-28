@@ -470,11 +470,19 @@ static void test_editing_preview_cancel_retry_async_and_panel_kinds(void) {
     assert(vs->edit.mode == Z52_VIEW_EDIT_NUMBER && vs->edit.staged_val == -1);
     assert(g_preview_calls == 1u && g_preview_val == -1 && g_commit_calls == 0u && g_num_val == -4);
 
-    /* Step +1 -> +2 (negative zero-crossing), format shows "+2 dB" */
+    /* Step +1 -> +2 (negative zero-crossing), label is clean "Gain" and right value is "+2dB" with BIDIR control */
     assert(send_evt(vs, Z52_FW_EVT_RIGHT, 0) == Z52_VIEW_EVT_CONSUMED);
     assert(vs->edit.staged_val == 2 && g_preview_val == 2);
     assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap));
-    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_EN, buf, sizeof(buf), snap.row_cfg), "Gain: +2dB") == 0);
+    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_EN, buf, sizeof(buf), snap.row_cfg), "Gain") == 0);
+    assert(snap.format_row_value != NULL);
+    assert(strcmp(snap.format_row_value(vs, z52_view_current(vs), 1u, FW_LANG_EN, buf, sizeof(buf), snap.row_cfg), "+2dB") == 0);
+    {
+        z52_ui_control_t ctrl = {0};
+        assert(snap.get_row_control != NULL && snap.get_row_control(1u, snap.row_cfg, &ctrl) == 1u);
+        assert(ctrl.kind == Z52_UI_CTRL_BIDIR && ctrl.value == 2 && ctrl.min_val == -10 && ctrl.max_val == 10);
+        assert((ctrl.flags & Z52_UI_CTRL_F_EDITING) != 0u);
+    }
 
     /* Preview failure -> triggers on_cancel, sets PREVIEW_UNAVAIL, shows "Value only" footer, still editable & cancellable */
     g_preview_rc = -1;

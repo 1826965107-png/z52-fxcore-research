@@ -61,6 +61,14 @@ STOCK_MAIN_BI = ROOT / "local" / "unpacked_z52" / "eg2270_0120i0.bi"
 LOADER_MANIFEST = ROOT / "build" / "loader" / "loader_manifest.json"
 
 
+class _MockStaticGate(Feature):
+    name = "mock_static_gate"
+    domain = "core"
+    description = "Minimal mock resident_core gate enabling static patch_ext zeroing in mock-target tests"
+    resident_core = True
+    c_sources = ()
+
+
 class _PortablePilotFeature(Feature):
     """Target-portable feature using only TargetProfile PNG, menu, and RAM paths."""
 
@@ -205,9 +213,12 @@ class TestBuildPlanDeterminismAndParity(unittest.TestCase):
         )
 
     def test_plan_is_immutable(self) -> None:
-        plan = plan_build(["log", "photo_lut"], mode="static", img=self.stock_img)
+        plan = plan_build(["gate", "log", "photo_lut"], mode="static", img=self.stock_img)
         with self.assertRaises(dataclasses.FrozenInstanceError):
             plan.profile = "debug"  # type: ignore[misc]
+        # Static build with VG menu (requires ui_pool in patch_ext) without resident 'gate' MUST fail loudly
+        with self.assertRaisesRegex(ValueError, r"ui_pool.*patch_ext.*gate"):
+            plan_build([_ManyMenuFeature()], mode="static", target=Z52_C120_PROFILE)
 
     def test_shuffled_and_duplicated_inputs_produce_identical_plans(self) -> None:
         canonical = list(PRESETS["full"])
@@ -501,7 +512,7 @@ class TestTargetProfileAndMockPortability(unittest.TestCase):
         mock_a = make_mock_target_profile(
             Z52_C120_PROFILE,
             id="sim_alpha",
-            capabilities=("png_service", "native_menu", "hdr_preview"),
+            capabilities=("png_service", "native_menu", "native_vg_gui", "hdr_preview"),
             fw_hooks={
                 "mock_png_0": (0x4033626C, 0x40339094),
             },
@@ -524,7 +535,7 @@ class TestTargetProfileAndMockPortability(unittest.TestCase):
         mock_b = make_mock_target_profile(
             Z52_C120_PROFILE,
             id="sim_beta",
-            capabilities=("png_service", "native_menu"),  # lacks optional hdr_preview
+            capabilities=("png_service", "native_menu", "native_vg_gui"),  # lacks optional hdr_preview
             fw_hooks={
                 "mock_png_alt": (0x40336404, 0x40339094),
             },
@@ -540,8 +551,8 @@ class TestTargetProfileAndMockPortability(unittest.TestCase):
             },
         )
 
-        plan_a = plan_build([pilot], mode="static", target=mock_a)
-        plan_b = plan_build([pilot], mode="static", target=mock_b)
+        plan_a = plan_build([_MockStaticGate(), pilot], mode="static", target=mock_a)
+        plan_b = plan_build([_MockStaticGate(), pilot], mode="static", target=mock_b)
 
         # PNG icon IDs & hook sites changed purely via TargetProfile
         self.assertEqual((plan_a.png_overrides[0].solid_id, plan_a.png_overrides[0].outline_id), (4001, 4002))
@@ -569,10 +580,12 @@ class TestTargetProfileAndMockPortability(unittest.TestCase):
         self.assertEqual(plan_b.menus[0].opt_item_base, 30000)
 
         # Optional capability missing on sim_beta -> cleanly degraded with reason
-        self.assertEqual(plan_a.features[0].status, "linked")
+        pilot_a = next(f for f in plan_a.features if f.name == "pilot_portable")
+        pilot_b = next(f for f in plan_b.features if f.name == "pilot_portable")
+        self.assertEqual(pilot_a.status, "linked")
         self.assertEqual(plan_a.degradations, ())
-        self.assertEqual(plan_b.features[0].status, "degraded")
-        self.assertEqual(plan_b.features[0].degraded_capabilities, ("hdr_preview",))
+        self.assertEqual(pilot_b.status, "degraded")
+        self.assertEqual(pilot_b.degraded_capabilities, ("hdr_preview",))
         self.assertEqual(len(plan_b.degradations), 1)
         self.assertIn("HDR preview disabled", plan_b.degradations[0].reason)
 
@@ -581,29 +594,34 @@ class TestTargetProfileAndMockPortability(unittest.TestCase):
         base_mock = make_mock_target_profile(
             Z52_C120_PROFILE,
             id="sim_missing",
-            capabilities=("png_service", "native_menu"),
+            capabilities=("png_service", "native_menu", "native_vg_gui"),
             png_icon_groups={"pilot_badge": {"kind": "exact_pair", "solid_id": 4001, "outline_id": 4002}},
         )
 
         # 1. Missing required PNG icon group
         m_no_group = make_mock_target_profile(base_mock, id="sim_no_group", png_icon_groups={})
         with self.assertRaisesRegex(ValueError, r"pilot_portable.*sim_no_group.*pilot_badge"):
-            plan_build([pilot], mode="static", target=m_no_group)
+            plan_build([_MockStaticGate(), pilot], mode="static", target=m_no_group)
 
         # 2. Missing required PNG hook binding
         m_no_hook = make_mock_target_profile(base_mock, id="sim_no_hook", drop_fw_hooks=("png_asset_get_0",))
         with self.assertRaisesRegex(ValueError, r"pilot_portable.*sim_no_hook.*png_asset_get_0"):
-            plan_build([pilot], mode="static", target=m_no_hook)
+            plan_build([_MockStaticGate(), pilot], mode="static", target=m_no_hook)
 
         # 3. Missing required native menu target
         m_no_menu = make_mock_target_profile(base_mock, id="sim_no_menu", menu_valid_targets=("photo",))
         with self.assertRaisesRegex(ValueError, r"pilot_portable.*sim_no_menu.*video"):
-            plan_build([pilot], mode="static", target=m_no_menu)
+            plan_build([_MockStaticGate(), pilot], mode="static", target=m_no_menu)
 
         # 4. Missing required target capability
         m_no_cap = make_mock_target_profile(base_mock, id="sim_no_cap", drop_capabilities=("png_service",))
         with self.assertRaisesRegex(ValueError, r"pilot_portable.*sim_no_cap.*png_service"):
-            plan_build([pilot], mode="static", target=m_no_cap)
+            plan_build([_MockStaticGate(), pilot], mode="static", target=m_no_cap)
+
+        # 4b. Missing native_vg_gui capability rejected when ToggleWidget/PanelWidget needs VG controls
+        m_no_vg = make_mock_target_profile(base_mock, id="sim_no_vg", drop_capabilities=("native_vg_gui",))
+        with self.assertRaisesRegex(ValueError, r"pilot_portable.*sim_no_vg.*native_vg_gui"):
+            plan_build([_MockStaticGate(), pilot], mode="static", target=m_no_vg)
 
         # 5. Missing hook binding on real pilot feature (PhotoLutFeature) reports photo_lut + target
         m_no_mipu = make_mock_target_profile(
@@ -647,7 +665,7 @@ class TestTargetProfileAndMockPortability(unittest.TestCase):
             },
         )
         with self.assertRaisesRegex(ValueError, r"many_menus:menu:many_item_2.*available 1, shortfall 1"):
-            plan_build([_ManyMenuFeature()], mode="static", target=m_small_text)
+            plan_build([_MockStaticGate(), _ManyMenuFeature()], mode="static", target=m_small_text)
 
         # 3. Loader tick budget shrunk
         m_small_ticks = make_mock_target_profile(
@@ -932,8 +950,9 @@ class TestPhase0RecursivePageTreeAndStaticPatchExt(unittest.TestCase):
         self.assertEqual(m.deepest_path, ("merged_photo_lut", "lut_mgr", "file_picker", "options", "slots"))
         self.assertEqual(m.reachable_kinds, ("panel", "list", "asset_manager", "file_picker"))
         linked_names = {s.path.name for s in plan.sources if s.status == "linked"}
-        for expected_c in ("panel.c", "list.c", "file_picker.c", "asset_mgr.c", "z52_ui_bars.c"):
+        for expected_c in ("panel.c", "list.c", "file_picker.c", "asset_mgr.c", "z52_vg.c", "z52_gui_object.c", "z52_ui_draw.c"):
             self.assertIn(expected_c, linked_names)
+        self.assertNotIn("z52_ui_bars.c", linked_names)
 
         # Single 64 KiB ui_pool reserved in patch_ext with valid partition static bounds
         self.assertIsNotNone(plan.ui_pool)
@@ -945,10 +964,10 @@ class TestPhase0RecursivePageTreeAndStaticPatchExt(unittest.TestCase):
         self.assertIn("ui_pool", plan.ram_slots_dict)
         self.assertLessEqual(plan.ui_pool.page_arena_bound, Z52_C120_PROFILE.budgets.ui_pool_page_arena_size)
 
-        # Choice-only single feature must NOT pull panel/list/file_picker/asset_mgr/ui_bars or ui_pool
+        # Choice-only single feature must NOT pull panel/list/file_picker/asset_mgr/VG graphics or ui_pool
         choice_plan = plan_build(["false_color"], mode="dynamic", target=Z52_C120_PROFILE)
         choice_srcs = {s.path.name for s in choice_plan.sources if s.status == "linked"}
-        for unwanted in ("panel.c", "list.c", "file_picker.c", "asset_mgr.c", "z52_ui_bars.c"):
+        for unwanted in ("panel.c", "list.c", "file_picker.c", "asset_mgr.c", "z52_vg.c", "z52_gui_object.c", "z52_ui_draw.c", "z52_ui_bars.c"):
             self.assertNotIn(unwanted, choice_srcs)
         self.assertIsNotNone(choice_plan.ui_pool)
         assert choice_plan.ui_pool is not None

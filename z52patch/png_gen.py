@@ -16,7 +16,6 @@ from pathlib import Path
 from .hooks import HookSpec
 from .image import Image, require
 from .target import TargetProfile, load_target
-from .ui_bar_pngs import UI_BAR_ICON_IDS
 
 # State RAM budget for z52_png_service_state_t (64 B header + 8 x 40 B active slots = 384 B)
 PNG_SERVICE_RAM_BYTES = 384
@@ -126,19 +125,6 @@ def collect_png_overrides(
     owner_by_table_va: dict[int, tuple[str, str]] = {}
 
     feat_list = list(features)
-    has_ui_bars = False
-    for feat in feat_list:
-        m_getter = getattr(feat, "menu_items", None)
-        if m_getter is None:
-            continue
-        for pspec in m_getter():
-            w = getattr(pspec, "widget", None)
-            if w is not None and (getattr(pspec, "widget_kind", "") in ("panel", "toggle") or getattr(w, "row_bars", ())):
-                has_ui_bars = True
-                break
-        if has_ui_bars:
-            break
-
     pairs: list[tuple[str, list[PngOverride]]] = []
     for feat in feat_list:
         feat_name = str(getattr(feat, "name", feat.__class__.__name__))
@@ -148,11 +134,6 @@ def collect_png_overrides(
         overrides = list(getter())
         if overrides:
             pairs.append((feat_name, overrides))
-    if has_ui_bars and (target is None or target.has_capability("png_service")):
-        pairs.append((
-            "menu_ui_bars",
-            [PngOverride(icon_group="ui_bars", select_fn="z52_ui_bar_select_png", solid_ids=UI_BAR_ICON_IDS)],
-        ))
 
     for feat_name, overrides in pairs:
         if overrides and target is not None:

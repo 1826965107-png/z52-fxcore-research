@@ -1,6 +1,6 @@
 # UI 开发指南（FXCore）
 
-本文档说明如何用 FXCore 声明式 UI 体系在机身原生菜单中新增页面、组合控件、接入自适应小方块指示条与原厂 `0x021` 确认弹窗。底层逆向地址见 [原生菜单与 HUD](reference/UI_MENU.md)，红线约束见 [开发规范](../AGENTS.md)。
+本文档说明如何用 FXCore 声明式 UI 体系在机身原生菜单中新增页面、组合控件、接入原生 OpenVG 矢量控件与原厂 `0x021` 确认弹窗。底层逆向地址见 [原生菜单与 HUD](reference/UI_MENU.md)，红线约束见 [开发规范](../AGENTS.md)。
 
 ---
 
@@ -9,14 +9,16 @@
 ```text
 features/<domain>/<name>/feature.py   ← 声明 PageSpec + 控件 + 双语 Text(zh, en)
         │
-        ▼ (编译期生成 gen/z52_menu_gen.h + gen/z52_ui_bar_pngs_gen.h)
+        ▼ (编译期生成 gen/z52_menu_gen.h)
 runtime/ui/z52_view_stack.c           ← 8 层 PageBinding 页面栈、统一编辑/预览协议、旧事件与热拔卡作废
 runtime/ui/z52_ui_memory.c            ← 64 KiB GUI 专属池（page_arena / obj_block / draw_batch，按需预留）
 runtime/ui/widgets/*.c                ← 独立 Pure-RO 控件（按需链接，零业务耦合）
+runtime/ui/z52_ui_draw.c              ← 6 类控件几何布局与矢量批生成（按需链接，零硬编码地址）
         │
-        ▼ (统一快照 z52_ui_view_snapshot_t)
-runtime/ui/z52_menu_kit.c             ← 尼康原生窗口/事件表/文本槽/0x021 弹窗适配
-runtime/ui/z52_ui_bars.c              ← Slot 43 原生 GRAY8 PNG 行尾自适应小方块渲染
+        ▼ (统一快照 z52_ui_view_snapshot_t + 值语义矢量命令批)
+runtime/ui/z52_menu_kit.c             ← 尼康原生窗口/事件表/文本槽/叶页 0x4B19 右值列/0x021 弹窗适配
+runtime/drivers/z52_gui_object.c      ← 单一原厂 GUI 覆盖对象（Fenestra 挂载/撤销/摘除/隔离生命周期）
+runtime/drivers/z52_vg.c              ← 同步 GRAPHIC 任务 OpenVG IPC 批执行与无条件裁剪还原
 ```
 
 业务功能统一从 [z52patch/ui_schema.py](../z52patch/ui_schema.py) 直接导入 `PageSpec`、`SubPageSpec`、控件类型与 `Text`，只写声明与极简回调（`plan.py` 递归解析可达子页依赖、栈深 `<= 8`、文本池与 `ui_pool` 预算），**严禁**经 `menu_gen`/`builder` 转发导入、直接访问尼康窗口偏移或调用 `fw_text_*` / `fw_menu_*`。
@@ -27,8 +29,8 @@ runtime/ui/z52_ui_bars.c              ← Slot 43 原生 GRAY8 PNG 行尾自适�
 
 | 控件 | 源码 | 适用场景 | 交互与视觉 |
 | --- | --- | --- | --- |
-| `ChoiceWidget` | `widgets/choice.c` | 1–9 项静态单选（如 Log、伪色） | `OK`/右键立即选中并返回；支持可选 `confirm_prompt` 弹原厂 `0x021` 是/否弹窗、可选 `row_bars` |
-| `ToggleWidget` | `widgets/panel.c` + `z52_ui_bars.c` | 独立 2 态开关 | 系统图标样式右对齐开关（`[ O OFF ]` / `[ ON O ]`），行文案自动省略「开/关」字样；`←` 返回上级，右键/`OK`/拨轮原地切换 |
+| `ChoiceWidget` | `widgets/choice.c` | 1–9 项静态单选（如 Log、伪色） | `OK`/右键立即选中并返回；支持可选 `confirm_prompt` 弹原厂 `0x021` 是/否弹窗 |
+| `ToggleWidget` | `widgets/panel.c` + `z52_ui_draw.c` | 独立 2 态开关 | 原生 OpenVG 圆角胶囊开关（ON/OFF 及置灰态），行文案与右值列自动省略「开/关」字样；`←` 返回上级，右键/`OK`/拨轮原地切换 |
 | `PanelWidget` + `PanelRowSpec` | `widgets/panel.c` | 1–64 行参数面板（超 9 行或含子页自动走 64 槽滚动池；柔光、颗粒、LUT 强度、N-RAW 码率、实况照片、AI 识别增强） | 支持 7 类行控件：`stepper`/`radio`/`toggle`/`subpage`/`number`/`action`/`info`，支持 `visible_if` 稳定 `row_id` 焦点恢复与只读说明行。全站统一**暂存浏览/编辑两态**：浏览态 `←` 返回上级、`OK`/右键进入暂存编辑/切开关/进子页/执行动作，主/副拨轮首格进入编辑并步进 1 格（零写入）；编辑态右侧方块条原地不变宽并展开 `◀ … ▶`、其余行置灰锁定 `↑/↓`、右对齐底栏切换为「`←→调节 [OK]存 [MENU]取消`」，`MENU`/`BACK` 零写入取消回浏览态，`OK` 仅在变值时提交一次（支持失败保留草稿与延迟保存重试） |
 | `InfoViewerWidget` | `widgets/info_viewer.c` | 只读长文说明/诊断分页 | 按像素宽度与 UTF-16 容量自动折行并分页，支持上下翻页与返回 |
 | `ListWidget` | `widgets/list.c` | 1–17 项动态滚动单选（16 槽 LUT / 快门音） | 支持 `on_open_fn` 懒扫描 SD 与动态行文案 |
@@ -98,10 +100,10 @@ PageSpec(
 ```
 
 C 侧只需提供极简 `uint32_t get(void)` / `int set(uint32_t v)`（返回 `Z52_COMMIT_OK` / `Z52_COMMIT_ERR_REJECTED` / `Z52_COMMIT_APPLIED_PENDING` / `Z52_COMMIT_ERR_SAVE_FAILED`，以及可选 `uint8_t is_disabled(void)` / `uint8_t is_visible(void)`），`panel.c` 自动处理：
-- 双语行文案拼装（编辑态实时反映暂存草稿值且不附加多余括弧）与右对齐底栏提示（`0x7FC`）；
+- 左标签 / 右对齐数值（原厂 `0x4B19`，空闲槽 `274..299`） / 最右固定宽度 OpenVG 矢量控件三列布局：左标签 `+0xC0` 自动限宽防碰撞，开关行自动省略冗余数值；
 - 统一浏览/编辑态导航：浏览态 `←` 返回上级、`OK`/右键进入行编辑/切开关/进子页、前后拨轮首格进入暂存编辑；编辑态 `←/→`/拨轮限位调节、`↑/↓` 锁行、`MENU`/`BACK` 零写入取消、`OK` 仅在变值时提交一次并返回浏览态；
 - 禁用行（及编辑态下非当前行）原厂置灰与输入拦截；
-- 右侧 `130×36` 自适应圆角小方块（复用原厂 `0x064A..0x064F` 槽，2–8 格固定占用中间 `104 px` 并在两侧预留箭头位，进编辑态展开 `◀ … ▶` 边界感知箭头且不缩小或偏移进度条）、原厂 4 态 RGBA 开关图标（`kind="toggle"` 运行期经 `z52_png_lookup_stock_asset()` 直接查原厂 PNG 资源表 `0x1259..0x125C`，零原厂资源拷入补丁，自动省略行内「开/关」字样），以及嵌套子页行（`kind="subpage"`：自动渲染右对齐 `>` 箭头含置灰态，压入自定义 `ViewStack` 子页时以透明占位 PNG 屏蔽原厂图标槽）。
+- 最右侧原生 OpenVG 矢量控件（经单一原厂 GUI 覆盖对象 `z52_gui_object` + 同步 `GRAPHIC` IPC `z52_vg` 渲染，零自制 PNG）：支持 6 类矢量控件（`SEGMENTS` 2–8 格累加、`RADIO` 2–8 格单选胶囊、`SLIDER` 连续滑条、`BIDIR` 双向零点刻度条、`TOGGLE` 圆角胶囊开关、`SUBPAGE` 右指 `>` 箭头）；浏览态与编辑态轨道坐标零位移，进编辑态在两侧预留槽展开边界感知 `◀ … ▶` 箭头，焦点黄底行自动切高对比深色方案。
 
 ### 3.3 独立复用 `FilePicker`（声明式 `SubPageSpec` / 只读 `PageBinding`）
 

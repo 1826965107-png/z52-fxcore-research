@@ -251,7 +251,8 @@ static void amw_home_build_snapshot(
     out->all_disabled    = 0u;
     out->format_row      = amw_home_format_row;
     out->is_row_disabled = NULL;
-    out->get_row_bar     = NULL;
+    out->format_row_value = NULL;
+    out->get_row_control  = NULL;
     out->row_cfg         = cfg;
 }
 
@@ -379,7 +380,8 @@ static void amw_files_build_snapshot(
     out->all_disabled    = (cnt == 0u) ? 1u : 0u;
     out->format_row      = amw_files_format_row;
     out->is_row_disabled = NULL;
-    out->get_row_bar     = NULL;
+    out->format_row_value = NULL;
+    out->get_row_control  = NULL;
     out->row_cfg         = cfg;
 }
 
@@ -484,7 +486,8 @@ static void amw_options_build_snapshot(
     out->all_disabled    = 0u;
     out->format_row      = amw_options_format_row;
     out->is_row_disabled = NULL;
-    out->get_row_bar     = NULL;
+    out->format_row_value = NULL;
+    out->get_row_control  = NULL;
     out->row_cfg         = cfg;
 }
 
@@ -701,7 +704,8 @@ static void amw_import_slots_build_snapshot(
     out->all_disabled    = (cnt == 0u) ? 1u : 0u;
     out->format_row      = amw_import_slots_format_row;
     out->is_row_disabled = NULL;
-    out->get_row_bar     = NULL;
+    out->format_row_value = NULL;
+    out->get_row_control  = NULL;
     out->row_cfg         = cfg;
 }
 
@@ -722,7 +726,8 @@ static void amw_delete_slots_build_snapshot(
     out->all_disabled    = (cnt == 0u) ? 1u : 0u;
     out->format_row      = amw_delete_slots_format_row;
     out->is_row_disabled = NULL;
-    out->get_row_bar     = NULL;
+    out->format_row_value = NULL;
+    out->get_row_control  = NULL;
     out->row_cfg         = cfg;
 }
 

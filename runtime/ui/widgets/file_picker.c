@@ -220,7 +220,8 @@ static void fp_build_snapshot(
     out->all_disabled    = (cnt == 0u) ? 1u : 0u;
     out->format_row      = fp_format_row;
     out->is_row_disabled = NULL;
-    out->get_row_bar     = NULL;
+    out->format_row_value = NULL;
+    out->get_row_control  = NULL;
     out->row_cfg         = cfg;
 }
 

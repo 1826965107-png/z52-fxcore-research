@@ -263,7 +263,8 @@ static void info_build_snapshot(
     out->all_disabled    = 1u;
     out->format_row      = info_format_row;
     out->is_row_disabled = info_is_row_disabled;
-    out->get_row_bar     = NULL;
+    out->format_row_value = NULL;
+    out->get_row_control  = NULL;
     out->row_cfg         = cfg;
 }
 

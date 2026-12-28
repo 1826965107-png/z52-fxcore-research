@@ -575,15 +575,20 @@ class TestModuleIsolationAndPresets(unittest.TestCase):
                 self.assertNotIn(forbidden, txt, f"{fname} must not depend on {forbidden}")
 
         # Legacy pre-v4 UI shims and dead fields must stay completely deleted (zero compatibility forwarding)
+        self.assertFalse((ROOT / "z52patch" / "ui_bar_pngs.py").exists(), "Legacy ui_bar_pngs.py must be deleted")
+        self.assertFalse((ROOT / "runtime" / "ui" / "z52_ui_bars.c").exists(), "Legacy z52_ui_bars.c must be deleted")
         for rel_p, legacy_syms in (
-            ("runtime/ui/z52_ui_kit.h", ("am_pop_to_home", "z52_ui_format_bar", "title_buf", "bar_window")),
+            ("runtime/ui/z52_ui_kit.h", ("am_pop_to_home", "z52_ui_format_bar", "title_buf", "bar_window", "bar_active", "bar_item_idx")),
             ("runtime/ui/z52_ui_kit.c", ("z52_ui_format_bar",)),
-            ("runtime/ui/z52_widgets.h", ("z52_widget_post_dispatch", "stays_on_pick", "intercepts_back", "intercepts_dial", "row_ctx")),
+            ("runtime/ui/z52_widgets.h", ("z52_widget_post_dispatch", "stays_on_pick", "intercepts_back", "intercepts_dial", "row_ctx", "z52_ui_row_bar_t", "get_row_bar", "Z52_UI_BAR_SEGMENTS", "row_controls")),
+            ("runtime/ui/widgets/choice.c", ("row_controls", "choice_get_row_control")),
             ("runtime/ui/z52_widgets.c", ("z52_widget_post_dispatch",)),
-            ("runtime/ui/z52_menu_kit.c", ("z52_menu_ev_ok_exit", "z52_widget_post_dispatch", "menu_bind_utf8")),
+            ("runtime/ui/z52_menu_kit.c", ("z52_menu_ev_ok_exit", "z52_widget_post_dispatch", "menu_bind_utf8", "z52_menu_query_row_bar")),
             ("runtime/ui/z52_view_stack.c", ("vs_zero_bytes",)),
             ("runtime/ui/widgets/asset_mgr.c", ("amw_file_label", "amw_rescan_files", "amw_format_sd_dir_subtitle")),
-            ("z52patch/menu_gen.py", ("z52_menu_ev_ok_exit", "z52_menu_ok_trans")),
+            ("z52patch/ui_schema.py", ("row_bars", "uses_bars")),
+            ("z52patch/menu_gen.py", ("z52_menu_ev_ok_exit", "z52_menu_ok_trans", "ui_bar_pngs", "z52_ui_bar_pngs_gen.h", "row_bars", "row_controls")),
+            ("z52patch/png_gen.py", ("ui_bar_pngs", "z52_ui_bar_select_png", "menu_ui_bars")),
         ):
             txt = (ROOT / rel_p).read_text(encoding="utf-8")
             for sym in legacy_syms:
@@ -591,6 +596,15 @@ class TestModuleIsolationAndPresets(unittest.TestCase):
                     re.search(rf"\b{re.escape(sym)}\b", txt),
                     f"Legacy symbol {sym!r} must not remain in {rel_p}",
                 )
+
+        # C4 layering: runtime/drivers/z52_{vg,gui_object}.{h,c} must NEVER reverse-depend on runtime/ui/
+        # and must NEVER hardcode C1.20 ROM/MMIO addresses (those belong in firmware/<target>/).
+        for drv_name in ("z52_vg.h", "z52_vg.c", "z52_gui_object.h", "z52_gui_object.c"):
+            txt = (ROOT / "runtime" / "drivers" / drv_name).read_text(encoding="utf-8")
+            for forbidden in ("z52_ui_kit", "z52_ui_draw", "z52_menu_kit", "z52_view_stack", "z52_widgets"):
+                self.assertNotIn(forbidden, txt, f"{drv_name} must not reverse-depend on {forbidden}")
+            for raw_addr in ("0x402F", "0x4033", "0x403A", "0x403B", "0x403F", "0x4040", "0x0A16"):
+                self.assertNotIn(raw_addr.lower(), txt.lower(), f"{drv_name} must not hardcode C1.20 address {raw_addr}")
 
     def test_load_target_and_cli_target_flag(self) -> None:
         import sys

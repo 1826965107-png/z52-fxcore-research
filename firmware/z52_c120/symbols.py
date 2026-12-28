@@ -290,6 +290,20 @@ FW_FUNCS: dict[str, int] = {
     # PCNNP AI Subject Detection & CEVA-XM6 ELF loader verified ROM callees (--profile debug; Slots 78..79)
     "fw_pcnnp_load":                  0x40C9B680,  # PCNNP model DMA loader (steps 0..14)
     "fw_xm6_elf_load":                0x40C92E64,  # CEVA-XM6 ELF loader (elf_rom, int_dst, ext_dst)
+
+    # Verified EXPEED 7 GRAPHIC-task synchronous OpenVG IPC wrappers & native GUI container/rect APIs (G1/C4)
+    "fw_vg_get_surface_info":         0x402F0AD8,  # void (uint32_t kind, uint64_t *out): kind=2 -> (h<<16)|w (8B store!)
+    "fw_vg_finish":                   0x402F1248,  # void (void): synchronous GRAPHIC IPC vgFinish
+    "fw_vg_set_scissor_tl":           0x402F1464,  # void (const int16_t rect[4] | NULL): top-left {x0,y0,x1,y1}
+    "fw_vg_fill_rect_tl":             0x402F14CC,  # void (const fw_vg_fill_req_t *req): top-left fill rect/roundrect
+    "fw_vg_stroke_rect_tl":           0x402F17A0,  # void (x, y, w, h, color_rgba, stroke_w, radius): top-left stroke
+    "fw_vg_clear_rect_tl":            0x402F190C,  # void (const fw_vg_fill_req_t *req): top-left clear
+    "fw_gui_container_add":           0x404034E4,  # void (void *container, void *obj): append to container+0xC8
+    "fw_gui_container_remove":        0x40403518,  # uint32_t (void *container, void *obj): remove & return 1/0
+    "fw_gui_container_find_node":     0x40334E78,  # void (void *container, void *obj, void **out_node): membership
+    "fw_gui_container_mark_dirty":    0x40403538,  # uint32_t (void *container, uint32_t dirty): mark all children
+    "fw_widget_set_rect":             0x403FE498,  # uint32_t (void *widget, const int16_t rect[4]): set +0x10/+0x60
+    "fw_widget_get_rect":             0x40402FDC,  # void (void *widget, int16_t out_rect[4]): read widget rect
 }
 for _vbar_off in range(0, 0x800, 0x80):
     FW_FUNCS[f"fw_vbar_slot_{_vbar_off:03x}"] = STOCK_VBAR_VA + _vbar_off

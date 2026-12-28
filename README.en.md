@@ -208,8 +208,8 @@ Z52_CUSTOM_FIRMWARE/
 ├── runtime/                        Layer 2. Read-only camera services without libc or libm (5 role subdirs)
 │   ├── core/                       z52_gate, z52_loader, z52_fwver, z52_ram.h, z52_mem.h
 │   ├── services/                   z52_persist, z52_fs/fs_replace, z52_settings, z52_card_cfg, z52_lut_io, z52_str
-│   ├── drivers/                    z52_lv_pipe/lut3d, z52_disp_va, z52_isp_mipu/still, z52_still, z52_hud, z52_osd, z52_png_service
-│   ├── ui/                         z52_menu_kit, z52_ui_kit, z52_ui_bars, z52_view_stack, widgets/*, z52_i18n.h
+│   ├── drivers/                    z52_lv_pipe/lut3d, z52_disp_va, z52_isp_mipu/still, z52_still, z52_hud, z52_osd, z52_png_service, z52_vg, z52_gui_object
+│   ├── ui/                         z52_menu_kit, z52_ui_kit, z52_ui_memory, z52_ui_draw, z52_view_stack, widgets/*, z52_i18n.h
 │   └── codecs/                     z52_cube_fit (photo/video), z52_wav_io (on-demand, zero dependency on ui/)
 ├── features/                       Layer 3. Feature & debug modules (zero raw addresses, cross-feature includes or driver bypasses)
 │   ├── __init__.py                 ALL_FEATURES, PRESETS, conflict and dependency resolution

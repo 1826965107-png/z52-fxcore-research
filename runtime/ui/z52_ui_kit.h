@@ -124,15 +124,18 @@ typedef struct z52_ui_shared_ram {
     uint32_t am_selected_file, am_file_count;
     uint32_t home_row, new_slot, option_row, dirs_init_mask;
     uint32_t active_lang;
-    uint8_t  bar_active;
-    uint8_t  bar_item_idx;
-    uint8_t  _pad_bar[2];
+    z52_ui_obj_handle_t gui_obj_handle;
+    uint32_t            gui_handle_gen;
+    uint32_t            gui_batch_seq;
+    /* 192 B 8-byte-aligned backing for z52_gui_mount_t (owned exclusively by z52_menu_kit.c) */
+    uint64_t            gui_mount_storage[24];
     z52_ui_confirm_ctx_t confirm;
     uint8_t slots[17];
     char am_drive;
     char am_status[Z52_UI_ROW_TEXT_CAP];
     char confirm_prompt[Z52_UI_ROW_TEXT_CAP]; /* bilingual prompt shown in native 0x021 Yes/No popup */
     char row_buf[Z52_UI_ROW_TEXT_CAP];        /* consumed immediately by fw_text_store_utf8 */
+    char leaf_val_buf[48];                    /* right-aligned leaf 0x4B19 value formatting buffer */
     char subtitle_buf[Z52_UI_ROW_TEXT_CAP];   /* bilingual subtitle/footer formatting buffer */
     char value_buf[Z52_UI_ROW_TEXT_CAP];      /* bilingual parent right-value buffer */
     /* Cached directory listing (64 x 88 B = 5,632 B; removed in C7 when last consumer migrates) */

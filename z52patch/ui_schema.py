@@ -126,7 +126,6 @@ class ChoiceWidget:
     get_short_label_fn: str | None = None
     setting_key: str | None = None
     confirm_prompt: Text | None = None
-    row_bars: tuple[tuple[str, int, int], ...] = ()
 
     def __post_init__(self) -> None:
         require(1 <= len(self.options) <= 9, f"ChoiceWidget must have 1..9 options (got {len(self.options)})")
@@ -135,16 +134,6 @@ class ChoiceWidget:
                 len(self.short_options) == len(self.options),
                 f"ChoiceWidget short_options ({len(self.short_options)}) must match options ({len(self.options)})",
             )
-        if self.row_bars:
-            require(
-                len(self.row_bars) == len(self.options),
-                f"ChoiceWidget row_bars ({len(self.row_bars)}) must match options ({len(self.options)})",
-            )
-            for mode, val, cnt in self.row_bars:
-                require(mode in ("none", "segments", "radio"), f"ChoiceWidget invalid row_bar mode: {mode!r}")
-                if mode != "none":
-                    require(2 <= cnt <= 8, f"ChoiceWidget row_bar count must be 2..8 (got {cnt})")
-                    require(0 <= val <= cnt, f"ChoiceWidget row_bar value {val} out of range 0..{cnt}")
         require(self.get_fn.isidentifier(), f"ChoiceWidget invalid get_fn: {self.get_fn!r}")
         require(self.pick_fn.isidentifier(), f"ChoiceWidget invalid pick_fn: {self.pick_fn!r}")
         if self.get_short_label_fn is not None:
@@ -156,7 +145,7 @@ class ChoiceWidget:
 
 @dataclass(frozen=True)
 class ToggleWidget:
-    """Declarative 2-state binary switch (renders stock right-aligned toggle icon, omits ON/OFF text)."""
+    """Declarative 2-state binary switch (renders OpenVG vector capsule toggle, omits ON/OFF text)."""
 
     options: tuple[Text, Text]
     get_fn: str
@@ -567,7 +556,7 @@ class WidgetMeta:
     internal_kinds: tuple[str, ...]
     required_capabilities: tuple[str, ...]
     uses_scroll_pool: bool
-    uses_bars: bool
+    uses_vg: bool
     retained_arena_bytes: int  # Conservative upper bound kept while suspended as ancestor (64B aligned)
     active_scratch_bytes: int  # Conservative transient scratch when active at stack top (64B aligned)
 
@@ -579,7 +568,7 @@ WIDGET_METADATA: dict[str, WidgetMeta] = {
         internal_kinds=(),
         required_capabilities=("native_menu",),
         uses_scroll_pool=False,
-        uses_bars=False,
+        uses_vg=False,
         retained_arena_bytes=256,
         active_scratch_bytes=256,
     ),
@@ -587,9 +576,9 @@ WIDGET_METADATA: dict[str, WidgetMeta] = {
         kind="toggle",
         c_sources=(("widgets/panel.c", "widget_panel"),),
         internal_kinds=("panel",),
-        required_capabilities=("native_menu",),
+        required_capabilities=("native_menu", "native_vg_gui"),
         uses_scroll_pool=False,
-        uses_bars=True,
+        uses_vg=True,
         retained_arena_bytes=256,
         active_scratch_bytes=256,
     ),
@@ -597,9 +586,9 @@ WIDGET_METADATA: dict[str, WidgetMeta] = {
         kind="panel",
         c_sources=(("widgets/panel.c", "widget_panel"),),
         internal_kinds=(),
-        required_capabilities=("native_menu",),
+        required_capabilities=("native_menu", "native_vg_gui"),
         uses_scroll_pool=False,
-        uses_bars=True,
+        uses_vg=True,
         retained_arena_bytes=512,
         active_scratch_bytes=512,
     ),
@@ -609,7 +598,7 @@ WIDGET_METADATA: dict[str, WidgetMeta] = {
         internal_kinds=(),
         required_capabilities=("native_menu",),
         uses_scroll_pool=True,
-        uses_bars=False,
+        uses_vg=False,
         retained_arena_bytes=512,
         active_scratch_bytes=1024,
     ),
@@ -619,7 +608,7 @@ WIDGET_METADATA: dict[str, WidgetMeta] = {
         internal_kinds=(),
         required_capabilities=("native_menu",),
         uses_scroll_pool=True,
-        uses_bars=False,
+        uses_vg=False,
         # Retained: 64-entry page dir table (8 KiB) + path stack (512 B) + current path/FileRef (512 B)
         retained_arena_bytes=9216,
         # Active scratch: sort buffer + UTF-8/name normalization temporaries
@@ -634,7 +623,7 @@ WIDGET_METADATA: dict[str, WidgetMeta] = {
         internal_kinds=("file_picker",),
         required_capabilities=("native_menu",),
         uses_scroll_pool=True,
-        uses_bars=False,
+        uses_vg=False,
         # Home page retained (FilePicker/Options/Slots internal layers accounted explicitly in analyzer)
         retained_arena_bytes=512,
         active_scratch_bytes=512,
@@ -645,7 +634,7 @@ WIDGET_METADATA: dict[str, WidgetMeta] = {
         internal_kinds=(),
         required_capabilities=("native_menu",),
         uses_scroll_pool=True,
-        uses_bars=False,
+        uses_vg=False,
         retained_arena_bytes=1024,
         active_scratch_bytes=1024,
     ),
@@ -668,7 +657,7 @@ class PageTreeAnalysis:
     deepest_path: tuple[str, ...]
     reachable_kinds: tuple[str, ...]
     reachable_pages: tuple[str, ...]
-    uses_bars: bool
+    uses_vg: bool
     uses_ui_pool: bool
     page_arena_peak_bytes: int
     page_arena_peak_path: tuple[str, ...]
@@ -742,7 +731,7 @@ def analyze_page_tree(
     reachable_pages_list: list[str] = []
     max_capacity = 1
     uses_scroll_pool = False
-    uses_bars = False
+    uses_vg = False
     uses_ui_pool = bool(root.uses_ui_pool)
     max_depth = 1
     deepest_path: tuple[str, ...] = (root.id,)
@@ -804,7 +793,7 @@ def analyze_page_tree(
         active_ids: tuple[str, ...],
         ancestors_retained: int,
     ) -> None:
-        nonlocal max_capacity, uses_scroll_pool, uses_bars, uses_ui_pool
+        nonlocal max_capacity, uses_scroll_pool, uses_vg, uses_ui_pool
 
         kind = widget_kind_of(widget)
         _validate_widget_texts(widget, f"Page({node_id})")
@@ -815,8 +804,8 @@ def analyze_page_tree(
 
         if meta.uses_scroll_pool:
             uses_scroll_pool = True
-        if meta.uses_bars:
-            uses_bars = True
+        if meta.uses_vg:
+            uses_vg = True
         if node_uses_pool:
             uses_ui_pool = True
 
@@ -826,8 +815,6 @@ def analyze_page_tree(
 
         if isinstance(widget, ChoiceWidget):
             max_capacity = max(max_capacity, len(widget.options))
-            if widget.row_bars:
-                uses_bars = True
         elif isinstance(widget, ToggleWidget):
             max_capacity = max(max_capacity, 1)
         elif isinstance(widget, ListWidget):
@@ -944,7 +931,7 @@ def analyze_page_tree(
         deepest_path=deepest_path,
         reachable_kinds=tuple(reachable_kinds_list),
         reachable_pages=tuple(reachable_pages_list),
-        uses_bars=uses_bars,
+        uses_vg=uses_vg,
         uses_ui_pool=uses_ui_pool,
         page_arena_peak_bytes=peak_arena,
         page_arena_peak_path=peak_arena_path,

@@ -49,7 +49,7 @@ from z52patch.wl_patch import build_wl_patch, emit_wl_entry_source
 STOCK_MAIN_BI = ROOT / "local" / "unpacked_z52" / "eg2270_0120i0.bi"
 LOADER_MANIFEST = ROOT / "build" / "loader" / "loader_manifest.json"
 FW_DIR = ROOT / "firmware" / "z52_c120"
-PNG_CONSUMERS = frozenset({"log", "log_lut", "photo_lut", "photo_fx", "nraw_opengate", "live_photo", "pcnnp_af"})
+PNG_CONSUMERS = frozenset({"log", "log_lut", "photo_lut"})
 
 
 class _DummyFeature(Feature):
@@ -192,7 +192,7 @@ class TestSlot43PngServiceCombinations(unittest.TestCase):
         img = Image(STOCK_MAIN_BI.read_bytes()[:-2])
         feats = resolve_features(["log", "log_lut", "photo_lut"])
         resolved = collect_png_overrides(feats, img=img)
-        self.assertEqual([r.icon_group for r in resolved], ["nlog", "assist", "picture_control", "ui_bars"])
+        self.assertEqual([r.icon_group for r in resolved], ["nlog", "assist", "picture_control"])
 
         # Pick an actual icon ID from stock FW_HUD_PC_SOLID_TBL_VA (e.g., first entry)
         pc_ids = next(r.covered_ids for r in resolved if r.icon_group == "picture_control")
@@ -623,16 +623,6 @@ class TestPngServiceAArch64AndFourthConsumer(unittest.TestCase):
                 ps = RUNTIME_DRIVERS_DIR / "z52_png_service.c"
                 c_sources.append(ps)
                 seen.add(ps.resolve())
-                if any(r.icon_group == "ui_bars" for r in resolved_png):
-                    stub_bar = gen_dir / "ui_bar_stub.c"
-                    stub_bar.write_text(
-                        '#include "z52_png_service.h"\n'
-                        'void z52_ui_bar_select_png(const z52_png_select_req_t *req, z52_png_select_res_t *res) {\n'
-                        '    (void)req; (void)res;\n'
-                        '}\n',
-                        encoding="utf-8",
-                    )
-                    c_sources.append(stub_bar)
             inc_dirs: list[Path] = [gen_dir, *RUNTIME_INCLUDE_DIRS, FW_DIR]
             seen_inc: set[Path] = {p.resolve() for p in inc_dirs}
             for f in feats:
@@ -688,7 +678,7 @@ class TestPngServiceAArch64AndFourthConsumer(unittest.TestCase):
             from features.video.log.tables import generate_log_tables_header
             generate_log_tables_header(pb_base.img, base_dir1 / "gen" / "z52_log_tables.h")
             raw_before, ovr_h_before, entry_before = build_dynamic_with(base_feats, base_dir1)
-            self.assertIn("#define Z52_PNG_OVERRIDE_COUNT 4u", ovr_h_before)
+            self.assertIn("#define Z52_PNG_OVERRIDE_COUNT 3u", ovr_h_before)
 
             # C. Add 4th icon consumer (ONLY declaration + select_fn; zero changes to common runtime/gen)
             fourth_c = td_p / "fourth_icon.c"
@@ -714,7 +704,7 @@ class TestPngServiceAArch64AndFourthConsumer(unittest.TestCase):
             (with4_dir / "gen").mkdir(parents=True)
             generate_log_tables_header(pb_base.img, with4_dir / "gen" / "z52_log_tables.h")
             raw_with4, ovr_h_with4, _entry_with4 = build_dynamic_with([*base_feats, fourth_feat], with4_dir)
-            self.assertIn("#define Z52_PNG_OVERRIDE_COUNT 5u", ovr_h_with4)
+            self.assertIn("#define Z52_PNG_OVERRIDE_COUNT 4u", ovr_h_with4)
             self.assertIn("z52_fourth_test_select_png", ovr_h_with4)
             self.assertNotEqual(raw_with4, raw_before)
 
@@ -730,7 +720,7 @@ class TestPngServiceAArch64AndFourthConsumer(unittest.TestCase):
             # E. Also verify static dry-run with solo photo_lut
             pb_solo = PatchBuilder()
             rep = pb_solo.build_features(solo_feats, out_dir=td_p / "static_solo", name="static_solo", dry_run=True)
-            self.assertEqual([o["icon_group"] for o in rep["png_overrides"]], ["picture_control", "ui_bars"])
+            self.assertEqual([o["icon_group"] for o in rep["png_overrides"]], ["picture_control"])
             self.assertEqual(rep["png_overrides"][0]["icon_group"], "picture_control")
             self.assertIn("png_service", rep["ram_slots"])
             s43_chains = [c for c in rep["hook_chains"] if c["target_va"] in (0x4033626C, 0x40336404)]
