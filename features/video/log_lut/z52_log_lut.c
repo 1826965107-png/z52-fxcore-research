@@ -208,7 +208,11 @@ static void log_lut_update_active_va(volatile z52_log_lut_state_t *st) {
 
 static char log_lut_pick_browse_drive(volatile z52_log_lut_state_t *st, uint32_t *out_gen) {
     if (out_gen) *out_gen = 0u;
-    char cand[2] = { (char)st->managed_drive, (char)st->active_drive };
+    /* Prefer active card when a verified user slot is active so selector matches active state */
+    char cand[2] = {
+        (st->recovery_state == Z52_LOG_REC_VERIFIED) ? (char)st->active_drive : (char)st->managed_drive,
+        (st->recovery_state == Z52_LOG_REC_VERIFIED) ? (char)st->managed_drive : (char)st->active_drive,
+    };
     for (uint32_t i = 0u; i < 2u; i++) {
         char d = z52_browse_norm_drive(cand[i]);
         if (d != '\0') {
@@ -363,13 +367,15 @@ static void log_lut_try_recover(volatile z52_log_lut_state_t *st) {
 
             st->v3d_loaded_slot   = slot;
             st->v3d_loaded_crc    = v3d->crc32;
-            st->active_drive      = (uint8_t)rec_drv;
-            st->active_mount_gen  = rec_gen;
-            st->active_full_crc   = meta.full_crc32;
-            st->active_has_cid    = rec_has_cid;
+            st->active_drive       = (uint8_t)rec_drv;
+            st->active_mount_gen   = rec_gen;
+            st->active_full_crc    = meta.full_crc32;
+            st->active_payload_crc = meta.payload_crc32;
+            st->active_has_cid     = rec_has_cid;
             for (uint32_t i = 0u; i < 16u; i++) st->active_cid[i] = rec_has_cid ? rec_cid[i] : 0u;
-            st->managed_drive     = (uint8_t)rec_drv;
-            st->managed_mount_gen = rec_gen;
+            copy_cstr_to_vol(st->active_short, meta.short_name, Z52_LOG_LUT_SHORT_CAP);
+            st->managed_drive      = (uint8_t)rec_drv;
+            st->managed_mount_gen  = rec_gen;
             st->sd_slot_loaded    = 1u;
             st->recovery_state    = Z52_LOG_REC_VERIFIED;
             st->hw_va_slot        = 0u;
@@ -471,12 +477,14 @@ void z52_log_lut_tick(void) {
             log_lut_try_recover(st);
         }
         if (st->recovery_state == Z52_LOG_REC_VERIFIED && !log_lut_active_volume_alive(st)) {
-            st->recovery_state   = Z52_LOG_REC_RESELECT;
-            st->active_drive     = 0u;
-            st->active_mount_gen = 0u;
-            st->active_has_cid   = 0u;
-            st->active_full_crc  = 0u;
-            st->v3d_loaded_slot  = 0u;
+            st->recovery_state     = Z52_LOG_REC_RESELECT;
+            st->active_drive       = 0u;
+            st->active_mount_gen   = 0u;
+            st->active_has_cid     = 0u;
+            st->active_full_crc    = 0u;
+            st->active_payload_crc = 0u;
+            copy_cstr_to_vol(st->active_short, "", Z52_LOG_LUT_SHORT_CAP);
+            st->v3d_loaded_slot    = 0u;
             st->v3d_loaded_crc   = 0u;
             st->scan_done        = 0u;
             z52_lv_pipe_clear_video_3dlut();
@@ -543,7 +551,9 @@ void z52_log_lut_tick(void) {
         st->pending_preview = 0u;
         st->hw_va_slot = 0u;
     }
-    uint32_t desired_crc = (mode >= 1u && mode <= Z52_LOG_LUT_SLOT_COUNT) ? st->slot_crc[mode - 1u] : 0u;
+    uint32_t desired_crc = (mode == Z52_LOG_LUT_MODE_REC709)
+        ? st->slot_crc[0]
+        : ((mode >= Z52_LOG_LUT_USER_MIN && mode <= Z52_LOG_LUT_USER_MAX) ? st->active_payload_crc : 0u);
     if (target == st->hw_va_mode && mode == st->hw_va_slot && desired_crc == st->hw_va_crc &&
         !(target == Z52_LOG_LUT_HW_VA_M1_SLOT1 && curve_changed)) {
         st->menu_paused = 0u;
@@ -581,11 +591,13 @@ static void log_lut_select_slot(uint32_t idx) {
     if (idx <= Z52_LOG_LUT_MODE_REC709) {
         st->persist_loaded   = 1u;
         st->mode             = idx;
-        st->active_drive     = 0u;
-        st->active_mount_gen = 0u;
-        st->active_has_cid   = 0u;
-        st->active_full_crc  = 0u;
-        st->snor_witness     = 0u;
+        st->active_drive       = 0u;
+        st->active_mount_gen   = 0u;
+        st->active_has_cid     = 0u;
+        st->active_full_crc    = 0u;
+        st->active_payload_crc = 0u;
+        copy_cstr_to_vol(st->active_short, "", Z52_LOG_LUT_SHORT_CAP);
+        st->snor_witness       = 0u;
         st->recovery_state   = Z52_LOG_REC_IDLE;
         st->pending_preview  = (idx != Z52_LOG_LUT_MODE_OFF) ? 1u : 0u;
         st->hw_va_slot       = 0u;
@@ -643,8 +655,10 @@ static void log_lut_select_slot(uint32_t idx) {
     st->active_drive        = (uint8_t)drive;
     st->active_mount_gen    = mgen;
     st->active_full_crc     = meta.full_crc32;
+    st->active_payload_crc  = meta.payload_crc32;
     st->active_has_cid      = (rec.flags & Z52_ASSET_REC_F_HAS_CID) ? 1u : 0u;
     for (uint32_t i = 0u; i < 16u; i++) st->active_cid[i] = rec.cid[i];
+    copy_cstr_to_vol(st->active_short, meta.short_name, Z52_LOG_LUT_SHORT_CAP);
     st->recovery_state      = Z52_LOG_REC_VERIFIED;
     st->slot_crc[sidx]      = meta.payload_crc32;
     st->slot_full_crc[sidx] = meta.full_crc32;
@@ -671,7 +685,10 @@ static uint32_t log_lut_pager_active(void) {
     volatile z52_log_lut_state_t *st = z52_log_lut_state();
     log_lut_init_if_needed(st);
     log_lut_sync_from_persist(st);
-    if (st->mode >= Z52_LOG_LUT_USER_MIN && st->recovery_state != Z52_LOG_REC_VERIFIED) return 0u;
+    if (st->mode >= Z52_LOG_LUT_USER_MIN) {
+        if (st->recovery_state != Z52_LOG_REC_VERIFIED) return 0u;
+        if (st->managed_drive != 0u && st->active_drive != st->managed_drive) return 0u;
+    }
     return (st->mode <= Z52_LOG_LUT_MODE_MAX) ? st->mode : 0u;
 }
 
@@ -746,13 +763,16 @@ const char *z52_log_lut_menu_short_label(uint32_t idx) {
         return (lang == FW_LANG_ZH) ? "关" : "OFF";
     }
     if (m >= Z52_LOG_LUT_USER_MIN && m <= Z52_LOG_LUT_USER_MAX) {
-        const volatile char *label = st->slot_shorts[m - 1u];
-        for (uint32_t i = 1u; i < Z52_LOG_LUT_SLOT_COUNT; ++i) {
-            if (i == m - 1u || !(st->loaded_mask & (1u << i))) continue;
-            uint32_t j = 0;
-            while (j < Z52_LOG_LUT_SHORT_CAP && label[j] == st->slot_shorts[i][j]) {
-                if (!label[j]) return k_slot_numbers[m - 2u];
-                ++j;
+        const volatile char *label = st->active_short;
+        if (label[0] == '\0') return k_slot_numbers[m - 2u];
+        if (st->active_drive == st->managed_drive) {
+            for (uint32_t i = 1u; i < Z52_LOG_LUT_SLOT_COUNT; ++i) {
+                if (i == m - 1u || !(st->loaded_mask & (1u << i))) continue;
+                uint32_t j = 0;
+                while (j < Z52_LOG_LUT_SHORT_CAP && label[j] == st->slot_shorts[i][j]) {
+                    if (!label[j]) return k_slot_numbers[m - 2u];
+                    ++j;
+                }
             }
         }
         return (const char *)(uintptr_t)label;
@@ -807,6 +827,9 @@ static int32_t log_lut_mgr_import_file(
     volatile z52_log_lut_state_t *st = z52_log_lut_state();
     log_lut_init_if_needed(st);
 
+    /* Hold core lut_scratch_lock for the ENTIRE fit + two-phase write + verify transaction */
+    if (!z52_lut_scratch_try_lock()) return Z52_ASSET_ERR_BUSY;
+
     /* Always stage into Z52_LUT_VIDEO_3D_STAGE_VA (NEVER touches active Z52_LUT_VIDEO_3D_VA!) */
     uint8_t *stage = (uint8_t *)(uintptr_t)Z52_LUT_VIDEO_3D_STAGE_VA;
     z52_asset_file_meta_t meta;
@@ -819,19 +842,22 @@ static int32_t log_lut_mgr_import_file(
         uint32_t slot = slot_ref->slot;
         uint32_t idx  = slot - 1u;
         uint32_t bit  = 1u << idx;
-        st->loaded_mask        |= bit;
-        st->imported_mask      |= bit;
-        st->slot_crc[idx]       = meta.payload_crc32;
-        st->slot_full_crc[idx]  = meta.full_crc32;
-        st->slot_file_size[idx] = meta.file_size;
-        st->slot_src[idx]       = drive_to_lut_src(slot_ref->drive);
-        st->slot_drive[idx]     = (uint8_t)slot_ref->drive;
-        st->sd_slot_loaded      = 1u;
+        if ((char)st->managed_drive == slot_ref->drive) {
+            st->loaded_mask        |= bit;
+            st->imported_mask      |= bit;
+            st->slot_crc[idx]       = meta.payload_crc32;
+            st->slot_full_crc[idx]  = meta.full_crc32;
+            st->slot_file_size[idx] = meta.file_size;
+            st->slot_src[idx]       = drive_to_lut_src(slot_ref->drive);
+            st->slot_drive[idx]     = (uint8_t)slot_ref->drive;
+            st->sd_slot_loaded      = 1u;
+            copy_cstr_to_vol(st->slot_names[idx], meta.name, Z52_LOG_LUT_NAME_CAP);
+            copy_cstr_to_vol(st->slot_shorts[idx], meta.short_name, Z52_LOG_LUT_SHORT_CAP);
+        }
         st->fit_count++;
-        copy_cstr_to_vol(st->slot_names[idx], meta.name, Z52_LOG_LUT_NAME_CAP);
-        copy_cstr_to_vol(st->slot_shorts[idx], meta.short_name, Z52_LOG_LUT_SHORT_CAP);
         z52_mem_wmb();
     }
+    z52_lut_scratch_unlock();
     return rc;
 }
 

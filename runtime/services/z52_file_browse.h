@@ -55,6 +55,7 @@
 #define Z52_FREF_F_HAS_SHORT           (1u << 2)
 #define Z52_FREF_F_READONLY            (1u << 3)
 #define Z52_FREF_F_HAS_CID             (1u << 4)
+#define Z52_FREF_F_UNOPENABLE_LFN      (1u << 5) /* LFN truncated (>=64 B) or non-ASCII; requires confirmed SFN */
 
 #define Z52_BROWSE_F_TRUNCATED         (1u << 0) /* Directory had more entries than scan cap */
 #define Z52_BROWSE_F_TIME_LIMIT        (1u << 1) /* Enumeration hit time/iteration guard */
@@ -104,7 +105,7 @@ typedef struct z52_browse_raw_entry {
     uint8_t     is_dir;
     uint8_t     is_readonly;
     uint8_t     has_lfn;
-    uint8_t     _pad;
+    uint8_t     lfn_unopenable; /* 1 if raw LFN was truncated or had non-ASCII chars */
 } z52_browse_raw_entry_t;
 
 typedef int (*z52_browse_emit_fn_t)(void *emit_ctx, const z52_browse_raw_entry_t *raw);

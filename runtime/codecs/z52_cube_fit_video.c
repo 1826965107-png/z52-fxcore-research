@@ -97,17 +97,16 @@ int32_t z52_zvl_build_candidate(
     uint32_t              out_cap,
     uint32_t             *out_len,
     z52_zvl_header_t     *out_hdr) {
+    /* Caller owns z52_lut_scratch_try_lock() for the full import+write+verify transaction. */
     if (!ref || !out_buf || out_cap < (uint32_t)Z52_ZVL_FILE_SIZE || slot < 2u || slot > 16u) {
         return Z52_ASSET_ERR_ARG;
     }
-    if (!z52_lut_scratch_try_lock()) return Z52_ASSET_ERR_BUSY;
 
     uint8_t *rgb17 = (uint8_t *)(uintptr_t)Z52_LUT_SCRATCH_VA;
     char title[64];
     uint16_t cube_sz = 0u;
     int32_t rc = z52_cf_stream_parse_cube_ref(ref, io, rgb17, title, sizeof(title), &cube_sz);
     if (rc != Z52_ASSET_OK) {
-        z52_lut_scratch_unlock();
         return rc;
     }
 
@@ -126,7 +125,6 @@ int32_t z52_zvl_build_candidate(
 
     if (out_hdr) z52_cf_copy_bytes(out_hdr, hdr, sizeof(*hdr));
     if (out_len) *out_len = (uint32_t)Z52_ZVL_FILE_SIZE;
-    z52_lut_scratch_unlock();
     return Z52_ASSET_OK;
 }
 

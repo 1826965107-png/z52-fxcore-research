@@ -220,6 +220,26 @@ int main(void) {
     assert(z52_path_validate_rel(p127, norm, sizeof(norm)) == 1);
     assert(z52_path_validate_rel(p128, norm, sizeof(norm)) == 0);
 
+    /* 1b. Unopenable LFN (truncated >= 64 B or non-ASCII): MUST reject without SFN, open SFN when confirmed! */
+    {
+        z52_dir_entry_t e_bad;
+        memset(&e_bad, 0, sizeof(e_bad));
+        strcpy(e_bad.name, "very_long_truncated_filename_without_short_name");
+        e_bad.size = 123u;
+        e_bad.flags = Z52_FREF_F_HAS_LFN | Z52_FREF_F_UNOPENABLE_LFN;
+        z52_file_ref_t r_bad;
+        assert(z52_file_ref_build('A', 1u, g_cid_a, 1, "IMPORT\\PHOTO", "", "", 0u, &e_bad, &r_bad)
+               == Z52_ASSET_ERR_PATH_TOO_LONG);
+
+        /* With confirmed 8.3 SFN -> succeeds and binds openable rel_path to SFN while keeping display_name */
+        strcpy(e_bad.short_name, "VERYLONG.CUB");
+        e_bad.flags |= Z52_FREF_F_HAS_SHORT;
+        assert(z52_file_ref_build('A', 1u, g_cid_a, 1, "IMPORT\\PHOTO", "", "", 0u, &e_bad, &r_bad)
+               == Z52_ASSET_OK);
+        assert(strcmp(r_bad.rel_path, "VERYLONG.CUB") == 0);
+        assert(strcmp(r_bad.display_name, e_bad.name) == 0);
+    }
+
     /* 2. Overflow-free natural sort */
     assert(z52_file_browse_natcmp("LUT2.cube", "LUT10.cube") < 0);
     assert(z52_file_browse_natcmp("LUT10.cube", "LUT100.cube") < 0);
@@ -444,8 +464,10 @@ static int     g_recording = 0;
 
 /* Fault injection hooks */
 static int     g_fi_corrupt_tmp_byte = 0;
+static int     g_fi_corrupt_after_install_rename = 0;
 static int     g_fi_fail_after_bak_rename = 0;
 static int     g_fi_fail_unlink_bak = 0;
+static int     g_fi_fail_unlink_tmp = 0;
 static int     g_fi_fail_unlink_del = 0;
 static int     g_fi_mutate_source_during_build = 0;
 static int     g_fi_fail_on_committed = 0;
@@ -500,8 +522,10 @@ static void vf_reset_all(void) {
     memset(g_cards, 0, sizeof(g_cards));
     g_recording = 0;
     g_fi_corrupt_tmp_byte = 0;
+    g_fi_corrupt_after_install_rename = 0;
     g_fi_fail_after_bak_rename = 0;
     g_fi_fail_unlink_bak = 0;
+    g_fi_fail_unlink_tmp = 0;
     g_fi_fail_unlink_del = 0;
     g_fi_mutate_source_during_build = 0;
     g_fi_fail_on_committed = 0;
@@ -601,12 +625,16 @@ static int32_t aio_rename(void *u, char d, uint32_t gen, const char *old_r, cons
     if (vf_find(d, new_r)) return Z52_ASSET_ERR_IO;
     g_total_writes++;
     z52_strlcpy(f->rel, new_r, sizeof(f->rel));
+    if (g_fi_corrupt_after_install_rename && strstr(old_r, ".TMP") != NULL && f->len > 0u) {
+        f->data[f->len - 1u] ^= 0x40u;
+    }
     return Z52_ASSET_OK;
 }
 static int32_t aio_unlink(void *u, char d, uint32_t gen, const char *rel) {
     (void)u;
     if (z52_fs_mount_gen(d) != gen) return Z52_ASSET_ERR_STALE_MOUNT;
     if (g_fi_fail_unlink_bak && strstr(rel, ".BAK") != NULL) return Z52_ASSET_ERR_IO;
+    if (g_fi_fail_unlink_tmp && strstr(rel, ".TMP") != NULL) return Z52_ASSET_ERR_IO;
     if (g_fi_fail_unlink_del && strstr(rel, ".DEL") != NULL) return Z52_ASSET_ERR_IO;
     g_total_writes++;
     vf_del(d, rel);
@@ -988,13 +1016,50 @@ static void test_pfs01_faults_and_96k_wav(void) {
         assert(g_total_writes == bw);
         g_cards[0].cid[0] ^= 0xFFu;
 
-        /* Now with matching CID -> recovers BAK->OFF and cleans TMP & JRN! */
+        /* Test Case 2b when unlink(TMP) fails mid-recovery -> MUST preserve JRN (never orphan TMP!) */
+        g_fi_fail_unlink_tmp = 1;
+        assert(z52_asset_recover_slot(&svc, &k_spec, 'A', 1u, 5u, &io, NULL, 0u) == Z52_ASSET_ERR_IO);
+        g_fi_fail_unlink_tmp = 0;
+        assert(vf_find('A', "Z52\\LIB\\PHOTO\\S05.ZPL") != NULL); /* BAK already restored to OFF */
+        assert(vf_find('A', "Z52\\LIB\\PHOTO\\S05.TMP") != NULL);
+        assert(vf_find('A', "Z52\\LIB\\PHOTO\\S05.JRN") != NULL); /* JRN preserved for retry! */
+
+        /* Retry recovery -> now cleans TMP & JRN cleanly! */
         assert(z52_asset_recover_slot(&svc, &k_spec, 'A', 1u, 5u, &io, NULL, 0u) == Z52_ASSET_OK);
         assert(vf_find('A', "Z52\\LIB\\PHOTO\\S05.ZPL") != NULL);
         assert(z52_crc32(vf_find('A', "Z52\\LIB\\PHOTO\\S05.ZPL")->data, orig_len) == orig_crc);
         assert(vf_find('A', "Z52\\LIB\\PHOTO\\S05.BAK") == NULL);
         assert(vf_find('A', "Z52\\LIB\\PHOTO\\S05.TMP") == NULL);
         assert(vf_find('A', "Z52\\LIB\\PHOTO\\S05.JRN") == NULL);
+
+        /* Test Case 2b when TMP is corrupted/mismatched -> MUST preserve JRN & return RECOVERY_NEEDED! */
+        uint8_t bad_tmp[8] = { 1, 2, 3, 4, 5, 6, 7, 8 };
+        vf_del('A', "Z52\\LIB\\PHOTO\\S05.ZPL");
+        vf_put('A', "Z52\\LIB\\PHOTO\\S05.BAK", orig_s5, orig_len, 0u);
+        vf_put('A', "Z52\\LIB\\PHOTO\\S05.TMP", bad_tmp, sizeof(bad_tmp), 0u);
+        vf_put('A', "Z52\\LIB\\PHOTO\\S05.JRN", &jrn, sizeof(jrn), 0u);
+        assert(z52_asset_recover_slot(&svc, &k_spec, 'A', 1u, 5u, &io, NULL, 0u) == Z52_ASSET_ERR_RECOVERY_NEEDED);
+        assert(vf_find('A', "Z52\\LIB\\PHOTO\\S05.ZPL") != NULL); /* Safe BAK restored */
+        assert(vf_find('A', "Z52\\LIB\\PHOTO\\S05.TMP") != NULL); /* Corrupt TMP preserved */
+        assert(vf_find('A', "Z52\\LIB\\PHOTO\\S05.JRN") != NULL); /* JRN preserved */
+        vf_del('A', "Z52\\LIB\\PHOTO\\S05.TMP");
+        vf_del('A', "Z52\\LIB\\PHOTO\\S05.JRN");
+    }
+
+    /* 9b. Fresh IMPORT (empty slot, old_exists==0) where post-install readback fails ->
+     *     MUST delete corrupt freshly installed S07.ZPL and clean JRN! */
+    {
+        z52_slot_ref_t sref_empty;
+        memset(&sref_empty, 0, sizeof(sref_empty));
+        sref_empty.asset_class = Z52_ASSET_CLASS_PHOTO_LUT;
+        sref_empty.slot = 7u; sref_empty.drive = 'A'; sref_empty.occupied = 0u;
+        sref_empty.mount_gen = 1u; sref_empty.has_cid = 1u; memcpy(sref_empty.cid, k_cid_a, 16u);
+        g_fi_corrupt_after_install_rename = 1;
+        assert(z52_asset_exec_import_replace(&svc, &k_spec, &fref, &sref_empty, 0u, &io, work, sizeof(work), NULL, 0u, NULL) == Z52_ASSET_ERR_VERIFY);
+        g_fi_corrupt_after_install_rename = 0;
+        assert(vf_find('A', "Z52\\LIB\\PHOTO\\S07.ZPL") == NULL); /* Corrupt file MUST be unlinked! */
+        assert(vf_find('A', "Z52\\LIB\\PHOTO\\S07.TMP") == NULL);
+        assert(vf_find('A', "Z52\\LIB\\PHOTO\\S07.JRN") == NULL);
     }
 
     /* 10. Crash after TMP->OFF before unlink(BAK): recover_slot verifies new OFF & removes BAK+JRN */

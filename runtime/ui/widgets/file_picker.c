@@ -221,6 +221,12 @@ static int32_t fp_scan_current_dir(
     return Z52_ASSET_OK;
 }
 
+void z52_fp_set_error(z52_view_stack_t *vs, z52_view_frame_t *frame, int32_t err) {
+    z52_fp_page_inst_t *inst = (z52_fp_page_inst_t *)z52_view_page_get_instance(vs, frame);
+    if (!inst || inst->magic != Z52_FP_INST_MAGIC) return;
+    inst->last_err = err;
+}
+
 const z52_file_ref_t *z52_ui_file_picker_last_ref(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame) {
     const z52_fp_page_inst_t *inst =
@@ -414,13 +420,23 @@ z52_view_result_t z52_fp_event_with_cfg(
                 res.dirty_mask = Z52_VIEW_DIRTY_STATUS;
                 return res;
             }
+            const char *dir_seg = ent->name;
+            if ((ent->flags & Z52_FREF_F_UNOPENABLE_LFN) != 0u) {
+                if ((ent->flags & Z52_FREF_F_HAS_SHORT) == 0u || ent->short_name[0] == '\0') {
+                    inst->last_err = Z52_ASSET_ERR_PATH_TOO_LONG;
+                    res.op = Z52_VIEW_RES_CONSUMED;
+                    res.dirty_mask = Z52_VIEW_DIRTY_TITLE | Z52_VIEW_DIRTY_STATUS;
+                    return res;
+                }
+                dir_seg = ent->short_name;
+            }
             char next_sub[Z52_FILE_REF_PATH_MAX];
             char check_full[Z52_FILE_REF_PATH_MAX];
-            if (!z52_path_join_bounded(inst->sub_path, ent->name, next_sub, sizeof(next_sub)) ||
+            if (!z52_path_join_bounded(inst->sub_path, dir_seg, next_sub, sizeof(next_sub)) ||
                 !z52_path_join_bounded(inst->root_dir, next_sub, check_full, sizeof(check_full))) {
                 inst->last_err = Z52_ASSET_ERR_PATH_TOO_LONG;
                 res.op = Z52_VIEW_RES_CONSUMED;
-                res.dirty_mask = Z52_VIEW_DIRTY_STATUS;
+                res.dirty_mask = Z52_VIEW_DIRTY_TITLE | Z52_VIEW_DIRTY_STATUS;
                 return res;
             }
             char next_short[Z52_FILE_REF_PATH_MAX];

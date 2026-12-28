@@ -207,7 +207,11 @@ static void photo_lut_sync_from_persist(void) {
 
 static char photo_lut_pick_browse_drive(volatile z52_photo_lut_state_t *st, uint32_t *out_gen) {
     if (out_gen) *out_gen = 0u;
-    char cand[2] = { (char)st->managed_drive, (char)st->active_drive };
+    /* Prefer active card when a verified user slot is active so selector matches active state */
+    char cand[2] = {
+        (st->recovery_state == Z52_PHOTO_REC_VERIFIED) ? (char)st->active_drive : (char)st->managed_drive,
+        (st->recovery_state == Z52_PHOTO_REC_VERIFIED) ? (char)st->managed_drive : (char)st->active_drive,
+    };
     for (uint32_t i = 0u; i < 2u; i++) {
         char d = z52_browse_norm_drive(cand[i]);
         if (d != '\0') {
@@ -377,6 +381,7 @@ static void photo_lut_try_recover(volatile z52_photo_lut_state_t *st) {
             st->active_mount_gen  = rec_gen;
             st->active_has_cid    = rec_has_cid;
             for (uint32_t i = 0u; i < 16u; i++) st->active_cid[i] = rec_has_cid ? rec_cid[i] : 0u;
+            copy_str_vol(st->active_short, Z52_PHOTO_LUT_SHORT_CAP, meta.short_name);
             st->managed_drive     = (uint8_t)rec_drv;
             st->managed_mount_gen = rec_gen;
             st->recovery_state    = Z52_PHOTO_REC_VERIFIED;
@@ -441,6 +446,7 @@ void z52_photo_lut_tick(void) {
         st->active_drive   = 0u;
         st->active_mount_gen = 0u;
         st->active_has_cid = 0u;
+        copy_str_vol(st->active_short, Z52_PHOTO_LUT_SHORT_CAP, "");
         st->scan_done      = 0u;
         z52_isp_mipu_clear();
         z52_core_ram()->osd.active_mask &= ~Z52_OSD_OWNER_PHOTO_LUT;
@@ -478,6 +484,7 @@ void z52_photo_lut_menu_pick(uint32_t mode) {
         st->active_drive     = 0u;
         st->active_mount_gen = 0u;
         st->active_has_cid   = 0u;
+        copy_str_vol(st->active_short, Z52_PHOTO_LUT_SHORT_CAP, "");
         st->snor_witness     = 0u;
         st->recovery_state   = Z52_PHOTO_REC_IDLE;
         st->tick_div         = 0u;
@@ -534,6 +541,7 @@ void z52_photo_lut_menu_pick(uint32_t mode) {
     st->active_mount_gen   = mgen;
     st->active_has_cid     = (rec.flags & Z52_ASSET_REC_F_HAS_CID) ? 1u : 0u;
     for (uint32_t i = 0u; i < 16u; i++) st->active_cid[i] = rec.cid[i];
+    copy_str_vol(st->active_short, Z52_PHOTO_LUT_SHORT_CAP, meta.short_name);
     st->recovery_state     = Z52_PHOTO_REC_VERIFIED;
     st->slot_crc[idx]      = meta.payload_crc32;
     st->slot_full_crc[idx] = meta.full_crc32;
@@ -560,7 +568,10 @@ static uint32_t photo_lut_pager_active(void) {
     volatile z52_photo_lut_state_t *st = z52_photo_lut_state();
     photo_lut_init_if_needed(st);
     photo_lut_sync_from_persist();
-    if (st->mode >= 1u && st->recovery_state != Z52_PHOTO_REC_VERIFIED) return 0u;
+    if (st->mode >= 1u) {
+        if (st->recovery_state != Z52_PHOTO_REC_VERIFIED) return 0u;
+        if (st->managed_drive != 0u && st->active_drive != st->managed_drive) return 0u;
+    }
     return (st->mode <= Z52_PHOTO_LUT_MODE_MAX) ? st->mode : 0u;
 }
 
@@ -629,7 +640,7 @@ const char *z52_photo_lut_menu_short_label(uint32_t idx) {
         return (lang == FW_LANG_ZH) ? "关" : "OFF";
     }
     if (m <= Z52_PHOTO_LUT_SLOTS) {
-        const char *p = (const char *)(uintptr_t)&st->slot_shorts[m - 1u][0];
+        const char *p = (const char *)(uintptr_t)&st->active_short[0];
         if (p[0] != '\0') return p;
     }
     return "LUT";
@@ -711,6 +722,9 @@ static int32_t photo_lut_mgr_import_file(
     volatile z52_photo_lut_state_t *st = z52_photo_lut_state();
     photo_lut_init_if_needed(st);
 
+    /* Hold core lut_scratch_lock for the ENTIRE fit + two-phase write + verify + decode */
+    if (!z52_lut_scratch_try_lock()) return Z52_ASSET_ERR_BUSY;
+
     uint8_t *stage = (uint8_t *)(uintptr_t)Z52_PHOTO_STAGE_VA;
     z52_asset_file_meta_t meta;
     int32_t rc = z52_asset_exec_import_replace(
@@ -725,22 +739,24 @@ static int32_t photo_lut_mgr_import_file(
         int protect_active = (st->mode == slot &&
                               st->recovery_state == Z52_PHOTO_REC_VERIFIED &&
                               (char)st->active_drive != slot_ref->drive);
-        if (!protect_active && z52_lut_scratch_try_lock()) {
+        if (!protect_active) {
             (void)z52_zpl_validate_and_decode(
                 stage, meta.file_size, NULL, z52_photo_lut_slot_grades(slot));
-            z52_lut_scratch_unlock();
         }
-        st->loaded_mask        |= bit;
-        st->imported_mask      |= bit;
-        st->slot_crc[idx]       = meta.payload_crc32;
-        st->slot_full_crc[idx]  = meta.full_crc32;
-        st->slot_file_size[idx] = meta.file_size;
-        st->slot_src[idx]       = drive_to_lut_src(slot_ref->drive);
-        st->slot_drive[idx]     = (uint8_t)slot_ref->drive;
-        copy_str_vol(st->slot_names[idx], Z52_PHOTO_LUT_NAME_CAP, meta.name);
-        copy_str_vol(st->slot_shorts[idx], Z52_PHOTO_LUT_SHORT_CAP, meta.short_name);
+        if ((char)st->managed_drive == slot_ref->drive) {
+            st->loaded_mask        |= bit;
+            st->imported_mask      |= bit;
+            st->slot_crc[idx]       = meta.payload_crc32;
+            st->slot_full_crc[idx]  = meta.full_crc32;
+            st->slot_file_size[idx] = meta.file_size;
+            st->slot_src[idx]       = drive_to_lut_src(slot_ref->drive);
+            st->slot_drive[idx]     = (uint8_t)slot_ref->drive;
+            copy_str_vol(st->slot_names[idx], Z52_PHOTO_LUT_NAME_CAP, meta.name);
+            copy_str_vol(st->slot_shorts[idx], Z52_PHOTO_LUT_SHORT_CAP, meta.short_name);
+        }
         z52_mem_wmb();
     }
+    z52_lut_scratch_unlock();
     return rc;
 }
 

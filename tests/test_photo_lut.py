@@ -292,9 +292,14 @@ extern uint8_t g_mock_photo_pool[17][4096];
 #define Z52_LUT_SRC_SD_B 3u
 #define Z52_LUT_SRC_QEMU_VFS 4u
 #define Z52_ZLUT_BASE_NEUTRAL 1u
+extern uint32_t g_mock_scratch_lock;
 static inline uint32_t z52_lut_vfs_generation(void) { return 0u; }
-static inline int z52_lut_scratch_try_lock(void) { return 1; }
-static inline void z52_lut_scratch_unlock(void) {}
+static inline int z52_lut_scratch_try_lock(void) {
+    if (g_mock_scratch_lock) return 0;
+    g_mock_scratch_lock = 1u;
+    return 1;
+}
+static inline void z52_lut_scratch_unlock(void) { g_mock_scratch_lock = 0u; }
 #endif
 """,
                 encoding="utf-8",
@@ -336,6 +341,8 @@ int32_t z52_zpl_validate_and_decode(const uint8_t *raw, uint32_t raw_len, z52_zp
 #include "z52_cube_fit.h"
 
 uint32_t g_mock_p1, g_mock_p2, g_mock_p3, g_mock_p4, g_mock_p5;
+uint32_t g_mock_scratch_lock = 0u;
+static int g_import_saw_lock_held = 0;
 uint32_t z52_ui_effective_lang(void) { return 1u; }
 uint32_t g_mock_shoot_mode = 0u, g_mock_disp_va_state = 1u, g_mock_be_active_cnt = 0u, g_mock_save_calls = 0u;
 uint8_t  g_mock_ui_ram[0x4000];
@@ -358,9 +365,13 @@ int32_t z52_fs_list_dir(const char *d, const char *e, z52_fs_dir_item_t *o, uint
     if (dr) *dr = 'A';
     return 0;
 }
-char z52_browse_norm_drive(char d) { return (d == 'A' || d == 'a') ? 'A' : '\0'; }
+char z52_browse_norm_drive(char d) {
+    if (d == 'A' || d == 'a') return 'A';
+    if (d == 'B' || d == 'b') return 'B';
+    return '\0';
+}
 int32_t z52_browse_detect_drives(const z52_browse_io_t *io, char drives[4], uint32_t gens[4], uint32_t *cnt) {
-    (void)io; drives[0] = 'A'; gens[0] = 1u; *cnt = 1u; return Z52_ASSET_OK;
+    (void)io; drives[0] = 'A'; gens[0] = 1u; drives[1] = 'B'; gens[1] = 1u; *cnt = 2u; return Z52_ASSET_OK;
 }
 int z52_browse_read_cid(const z52_browse_io_t *io, char d, uint8_t cid[16]) {
     (void)io; (void)d; memset(cid, 0xA5, 16u); return 1;
@@ -384,10 +395,10 @@ int32_t z52_asset_read_slot_file(const z52_asset_spec_t *sp, char drv, uint32_t 
         *out_len = 64u;
         memset(out_meta, 0, sizeof(*out_meta));
         out_meta->file_size = 64u;
-        out_meta->full_crc32 = 0xAABBCCDDu;
-        out_meta->payload_crc32 = 0x12345678u;
-        strcpy(out_meta->name, "Kodak 2383");
-        strcpy(out_meta->short_name, "Kodak2");
+        out_meta->full_crc32 = (drv == 'B') ? 0x22334455u : 0xAABBCCDDu;
+        out_meta->payload_crc32 = (drv == 'B') ? 0x87654321u : 0x12345678u;
+        strcpy(out_meta->name, (drv == 'B') ? "Fuji Card B" : "Kodak 2383");
+        strcpy(out_meta->short_name, (drv == 'B') ? "FujiB" : "Kodak2");
         return Z52_ASSET_OK;
     }
     return Z52_ASSET_ERR_NOT_FOUND;
@@ -414,6 +425,7 @@ int32_t z52_asset_recover_selection(z52_asset_svc_ctx_t *c, const z52_asset_spec
 int32_t z52_asset_exec_import_replace(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, const z52_file_ref_t *fr,
     const z52_slot_ref_t *sr, uint32_t opt, const z52_asset_io_t *io, uint8_t *wb, uint32_t wc, uint8_t *vb, uint32_t vc, z52_asset_file_meta_t *om) {
     (void)c; (void)sp; (void)fr; (void)sr; (void)opt; (void)io; (void)wb; (void)wc; (void)vb; (void)vc; (void)om;
+    g_import_saw_lock_held = (g_mock_scratch_lock == 1u) ? 1 : 0;
     return Z52_ASSET_ERR_NOT_FOUND;
 }
 int32_t z52_asset_exec_delete(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, const z52_slot_ref_t *sr,
@@ -451,6 +463,28 @@ int main(void) {
     z52_photo_lut_select_slot(1u);
     assert(z52_photo_lut_state()->mode == 1u);
     assert(strcmp(z52_photo_lut_menu_short_label(1u), "Kodak2") == 0);
+    assert(z52_photo_lut_menu_get() == 1u);
+
+    /* Dual-card isolation: browsing Card B in Asset Manager MUST NOT clobber active Card A label or checkmark! */
+    extern const z52_asset_mgr_desc_t z52_photo_lut_mgr_desc;
+    z52_photo_lut_mgr_desc.on_prepare_drive('B', 1u);
+    assert(strcmp(z52_photo_lut_menu_short_label(1u), "Kodak2") == 0); /* Still Card A active label! */
+    assert(z52_photo_lut_menu_get() == 0u); /* Managed drive is B, active is A -> no false checkmark on B S01! */
+    assert(z52_photo_lut_mgr_desc.is_slot_in_use(1u, 'A') == 1);
+    assert(z52_photo_lut_mgr_desc.is_slot_in_use(1u, 'B') == 0);
+
+    /* Import MUST hold lut_scratch_lock across entire z52_asset_exec_import_replace() and return BUSY when locked */
+    z52_file_ref_t dummy_fref;
+    z52_slot_ref_t dummy_sref;
+    memset(&dummy_fref, 0, sizeof(dummy_fref));
+    memset(&dummy_sref, 0, sizeof(dummy_sref));
+    dummy_sref.slot = 2u; dummy_sref.drive = 'B';
+    g_mock_scratch_lock = 1u;
+    assert(z52_photo_lut_mgr_desc.import_file(&dummy_fref, &dummy_sref, 0u) == Z52_ASSET_ERR_BUSY);
+    g_mock_scratch_lock = 0u;
+    g_import_saw_lock_held = 0;
+    assert(z52_photo_lut_mgr_desc.import_file(&dummy_fref, &dummy_sref, 0u) == Z52_ASSET_ERR_NOT_FOUND);
+    assert(g_import_saw_lock_held == 1 && g_mock_scratch_lock == 0u);
 
     volatile z52_isp_mipu_ram_t *mp = z52_isp_mipu_ram();
     assert(mp->active == 1u);

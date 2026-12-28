@@ -135,7 +135,8 @@ typedef struct z52_shutter_sound_ram {
     uint8_t                   snor_witness;                         /* +0x1781C */
     uint8_t                   _pad_meta[3];                         /* +0x1781D..+0x1781F */
     uint8_t                   active_cid[16];                       /* +0x17820..+0x1782F */
-    z52_shutter_wav_meta_t    wav_slots[Z52_SHUTTER_WAV_SLOTS];     /* +0x17830: 624 B */
+    char                      active_short[8];                      /* +0x17830..+0x17837: active WAV label isolated from scan */
+    z52_shutter_wav_meta_t    wav_slots[Z52_SHUTTER_WAV_SLOTS];     /* +0x17838: 624 B */
 } z52_shutter_sound_ram_t;
 
 _Static_assert(offsetof(z52_shutter_sound_ram_t, state) == 0x00u, "state offset");

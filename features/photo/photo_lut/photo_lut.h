@@ -82,6 +82,7 @@ typedef struct z52_photo_lut_state {
     uint8_t  snor_witness;                                           /* +0x36C: 0..3 */
     uint8_t  _pad1[3];                                               /* +0x36D..+0x36F */
     uint8_t  active_cid[16];                                         /* +0x370..+0x37F */
+    char     active_short[Z52_PHOTO_LUT_SHORT_CAP];                  /* +0x380..+0x387: active slot label isolated from browse scan */
 } z52_photo_lut_state_t;
 
 _Static_assert(sizeof(z52_photo_lut_state_t) <= 1024u, "z52_photo_lut_state_t must fit in 1024 B");

@@ -94,6 +94,8 @@ typedef struct z52_log_lut_state {
     uint8_t  snor_witness;                                             /* +0x378 */
     uint8_t  _pad1[3];                                                 /* +0x379..+0x37B */
     uint8_t  active_cid[16];                                           /* +0x37C..+0x38B */
+    uint32_t active_payload_crc;                                       /* +0x38C: active user slot va_crc32 */
+    char     active_short[Z52_LOG_LUT_SHORT_CAP];                      /* +0x390..+0x397: active label isolated from scan */
 } z52_log_lut_state_t;
 
 _Static_assert(sizeof(z52_log_lut_state_t) <= 1024u, "z52_log_lut_state_t must fit in 1024 B");

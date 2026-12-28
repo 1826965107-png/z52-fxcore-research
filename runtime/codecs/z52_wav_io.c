@@ -63,11 +63,8 @@ int32_t z52_wav_build_candidate(
     uint32_t              zsm_cap,
     uint32_t             *out_len,
     z52_zsm_header_t     *out_hdr) {
+    /* Caller owns z52_lut_scratch_try_lock() for the full import+write+verify transaction. */
     if (!ref || !zsm_out || zsm_cap < Z52_ZSM_FILE_SIZE_MAX) return Z52_ASSET_ERR_ARG;
-
-    if (!z52_lut_scratch_try_lock()) {
-        return Z52_ASSET_ERR_BUSY;
-    }
 
     /* Full 16 KiB shared scratch used as streaming input window; caller's isolated
      * zsm_out (Z52_RAM_SHUTTER_WORK_VA, 96 KiB) receives 64 B header + PCM. */
@@ -77,7 +74,6 @@ int32_t z52_wav_build_candidate(
     z52_asset_stream_t st;
     int32_t orc = z52_asset_stream_open_ref(ref, io, &st);
     if (orc != Z52_ASSET_OK) {
-        z52_lut_scratch_unlock();
         return orc;
     }
 
@@ -85,14 +81,12 @@ int32_t z52_wav_build_candidate(
     int32_t rrc = wav_stream_read_chunk(&st, wav_buf, wav_cap, &rd_len);
     if (rrc != Z52_ASSET_OK || rd_len < 44u) {
         z52_asset_stream_close(&st);
-        z52_lut_scratch_unlock();
         return (rrc != Z52_ASSET_OK) ? rrc : Z52_ASSET_ERR_FORMAT;
     }
 
     if (rd_u32_le(wav_buf + 0u) != 0x46464952u || /* "RIFF" */
         rd_u32_le(wav_buf + 8u) != 0x45564157u) { /* "WAVE" */
         z52_asset_stream_close(&st);
-        z52_lut_scratch_unlock();
         return Z52_ASSET_ERR_FORMAT;
     }
 
@@ -124,7 +118,6 @@ int32_t z52_wav_build_candidate(
         sample_rate < 8000u || sample_rate > 192000u ||
         data_off == 0u || data_off >= rd_len) {
         z52_asset_stream_close(&st);
-        z52_lut_scratch_unlock();
         return Z52_ASSET_ERR_FORMAT;
     }
 
@@ -133,7 +126,6 @@ int32_t z52_wav_build_candidate(
     uint32_t total_src_frames = data_bytes / frame_bytes;
     if (total_src_frames == 0u) {
         z52_asset_stream_close(&st);
-        z52_lut_scratch_unlock();
         return Z52_ASSET_ERR_FORMAT;
     }
 
@@ -234,7 +226,6 @@ int32_t z52_wav_build_candidate(
     }
     z52_asset_stream_close(&st);
     if (stream_err != Z52_ASSET_OK) {
-        z52_lut_scratch_unlock();
         return stream_err;
     }
 
@@ -298,7 +289,6 @@ int32_t z52_wav_build_candidate(
     if (out_hdr) *out_hdr = *hdr;
     if (out_len) *out_len = Z52_ZSM_HDR_SIZE + out_pcm_bytes;
 
-    z52_lut_scratch_unlock();
     return Z52_ASSET_OK;
 }
 

@@ -931,11 +931,14 @@ int32_t z52_asset_recover_slot(
         if (rr != Z52_ASSET_OK) return rr;
         if (has_tmp) {
             uint32_t tsz = 0u, tcrc = 0u;
-            /* Unlink TMP only if it belongs to this txn (or matches expected candidate) */
-            if (as_stream_verify_file(io, drv, expected_gen, cid, has_cid, p_tmp, NULL, 0u, &tsz, &tcrc, NULL) == Z52_ASSET_OK &&
-                tsz == jrn.new_size && tcrc == jrn.new_full_crc32) {
-                (void)aio_unlink_file(io, drv, expected_gen, cid, has_cid, p_tmp);
+            /* Unlink TMP ONLY if it matches our proven candidate; keep JRN if unlink fails or TMP mismatches! */
+            if (as_stream_verify_file(io, drv, expected_gen, cid, has_cid, p_tmp, NULL, 0u, &tsz, &tcrc, NULL) != Z52_ASSET_OK ||
+                tsz != jrn.new_size || tcrc != jrn.new_full_crc32) {
+                ctx->recoveries_ambiguous++;
+                return Z52_ASSET_ERR_RECOVERY_NEEDED;
             }
+            int32_t ut = aio_unlink_file(io, drv, expected_gen, cid, has_cid, p_tmp);
+            if (ut != Z52_ASSET_OK) return ut;
         }
         int32_t uj = aio_unlink_file(io, drv, expected_gen, cid, has_cid, p_jrn);
         if (uj != Z52_ASSET_OK) return uj;
@@ -1267,9 +1270,18 @@ static int32_t as_exec_import_replace_inner(
         /* Roll back ONLY if same card still online & not recording; keep JRN if any rollback step fails! */
         if (aio_check_vol(io, sdrv, gen, slot_ref->cid, slot_ref->has_cid, 1) == Z52_ASSET_OK) {
             int rb_ok = 1;
-            if (old_exists && aio_stat_file(io, sdrv, gen, p_bak, NULL, NULL)) {
-                if (aio_rename_same_vol(io, sdrv, gen, slot_ref->cid, slot_ref->has_cid, p_bak, p_off) != Z52_ASSET_OK) {
-                    rb_ok = 0;
+            if (old_exists) {
+                if (aio_stat_file(io, sdrv, gen, p_bak, NULL, NULL)) {
+                    if (aio_rename_same_vol(io, sdrv, gen, slot_ref->cid, slot_ref->has_cid, p_bak, p_off) != Z52_ASSET_OK) {
+                        rb_ok = 0;
+                    }
+                }
+            } else {
+                /* Fresh import failed post-install readback verify: remove corrupt unverified official file! */
+                if (aio_stat_file(io, sdrv, gen, p_off, NULL, NULL)) {
+                    if (aio_unlink_file(io, sdrv, gen, slot_ref->cid, slot_ref->has_cid, p_off) != Z52_ASSET_OK) {
+                        rb_ok = 0;
+                    }
                 }
             }
             if (aio_stat_file(io, sdrv, gen, p_tmp, NULL, NULL)) {

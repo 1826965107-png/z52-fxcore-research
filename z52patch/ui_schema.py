@@ -611,8 +611,8 @@ WIDGET_METADATA: dict[str, WidgetMeta] = {
         uses_vg=False,
         # Retained: 56-entry page dir table (~5.2 KiB) + path stack (512 B) + current path/FileRef (512 B)
         retained_arena_bytes=9216,
-        # Active scratch: sort buffer + UTF-8/name normalization temporaries
-        active_scratch_bytes=6144,
+        # Active scratch: 128-entry sort buffer (128 * 92 B = 11,776 B) + alignment headroom
+        active_scratch_bytes=12288,
     ),
     "asset_manager": WidgetMeta(
         kind="asset_manager",

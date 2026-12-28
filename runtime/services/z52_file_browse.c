@@ -247,7 +247,7 @@ int32_t z52_file_ref_build(
 
     char short_rel[Z52_FILE_REF_PATH_MAX];
     short_rel[0] = '\0';
-    uint8_t flags = (uint8_t)(entry->flags & (Z52_FREF_F_DIR | Z52_FREF_F_HAS_LFN | Z52_FREF_F_READONLY));
+    uint8_t flags = (uint8_t)(entry->flags & (Z52_FREF_F_DIR | Z52_FREF_F_HAS_LFN | Z52_FREF_F_READONLY | Z52_FREF_F_UNOPENABLE_LFN));
     if (entry->short_name[0] != '\0' && z52_path_validate_segment(entry->short_name)) {
         const char *sbase = (short_sub_dir && short_sub_dir[0] != '\0')
             ? short_sub_dir
@@ -258,6 +258,18 @@ int32_t z52_file_ref_build(
             flags |= Z52_FREF_F_HAS_SHORT;
         } else {
             short_rel[0] = '\0';
+        }
+    }
+
+    /* 03a3_assets.md: If LFN was truncated or non-ASCII, ONLY confirmed SFN may be opened;
+     * never silently open a truncated/mangled LFN! */
+    if ((flags & Z52_FREF_F_UNOPENABLE_LFN) != 0u) {
+        if ((flags & Z52_FREF_F_HAS_SHORT) == 0u || short_rel[0] == '\0') {
+            return Z52_ASSET_ERR_PATH_TOO_LONG;
+        }
+        z52_strlcpy(rel_path, short_rel, sizeof(rel_path));
+        if (!z52_path_join_bounded(norm_root, rel_path, check_total, sizeof(check_total))) {
+            return Z52_ASSET_ERR_PATH_TOO_LONG;
         }
     }
 
@@ -551,18 +563,24 @@ static int32_t fb_native_enum_cb(const void *entry) {
 
     char name_buf[Z52_FILE_REF_NAME_MAX];
     uint8_t has_lfn = 0u;
+    uint8_t lfn_unopenable = 0u;
     uint16_t first_u16 = (uint16_t)e[FW_FS_ENTRY_LFN_OFF] | ((uint16_t)e[FW_FS_ENTRY_LFN_OFF + 1u] << 8u);
     if (first_u16 != 0u) {
         has_lfn = 1u;
         uint32_t ni = 0u;
-        for (uint32_t k = 0u; k < 255u && ni + 1u < sizeof(name_buf); k++) {
+        for (uint32_t k = 0u; k < 255u; k++) {
             uint16_t ch = (uint16_t)e[FW_FS_ENTRY_LFN_OFF + k * 2u] |
                           ((uint16_t)e[FW_FS_ENTRY_LFN_OFF + k * 2u + 1u] << 8u);
             if (ch == 0u) break;
+            if (ni + 1u >= sizeof(name_buf)) {
+                lfn_unopenable = 1u;
+                break;
+            }
             if (ch >= 0x20u && ch <= 0x7Eu) {
                 name_buf[ni++] = (char)ch;
             } else {
                 name_buf[ni++] = '_';
+                lfn_unopenable = 1u;
             }
         }
         name_buf[ni] = '\0';
@@ -576,13 +594,13 @@ static int32_t fb_native_enum_cb(const void *entry) {
     }
 
     z52_browse_raw_entry_t raw;
-    raw.name        = name_buf;
-    raw.short_name  = short_buf;
-    raw.size        = (fsz > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)fsz;
-    raw.is_dir      = (attr & FW_FS_ATTR_SUBDIR) ? 1u : 0u;
-    raw.is_readonly = (attr & FW_FS_ATTR_READONLY) ? 1u : 0u;
-    raw.has_lfn     = has_lfn;
-    raw._pad        = 0u;
+    raw.name           = name_buf;
+    raw.short_name     = short_buf;
+    raw.size           = (fsz > 0xFFFFFFFFULL) ? 0xFFFFFFFFu : (uint32_t)fsz;
+    raw.is_dir         = (attr & FW_FS_ATTR_SUBDIR) ? 1u : 0u;
+    raw.is_readonly    = (attr & FW_FS_ATTR_READONLY) ? 1u : 0u;
+    raw.has_lfn        = has_lfn;
+    raw.lfn_unopenable = lfn_unopenable;
 
     if (ram->cb_emit_fn(ram->cb_emit_ctx, &raw) != 0) {
         ram->cb_stop = 1u;
@@ -655,24 +673,24 @@ static int32_t fb_enum_qsd2(
                 z52_strlcpy(seen_dirs[seen_dir_cnt++], dname, sizeof(seen_dirs[0]));
             }
             z52_browse_raw_entry_t raw = {
-                .name        = dname,
-                .short_name  = "",
-                .size        = 0u,
-                .is_dir      = 1u,
-                .is_readonly = 0u,
-                .has_lfn     = 1u,
-                ._pad        = 0u,
+                .name           = dname,
+                .short_name     = "",
+                .size           = 0u,
+                .is_dir         = 1u,
+                .is_readonly    = 0u,
+                .has_lfn        = 1u,
+                .lfn_unopenable = 0u,
             };
             if (emit(emit_ctx, &raw) != 0) break;
         } else {
             z52_browse_raw_entry_t raw = {
-                .name        = rest,
-                .short_name  = "",
-                .size        = e->payload_size,
-                .is_dir      = 0u,
-                .is_readonly = 0u,
-                .has_lfn     = 1u,
-                ._pad        = 0u,
+                .name           = rest,
+                .short_name     = "",
+                .size           = e->payload_size,
+                .is_dir         = 0u,
+                .is_readonly    = 0u,
+                .has_lfn        = 1u,
+                .lfn_unopenable = 0u,
             };
             if (emit(emit_ctx, &raw) != 0) break;
         }
@@ -793,12 +811,16 @@ static int fb_collect_emit(void *vctx, const z52_browse_raw_entry_t *raw) {
 
     if (c->count >= c->cap) {
         c->truncated = 1u;
-        return 0; /* Keep scanning? Stop once full to avoid wasted SD I/O */
+        return 1; /* Stop enumeration immediately once bounded scratch capacity is full */
     }
 
     z52_dir_entry_t *dst = &c->buf[c->count++];
     fb_zero(dst, (uint32_t)sizeof(*dst));
+    uint32_t nlen = fb_strlen(name);
     z52_strlcpy(dst->name, name, sizeof(dst->name));
+    if (nlen >= sizeof(dst->name) || raw->lfn_unopenable != 0u) {
+        dst->flags |= Z52_FREF_F_UNOPENABLE_LFN;
+    }
     if (raw->short_name && raw->short_name[0] != '\0' && z52_path_validate_segment(raw->short_name)) {
         z52_strlcpy(dst->short_name, raw->short_name, sizeof(dst->short_name));
         dst->flags |= Z52_FREF_F_HAS_SHORT;
@@ -999,6 +1021,7 @@ void z52_asset_ensure_dirs(
 #endif
     uint32_t dcnt = bio_drive_count(io);
     for (uint32_t i = 0u; i < dcnt; i++) {
+        if (bio_is_recording(io)) return;
         char drv = bio_drive_at(io, i);
         int sidx = fb_drive_slot_idx(drv);
         if (sidx < 0 || drv == 'Q') continue; /* Never mkdir on read-only QSD2 */

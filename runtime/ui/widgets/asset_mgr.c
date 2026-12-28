@@ -32,6 +32,7 @@ extern void z52_fp_build_snapshot_with_cfg(
     uint32_t lang, const z52_widget_file_picker_t *fp, z52_ui_view_snapshot_t *out,
     const char *(*row_fmt)(const z52_view_stack_t *, const z52_view_frame_t *, uint32_t, uint32_t, char *, uint32_t, const void *),
     const void *row_cfg);
+extern void z52_fp_set_error(z52_view_stack_t *vs, z52_view_frame_t *frame, int32_t err);
 
 /* ---- Bilingual Asset Manager UI strings (all ZH glyphs verified in C1.20 face[2]) ---- */
 
@@ -301,6 +302,8 @@ static z52_view_result_t amw_on_file_picked(
     /* Strict same-volume check: picked file MUST match Home's locked managed drive & mount_gen */
     if (ref->drive != am->managed_drive || ref->mount_gen != am->managed_mount_gen) {
         z52_ui_strlcpy(r->am_status, z52_ui_asset_error_text(Z52_ASSET_ERR_STALE_MOUNT, r->active_lang), sizeof(r->am_status));
+        z52_view_stack_t *vs = z52_ui_view_stack();
+        z52_fp_set_error(vs, (z52_view_frame_t *)z52_view_current(vs), Z52_ASSET_ERR_STALE_MOUNT);
         res.op = Z52_VIEW_RES_CONSUMED;
         res.dirty_mask = Z52_VIEW_DIRTY_TITLE | Z52_VIEW_DIRTY_STATUS;
         return res;
