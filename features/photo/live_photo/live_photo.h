@@ -16,7 +16,9 @@
 #define Z52_LIVE_MODE_BOTH         3u
 
 #define Z52_LIVE_PRE_US            1500000ULL  /* 1.5 s pre-roll */
-#define Z52_LIVE_POST_US           1500000ULL  /* 1.5 s post-roll */
+#define Z52_LIVE_POST_US           1500000ULL  /* 1.5 s nominal post-roll */
+#define Z52_LIVE_POST_EXT_US       2200000ULL  /* Up to 2.2 s post-roll when pre-roll was short */
+#define Z52_LIVE_TARGET_FRAMES     75u         /* ~2.5 s minimum target before freezing early */
 #define Z52_LIVE_JPG_WAIT_US       5000000ULL  /* 5.0 s max wait after exposure (catches RAW-only) */
 #define Z52_LIVE_IDR_PERIOD_US     500000ULL   /* IDR every 0.5 s */
 #define Z52_LIVE_MIN_FRAMES        12u
@@ -54,6 +56,7 @@
 #define Z52_LP_PB_PATH_CAP         32u
 #define Z52_LP_PB_REAL_PATH_CAP    40u
 #define Z52_LP_PB_REC_BYTES        36u
+#define Z52_LP_PB_RECON_BATCH      32u
 
 /* 3-state atomic lifecycle for MoviePlay redirect (prevents launch/restore overlap) */
 #define Z52_LP_PB_REDIR_IDLE       0u
@@ -125,6 +128,22 @@ typedef struct z52_lp_pb_state {
     uint32_t w5_dec_patches;
     uint32_t mebx_trims;
     uint32_t last_pb_err;
+    uint32_t orphans_deleted;
+
+    /* Playback delete synchronization (instant single-delete + batch orphan sweep) */
+    uint32_t track_fid;
+    uint32_t track_mgen;
+    uint32_t track_file_num;
+    uint32_t dcf_last_mgen[2];
+    uint32_t dcf_last_total[2];
+    uint32_t recon_count;
+    uint32_t recon_skip;
+    uint32_t recon_seen;
+    uint8_t  recon_more;
+    uint8_t  reconcile_needed[2];
+    char     track_drive;
+    char     track_orig_path[Z52_LP_PB_PATH_CAP];
+    char     recon_names[Z52_LP_PB_RECON_BATCH][16];
 } z52_lp_pb_state_t;
 
 typedef struct z52_lp_au_meta {
@@ -152,8 +171,7 @@ typedef struct z52_live_photo_state {
     uint32_t magic;
     uint32_t mode;              /* 0=OFF, 1=Apple, 2=Android, 3=Both */
     uint32_t audio_off;         /* 0=Audio ON (default), 1=Audio OFF */
-    uint32_t shutter_mute_off;  /* 0=Mute Shutter ON (default), 1=OFF */
-    uint32_t shutter_muted;     /* 1 while we hold FW_SHUTTER_VOL_VA muted */
+    uint32_t shutter_muted;     /* 1 while we hold FW_SHUTTER_VOL_VA muted during audio capture */
     uint32_t saved_shutter_vol; /* Saved stock FW_SHUTTER_VOL_VA value */
     z52_rtos_task_t cap_task;   /* Independent 3-state realtime Wave5 + audio capture task */
     z52_rtos_task_t mux_task;   /* Independent 3-state async AAC-LC + SD mux task */
@@ -197,6 +215,8 @@ typedef struct z52_live_photo_state {
     uint32_t burst_skipped;
     uint32_t raw_only_expired;
     uint32_t dcf_filtered;
+    uint32_t lv_warmup_skip;    /* Remaining transition LV frames to drop after cold start / menu exit */
+    uint32_t lv_green_dropped;  /* Diagnostic count of uninitialized zero-UV warmup frames dropped */
 
     /* LiveView OSD LIVE badge state (Slot 1 via z52_osd_badge) */
     z52_osd_badge_state_t badge;
@@ -228,8 +248,6 @@ uint32_t z52_live_photo_menu_get(void);
 void z52_live_photo_menu_pick(uint32_t idx);
 uint32_t z52_live_photo_audio_get(void);
 void z52_live_photo_audio_set(uint32_t idx);
-uint32_t z52_live_photo_mute_get(void);
-void z52_live_photo_mute_set(uint32_t idx);
 uint8_t z52_live_photo_is_off(void);
 
 void z52_live_photo_audio_post_before(uint64_t *regs);

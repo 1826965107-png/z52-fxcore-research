@@ -60,7 +60,10 @@ void z52_live_photo_imb_layout_before(uint64_t *regs) {
     uint32_t cur_layout = *(const volatile uint32_t *)(uintptr_t)FW_STILL_IMB_LAYOUT_SEL_VA;
     if (req_layout == cur_layout) return;
     z52_live_photo_state_t *st = z52_lp_init_if_needed();
-    z52_lp_preempt_all(st);
+    /* Still IMB layout switches (e.g. cold-boot half-press) settle in ~100-200 ms and
+     * cap_task still gates on z52_imb_photo_pool_ready(), so 500 ms cooldown preserves
+     * full safety without starving pre-roll for 2 full seconds. */
+    z52_lp_preempt_with_cooldown(st, 500000ULL);
 }
 
 void z52_live_photo_exposure_before(uint64_t *regs) {
@@ -125,11 +128,29 @@ void z52_live_photo_file_write_after(uint64_t *regs) {
     }
 }
 
+/* Reject uninitialized/half-written zero-UV DISP warmup frames (Y=0,U=0,V=0 -> green).
+ * No valid sRGB color can ever have both U < 16 and V < 16 simultaneously, so probing
+ * 8 points across 4 horizontal bands (1/8..7/8 height) catches full or partial zero UV
+ * with zero false positives on real camera scenes. */
+static int lp_uv_probe_valid(const uint8_t *uv, uint32_t crop_w, uint32_t uv_h, uint32_t uv_stride) {
+    if (!uv || crop_w < 8u || uv_h < 8u || uv_stride < crop_w) return 0;
+    uint32_t c0 = (crop_w >> 2) & ~1u;
+    uint32_t c1 = ((crop_w * 3u) >> 2) & ~1u;
+    for (uint32_t b = 0u; b < 4u; b++) {
+        uint32_t r = ((b * 2u + 1u) * uv_h) >> 3;
+        const uint8_t *row = uv + (size_t)r * uv_stride;
+        if (row[c0] < 16u && row[c0 + 1u] < 16u) return 0;
+        if (row[c1] < 16u && row[c1 + 1u] < 16u) return 0;
+    }
+    return 1;
+}
+
 void z52_live_photo_lv_submit_before(uint64_t *regs) {
     if (!regs || !regs[0]) return;
     z52_live_photo_state_t *st = z52_lp_init_if_needed();
     if (!__atomic_load_n(&st->active, __ATOMIC_ACQUIRE) || st->mode == Z52_LIVE_MODE_OFF) return;
     if (!z52_cam_is_photo_mode() || !z52_cam_is_lv_visible()) {
+        st->lv_warmup_skip = 2u;
         return;
     }
 
@@ -181,10 +202,40 @@ void z52_live_photo_lv_submit_before(uint64_t *regs) {
     uint8_t *dst_uv = dst_y + y_plane_sz;
 
     /* Synchronously snapshot completed LV frame via WB cacheable alias.
-     * Batch DC CIVAC across each plane with ONE DSB SY per plane (2 barriers total
-     * instead of 341-682 per-row barriers) so 60 fps half-press AF never stalls. */
+     * Invalidate & probe UV first: if any band is uninitialized all-zero UV (green warmup
+     * frame right after cold boot / menu exit) or within the 2-frame transition skip window,
+     * drop before copying Y so Wave5 never encodes a green reference IDR. */
     const uint8_t *src_y = (const uint8_t *)(uintptr_t)(y_va + (uint64_t)g.crop_x0);
     const uint8_t *src_uv = (const uint8_t *)(uintptr_t)uv_va;
+    if (g.uvstride == g.crop_w) {
+        z52_mem_dcache_clean_inv_nodsb(src_uv, uv_plane_sz);
+        z52_mem_dsb_sy();
+    } else {
+        for (uint32_t r = 0u; r < uv_h; r++) {
+            z52_mem_dcache_clean_inv_nodsb(src_uv + (size_t)r * g.uvstride, g.crop_w);
+        }
+        z52_mem_dsb_sy();
+    }
+    if (!lp_uv_probe_valid(src_uv, g.crop_w, uv_h, g.uvstride)) {
+        st->lv_green_dropped++;
+        st->lv_mbox.last_tap_us = now;
+        __atomic_fetch_sub(&st->lv_tap_active, 1u, __ATOMIC_RELEASE);
+        return;
+    }
+    if (st->lv_warmup_skip > 0u) {
+        st->lv_warmup_skip--;
+        st->lv_mbox.last_tap_us = now;
+        __atomic_fetch_sub(&st->lv_tap_active, 1u, __ATOMIC_RELEASE);
+        return;
+    }
+
+    if (g.uvstride == g.crop_w) {
+        lp_copy_fast_neon(dst_uv, src_uv, uv_plane_sz);
+    } else {
+        for (uint32_t r = 0u; r < uv_h; r++) {
+            lp_copy_fast_neon(dst_uv + (size_t)r * g.crop_w, src_uv + (size_t)r * g.uvstride, g.crop_w);
+        }
+    }
     if (g.ystride == g.crop_w) {
         z52_mem_dcache_clean_inv_nodsb(src_y, y_plane_sz);
         z52_mem_dsb_sy();
@@ -196,19 +247,6 @@ void z52_live_photo_lv_submit_before(uint64_t *regs) {
         z52_mem_dsb_sy();
         for (uint32_t r = 0u; r < g.crop_h; r++) {
             lp_copy_fast_neon(dst_y + (size_t)r * g.crop_w, src_y + (size_t)r * g.ystride, g.crop_w);
-        }
-    }
-    if (g.uvstride == g.crop_w) {
-        z52_mem_dcache_clean_inv_nodsb(src_uv, uv_plane_sz);
-        z52_mem_dsb_sy();
-        lp_copy_fast_neon(dst_uv, src_uv, uv_plane_sz);
-    } else {
-        for (uint32_t r = 0u; r < uv_h; r++) {
-            z52_mem_dcache_clean_inv_nodsb(src_uv + (size_t)r * g.uvstride, g.crop_w);
-        }
-        z52_mem_dsb_sy();
-        for (uint32_t r = 0u; r < uv_h; r++) {
-            lp_copy_fast_neon(dst_uv + (size_t)r * g.crop_w, src_uv + (size_t)r * g.uvstride, g.crop_w);
         }
     }
 
@@ -229,6 +267,9 @@ void z52_live_photo_lv_submit_before(uint64_t *regs) {
 
 /* ---- LiveView OSD LIVE badge (Slot 1: y=168..198, alpha=228..231 via z52_osd_badge) ---- */
 void z52_lp_update_badge(z52_live_photo_state_t *st) {
+    if (!z52_cam_is_lv_visible()) {
+        st->lv_warmup_skip = 2u;
+    }
     uint8_t badge = 0u;
     if (st->mode != Z52_LIVE_MODE_OFF &&
         st->active &&
@@ -239,7 +280,8 @@ void z52_lp_update_badge(z52_live_photo_state_t *st) {
         !z52_lp_pb_is_in_playback_or_mp() &&
         !z52_cam_is_hsfc_active()) {
         uint32_t cstate = __atomic_load_n(&st->capture_state, __ATOMIC_ACQUIRE);
-        badge = (cstate != Z52_LIVE_CAP_IDLE) ? 2u : 1u;
+        uint32_t mstate = __atomic_load_n(&st->mux_state, __ATOMIC_ACQUIRE);
+        badge = (cstate != Z52_LIVE_CAP_IDLE || mstate != Z52_LIVE_MUX_IDLE) ? 2u : 1u;
     }
 
     static const z52_osd_badge_spec_t k_lp_badge_spec = {

@@ -32,7 +32,7 @@
  *
  * Word 2 (0x0F20) 13-bit payload allocation:
  *   bit   0     : Live Photo audio_off       (0=ON default, 1=OFF)
- *   bit   1     : Live Photo shutter_mute_off(0=ON default, 1=OFF)
+ *   bit   1     : Free (retired Live Photo shutter_mute_off)
  *   bit   2     : Reserved (PR #3: h265_opengate.mode)
  *   bits  3.. 4 : Reserved (PR #3: pcnnp_af.mode)
  *   bits  5.. 7 : Free (3 bits)

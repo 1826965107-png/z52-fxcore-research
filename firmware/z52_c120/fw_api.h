@@ -54,6 +54,9 @@
 #define FW_DISP_LV_TASK_SUBMIT_SITE  0x402BF514ULL   /* b 0x402D5978 (unlocked display submit BEFORE 0x402D5A14) */
 #define FW_DISP_LV_TASK_SUBMIT_FN    0x402D5978ULL
 #define FW_PROP_VIEW_ASSIST_G14      0x040018C6u     /* Custom Setting g14 View Assist */
+#define FW_CAM_LV_MODE_VA            0x0A03D1B184ULL /* uint32_t: 8=Video LV, 11=Playback/MoviePlay */
+#define FW_CAM_LV_MODE_PLAYBACK      11u
+#define FW_CAM_MOVIEPLAY_ACTIVE_VA   0x0A0351E8E4ULL /* uint8_t: 1 while MoviePlay session active */
 
 /* ---- Electronic Shutter Sound slot count ---- */
 #define FW_SHUTTER_SLOT_COUNT     8u

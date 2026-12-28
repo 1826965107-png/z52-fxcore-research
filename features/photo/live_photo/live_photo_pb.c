@@ -18,6 +18,7 @@
 #else
 #include "live_photo_internal.h"
 #include "z52_osd_badge.h"
+#include "z52_w5_dec_cb.h"
 #endif
 
 /* =========================================================================
@@ -149,6 +150,40 @@ int z52_lp_pb_path_eq_ci(const char *a, const char *b) {
         if (ca == '\0') return 1;
     }
     return 0;
+}
+
+/* Strictly parse managed DCIM/100LIVE_/ 8.3 filenames:
+ *   LIVE####.JPG, LIVE####.MOV, LVP_####.JPG (case-insensitive, #### in 0001..9999).
+ * Rejects all other filenames so orphan cleanup can never touch foreign files. */
+int z52_lp_pb_parse_live_filename(const char *name, uint32_t *out_file_num) {
+    if (!name || !out_file_num) return 0;
+    uint32_t len = 0u;
+    while (len < 16u && name[len] != '\0') len++;
+    if (len != 12u || name[8] != '.') return 0;
+
+    char p0 = lp_pb_ascii_upper(name[0]);
+    char p1 = lp_pb_ascii_upper(name[1]);
+    char p2 = lp_pb_ascii_upper(name[2]);
+    char p3 = lp_pb_ascii_upper(name[3]);
+    char e0 = lp_pb_ascii_upper(name[9]);
+    char e1 = lp_pb_ascii_upper(name[10]);
+    char e2 = lp_pb_ascii_upper(name[11]);
+
+    int is_live_pair = (p0 == 'L' && p1 == 'I' && p2 == 'V' && p3 == 'E' &&
+                        ((e0 == 'J' && e1 == 'P' && e2 == 'G') ||
+                         (e0 == 'M' && e1 == 'O' && e2 == 'V')));
+    int is_android = (p0 == 'L' && p1 == 'V' && p2 == 'P' && p3 == '_' &&
+                      e0 == 'J' && e1 == 'P' && e2 == 'G');
+    if (!is_live_pair && !is_android) return 0;
+
+    uint32_t num = 0u;
+    for (uint32_t i = 4u; i < 8u; i++) {
+        if (name[i] < '0' || name[i] > '9') return 0;
+        num = num * 10u + (uint32_t)(name[i] - '0');
+    }
+    if (num < 1u || num > 9999u) return 0;
+    *out_file_num = num;
+    return 1;
 }
 
 /* Scan read buffer (4B header read or block-cache read) for [moov_sz]['moov'] and
@@ -342,26 +377,6 @@ static inline void lp_fw_pb_movieplay_start(void) {
     ((void (*)(void))(uintptr_t)FW_PB_MOVIEPLAY_START_VA)();
 }
 
-static inline void lp_fw_dcf_lock(void) {
-    ((void (*)(void))(uintptr_t)FW_DCF_GLOBAL_LOCK_VA)();
-}
-
-static inline void lp_fw_dcf_unlock(void) {
-    ((void (*)(void))(uintptr_t)FW_DCF_GLOBAL_UNLOCK_VA)();
-}
-
-static inline void *lp_fw_dcf_get_ref(uint32_t fid) {
-    return ((void *(*)(uint32_t))(uintptr_t)FW_DCF_GET_REF_VA)(fid);
-}
-
-static inline void lp_fw_dcf_put_ref(void *ref) {
-    ((void (*)(void *))(uintptr_t)FW_DCF_PUT_REF_VA)(ref);
-}
-
-static inline const char *lp_fw_dcf_ref_get_path(void *ref) {
-    return ((const char *(*)(void *))(uintptr_t)FW_DCF_REF_GET_PATH_VA)(ref);
-}
-
 static inline void lp_fw_dcf_dirent_reset(void *dirent) {
     ((void (*)(void *))(uintptr_t)FW_DCF_DIRENT_RESET_VA)(dirent);
 }
@@ -411,22 +426,6 @@ static void lp_pb_evict_live_dir(z52_live_photo_state_t *st) {
         lp_fw_dcf_mutex_unlock(mtx);
         lp_fw_dcf_unlock();
     }
-}
-
-static inline void lp_fw_dcf_slot_lock(void *mtx) {
-    ((void (*)(void *, uint32_t, uint32_t))(uintptr_t)FW_DCF_SLOT_LOCK_VA)(mtx, 0x64u, 0x64u);
-}
-
-static inline void lp_fw_dcf_slot_unlock(void *mtx) {
-    ((void (*)(void *))(uintptr_t)FW_DCF_SLOT_UNLOCK_VA)(mtx);
-}
-
-static inline void *lp_fw_dcf_slot_find_dir(void *slot, uint32_t dir_num) {
-    return ((void *(*)(void *, uint32_t))(uintptr_t)FW_DCF_SLOT_FIND_DIR_VA)(slot, dir_num);
-}
-
-static inline void *lp_fw_dcf_dir_find_node(void *dir, uint32_t fid) {
-    return ((void *(*)(void *, uint32_t, void *))(uintptr_t)FW_DCF_DIR_FIND_NODE_VA)(dir, fid, (void *)0);
 }
 
 static inline uint32_t lp_pb_be32(const uint8_t *p) {
@@ -719,13 +718,12 @@ static void lp_pb_restore_fid_now(z52_lp_pb_state_t *pb) {
     }
 }
 
-/* Pure-RAM Wave5 MoviePlay decoder callback wrapper (FW_W5_DEC_CB_SLOT_VA).
- * Installed strictly while redirect_active==1, restored unconditionally on exit.
+/* Wave5 MoviePlay decoder pre-open hook (arbitrated via z52_w5_dec_cb).
+ * Registered strictly while redirect_active==1, cleared unconditionally on exit.
  * Aligns both Wave5 coded width/height/stride (0x40C342CC) and MOVCS_D's IMPRSZ
  * source crop (FW_MOVCS_CROP_WH_VA, set to 1920x1080 for res_class=3 by 0x40CFA2DC)
  * to true 3:2 1280x852, and marks moov parsing complete so mdat reads skip scanning. */
-static void lp_pb_w5_dec_cb_wrap(uint32_t flags) {
-    void (*orig)(uint32_t) = (void (*)(uint32_t))(uintptr_t)FW_W5_DEC_CB_ORIG_VA;
+static void lp_pb_w5_dec_cb_pre_open(uint32_t flags) {
     z52_live_photo_state_t *st = lp_state();
     if (st->magic == Z52_LIVE_PHOTO_MAGIC && (flags & 1u) != 0u) {
         z52_lp_pb_state_t *pb = &st->pb;
@@ -748,7 +746,6 @@ static void lp_pb_w5_dec_cb_wrap(uint32_t flags) {
             }
         }
     }
-    orig(flags);
 }
 
 static inline int32_t lp_pb_open_wrap_common(uint64_t open_orig_va, uint64_t close_orig_va,
@@ -825,7 +822,9 @@ static inline int32_t lp_pb_read_wrap_common(uint64_t orig_va, int is_nctg, int3
                 }
                 if (len > avail) len = avail;
                 int32_t rc = orig(fd, buf, len, out_got);
-                if (rc == 0 && out_got) pos[fd] += *out_got;
+                if (rc == 0 && out_got) {
+                    pos[fd] += *out_got;
+                }
                 return rc;
             }
             int32_t rc = orig(fd, buf, len, out_got);
@@ -842,13 +841,16 @@ static inline int32_t lp_pb_read_wrap_common(uint64_t orig_va, int is_nctg, int3
     return orig(fd, buf, len, out_got);
 }
 
-/* NCTG reader vtable wrappers (FW_NCTG_VTABLE_VA: open=0x406C73B0, read=0x406C7498, seek=0x406C75C8) */
+/* NCTG reader vtable wrappers (FW_NCTG_VTABLE_VA: open=0x406C73B0, read=0x406C7498, read2=0x406C7530, seek=0x406C75C8) */
 static int32_t lp_pb_nctg_open_wrap(uint64_t a0, uint32_t mode) {
     return lp_pb_open_wrap_common(FW_NCTG_VTABLE_OPEN_ORIG_VA, FW_NCTG_VTABLE_CLOSE_ORIG_VA,
                                   FW_NCTG_VTABLE_SEEK_ORIG_VA, 1, a0, mode);
 }
 static int32_t lp_pb_nctg_read_wrap(int32_t fd, void *buf, uint32_t len, uint32_t *out_got) {
     return lp_pb_read_wrap_common(FW_NCTG_VTABLE_READ_ORIG_VA, 1, fd, buf, len, out_got);
+}
+static int32_t lp_pb_nctg_read2_wrap(int32_t fd, void *buf, uint32_t len, uint32_t *out_got) {
+    return lp_pb_read_wrap_common(FW_NCTG_VTABLE_READ2_ORIG_VA, 1, fd, buf, len, out_got);
 }
 static int32_t lp_pb_nctg_seek_wrap(int32_t fd, int64_t off, uint32_t whence) {
     return lp_pb_seek_wrap_common(FW_NCTG_VTABLE_SEEK_ORIG_VA, 1, fd, off, whence);
@@ -861,6 +863,9 @@ static int32_t lp_pb_mp_open_wrap(uint64_t a0, uint32_t mode) {
 }
 static int32_t lp_pb_movfs_read_wrap(int32_t fd, void *buf, uint32_t len, uint32_t *out_got) {
     return lp_pb_read_wrap_common(FW_MP_VTABLE_READ_ORIG_VA, 0, fd, buf, len, out_got);
+}
+static int32_t lp_pb_movfs_read2_wrap(int32_t fd, void *buf, uint32_t len, uint32_t *out_got) {
+    return lp_pb_read_wrap_common(FW_MP_VTABLE_READ2_ORIG_VA, 0, fd, buf, len, out_got);
 }
 static int32_t lp_pb_mp_seek_wrap(int32_t fd, int64_t off, uint32_t whence) {
     return lp_pb_seek_wrap_common(FW_MP_VTABLE_SEEK_ORIG_VA, 0, fd, off, whence);
@@ -885,30 +890,32 @@ static void lp_pb_restore_redirect(z52_live_photo_state_t *st) {
     }
     __atomic_store_n(&st->preempt_until_us, z52_mem_now_us() + 1000000ULL, __ATOMIC_RELEASE);
 
-    /* Restore pure-RAM Wave5 decoder callback & NCTG/MP/MOVFS_P vtable pointers first */
+    /* Clear Wave5 decoder callback owner & restore persistent NCTG/MP/MOVFS_P vtable pointers */
     if (pb->w5_dec_hook_installed) {
-        volatile uint64_t *w5slot = (volatile uint64_t *)(uintptr_t)FW_W5_DEC_CB_SLOT_VA;
-        if (*w5slot == (uint64_t)(uintptr_t)&lp_pb_w5_dec_cb_wrap) {
-            __atomic_store_n(w5slot, FW_W5_DEC_CB_ORIG_VA, __ATOMIC_RELEASE);
-        }
+        z52_w5_dec_cb_clear(Z52_W5_DEC_CB_OWNER_LIVE_PHOTO);
         pb->w5_dec_hook_installed = 0u;
     }
     {
         uint64_t n_op = (uint64_t)(uintptr_t)&lp_pb_nctg_open_wrap;
         uint64_t n_rd = (uint64_t)(uintptr_t)&lp_pb_nctg_read_wrap;
+        uint64_t n_r2 = (uint64_t)(uintptr_t)&lp_pb_nctg_read2_wrap;
         uint64_t n_sk = (uint64_t)(uintptr_t)&lp_pb_nctg_seek_wrap;
         uint64_t m_op = (uint64_t)(uintptr_t)&lp_pb_mp_open_wrap;
         uint64_t m_rd = (uint64_t)(uintptr_t)&lp_pb_movfs_read_wrap;
+        uint64_t m_r2 = (uint64_t)(uintptr_t)&lp_pb_movfs_read2_wrap;
         uint64_t m_sk = (uint64_t)(uintptr_t)&lp_pb_mp_seek_wrap;
-        lp_pb_restore_slot(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_OPEN_OFF, n_op, 0ULL, FW_NCTG_VTABLE_OPEN_ORIG_VA, 0ULL);
-        lp_pb_restore_slot(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_READ_OFF, n_rd, 0ULL, FW_NCTG_VTABLE_READ_ORIG_VA, 0ULL);
-        lp_pb_restore_slot(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_SEEK_OFF, n_sk, 0ULL, FW_NCTG_VTABLE_SEEK_ORIG_VA, 0ULL);
-        lp_pb_restore_slot(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_OPEN_OFF, m_op, 0ULL, FW_MP_VTABLE_OPEN_ORIG_VA,   0ULL);
-        lp_pb_restore_slot(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_READ_OFF, m_rd, 0ULL, FW_MP_VTABLE_READ_ORIG_VA,   0ULL);
-        lp_pb_restore_slot(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_SEEK_OFF, m_sk, 0ULL, FW_MP_VTABLE_SEEK_ORIG_VA,   0ULL);
-        lp_pb_restore_slot(FW_MOVFS_VTABLE_VA + FW_MOVFS_VTABLE_OPEN_OFF, m_op, n_op, FW_MP_VTABLE_OPEN_ORIG_VA, FW_NCTG_VTABLE_OPEN_ORIG_VA);
-        lp_pb_restore_slot(FW_MOVFS_VTABLE_VA + FW_MOVFS_VTABLE_READ_OFF, m_rd, n_rd, FW_MP_VTABLE_READ_ORIG_VA, FW_NCTG_VTABLE_READ_ORIG_VA);
-        lp_pb_restore_slot(FW_MOVFS_VTABLE_VA + FW_MOVFS_VTABLE_SEEK_OFF, m_sk, n_sk, FW_MP_VTABLE_SEEK_ORIG_VA, FW_NCTG_VTABLE_SEEK_ORIG_VA);
+        lp_pb_restore_slot(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_OPEN_OFF,  n_op, 0ULL, FW_NCTG_VTABLE_OPEN_ORIG_VA,  0ULL);
+        lp_pb_restore_slot(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_READ_OFF,  n_rd, 0ULL, FW_NCTG_VTABLE_READ_ORIG_VA,  0ULL);
+        lp_pb_restore_slot(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_READ2_OFF, n_r2, 0ULL, FW_NCTG_VTABLE_READ2_ORIG_VA, 0ULL);
+        lp_pb_restore_slot(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_SEEK_OFF,  n_sk, 0ULL, FW_NCTG_VTABLE_SEEK_ORIG_VA,  0ULL);
+        lp_pb_restore_slot(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_OPEN_OFF,  m_op, 0ULL, FW_MP_VTABLE_OPEN_ORIG_VA,    0ULL);
+        lp_pb_restore_slot(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_READ_OFF,  m_rd, 0ULL, FW_MP_VTABLE_READ_ORIG_VA,    0ULL);
+        lp_pb_restore_slot(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_READ2_OFF, m_r2, 0ULL, FW_MP_VTABLE_READ2_ORIG_VA,   0ULL);
+        lp_pb_restore_slot(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_SEEK_OFF,  m_sk, 0ULL, FW_MP_VTABLE_SEEK_ORIG_VA,    0ULL);
+        lp_pb_restore_slot(FW_MOVFS_VTABLE_VA + FW_MOVFS_VTABLE_OPEN_OFF,  m_op, n_op, FW_MP_VTABLE_OPEN_ORIG_VA,  FW_NCTG_VTABLE_OPEN_ORIG_VA);
+        lp_pb_restore_slot(FW_MOVFS_VTABLE_VA + FW_MOVFS_VTABLE_READ_OFF,  m_rd, n_rd, FW_MP_VTABLE_READ_ORIG_VA,  FW_NCTG_VTABLE_READ_ORIG_VA);
+        lp_pb_restore_slot(FW_MOVFS_VTABLE_VA + FW_MOVFS_VTABLE_READ2_OFF, m_r2, n_r2, FW_MP_VTABLE_READ2_ORIG_VA, FW_NCTG_VTABLE_READ2_ORIG_VA);
+        lp_pb_restore_slot(FW_MOVFS_VTABLE_VA + FW_MOVFS_VTABLE_SEEK_OFF,  m_sk, n_sk, FW_MP_VTABLE_SEEK_ORIG_VA,  FW_NCTG_VTABLE_SEEK_ORIG_VA);
         __atomic_store_n(&pb->mp_moov_done, 0u, __ATOMIC_RELEASE);
     }
 
@@ -1095,31 +1102,37 @@ static void lp_pb_launch_movieplay(z52_live_photo_state_t *st, uint32_t orig_fid
     pb->launch_ts_us   = z52_mem_now_us();
     z52_mem_copy64(pb->virt_path, virt_path, Z52_LP_PB_PATH_CAP);
     z52_mem_copy64(pb->real_path, real_path, Z52_LP_PB_REAL_PATH_CAP);
-    /* Install Wave5 decoder geometry & persistent NCTG/MoviePlay vtable RAM wrappers */
+    /* Register Wave5 decoder geometry hook & install persistent NCTG/MoviePlay vtable RAM wrappers */
     {
-        volatile uint64_t *w5slot = (volatile uint64_t *)(uintptr_t)FW_W5_DEC_CB_SLOT_VA;
-        if (*w5slot == FW_W5_DEC_CB_ORIG_VA) {
-            __atomic_store_n(w5slot, (uint64_t)(uintptr_t)&lp_pb_w5_dec_cb_wrap, __ATOMIC_RELEASE);
+        if (z52_w5_dec_cb_set(Z52_W5_DEC_CB_OWNER_LIVE_PHOTO, lp_pb_w5_dec_cb_pre_open)) {
             pb->w5_dec_hook_installed = 1u;
         }
         if (is_mp4) {
             volatile uint64_t *n_op = (volatile uint64_t *)(uintptr_t)(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_OPEN_OFF);
             volatile uint64_t *n_rd = (volatile uint64_t *)(uintptr_t)(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_READ_OFF);
+            volatile uint64_t *n_r2 = (volatile uint64_t *)(uintptr_t)(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_READ2_OFF);
             volatile uint64_t *n_sk = (volatile uint64_t *)(uintptr_t)(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_SEEK_OFF);
             volatile uint64_t *m_op = (volatile uint64_t *)(uintptr_t)(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_OPEN_OFF);
             volatile uint64_t *m_rd = (volatile uint64_t *)(uintptr_t)(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_READ_OFF);
+            volatile uint64_t *m_r2 = (volatile uint64_t *)(uintptr_t)(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_READ2_OFF);
             volatile uint64_t *m_sk = (volatile uint64_t *)(uintptr_t)(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_SEEK_OFF);
-            if (*n_op == FW_NCTG_VTABLE_OPEN_ORIG_VA) __atomic_store_n(n_op, (uint64_t)(uintptr_t)&lp_pb_nctg_open_wrap,  __ATOMIC_RELEASE);
-            if (*n_rd == FW_NCTG_VTABLE_READ_ORIG_VA) __atomic_store_n(n_rd, (uint64_t)(uintptr_t)&lp_pb_nctg_read_wrap,  __ATOMIC_RELEASE);
-            if (*n_sk == FW_NCTG_VTABLE_SEEK_ORIG_VA) __atomic_store_n(n_sk, (uint64_t)(uintptr_t)&lp_pb_nctg_seek_wrap,  __ATOMIC_RELEASE);
-            if (*m_op == FW_MP_VTABLE_OPEN_ORIG_VA)   __atomic_store_n(m_op, (uint64_t)(uintptr_t)&lp_pb_mp_open_wrap,    __ATOMIC_RELEASE);
-            if (*m_rd == FW_MP_VTABLE_READ_ORIG_VA)   __atomic_store_n(m_rd, (uint64_t)(uintptr_t)&lp_pb_movfs_read_wrap, __ATOMIC_RELEASE);
-            if (*m_sk == FW_MP_VTABLE_SEEK_ORIG_VA)   __atomic_store_n(m_sk, (uint64_t)(uintptr_t)&lp_pb_mp_seek_wrap,    __ATOMIC_RELEASE);
+            if (*n_op == FW_NCTG_VTABLE_OPEN_ORIG_VA)  __atomic_store_n(n_op, (uint64_t)(uintptr_t)&lp_pb_nctg_open_wrap,   __ATOMIC_RELEASE);
+            if (*n_rd == FW_NCTG_VTABLE_READ_ORIG_VA)  __atomic_store_n(n_rd, (uint64_t)(uintptr_t)&lp_pb_nctg_read_wrap,   __ATOMIC_RELEASE);
+            if (*n_r2 == FW_NCTG_VTABLE_READ2_ORIG_VA) __atomic_store_n(n_r2, (uint64_t)(uintptr_t)&lp_pb_nctg_read2_wrap,  __ATOMIC_RELEASE);
+            if (*n_sk == FW_NCTG_VTABLE_SEEK_ORIG_VA)  __atomic_store_n(n_sk, (uint64_t)(uintptr_t)&lp_pb_nctg_seek_wrap,   __ATOMIC_RELEASE);
+            if (*m_op == FW_MP_VTABLE_OPEN_ORIG_VA)    __atomic_store_n(m_op, (uint64_t)(uintptr_t)&lp_pb_mp_open_wrap,     __ATOMIC_RELEASE);
+            if (*m_rd == FW_MP_VTABLE_READ_ORIG_VA)    __atomic_store_n(m_rd, (uint64_t)(uintptr_t)&lp_pb_movfs_read_wrap,  __ATOMIC_RELEASE);
+            if (*m_r2 == FW_MP_VTABLE_READ2_ORIG_VA)   __atomic_store_n(m_r2, (uint64_t)(uintptr_t)&lp_pb_movfs_read2_wrap, __ATOMIC_RELEASE);
+            if (*m_sk == FW_MP_VTABLE_SEEK_ORIG_VA)    __atomic_store_n(m_sk, (uint64_t)(uintptr_t)&lp_pb_mp_seek_wrap,     __ATOMIC_RELEASE);
         } else if (ent->mebx_trim != 0u) {
             volatile uint64_t *n_rd = (volatile uint64_t *)(uintptr_t)(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_READ_OFF);
+            volatile uint64_t *n_r2 = (volatile uint64_t *)(uintptr_t)(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_READ2_OFF);
             volatile uint64_t *m_rd = (volatile uint64_t *)(uintptr_t)(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_READ_OFF);
-            if (*n_rd == FW_NCTG_VTABLE_READ_ORIG_VA) __atomic_store_n(n_rd, (uint64_t)(uintptr_t)&lp_pb_nctg_read_wrap,  __ATOMIC_RELEASE);
-            if (*m_rd == FW_MP_VTABLE_READ_ORIG_VA)   __atomic_store_n(m_rd, (uint64_t)(uintptr_t)&lp_pb_movfs_read_wrap, __ATOMIC_RELEASE);
+            volatile uint64_t *m_r2 = (volatile uint64_t *)(uintptr_t)(FW_MP_VTABLE_VA   + FW_MOVFS_VTABLE_READ2_OFF);
+            if (*n_rd == FW_NCTG_VTABLE_READ_ORIG_VA)  __atomic_store_n(n_rd, (uint64_t)(uintptr_t)&lp_pb_nctg_read_wrap,   __ATOMIC_RELEASE);
+            if (*n_r2 == FW_NCTG_VTABLE_READ2_ORIG_VA) __atomic_store_n(n_r2, (uint64_t)(uintptr_t)&lp_pb_nctg_read2_wrap,  __ATOMIC_RELEASE);
+            if (*m_rd == FW_MP_VTABLE_READ_ORIG_VA)    __atomic_store_n(m_rd, (uint64_t)(uintptr_t)&lp_pb_movfs_read_wrap,  __ATOMIC_RELEASE);
+            if (*m_r2 == FW_MP_VTABLE_READ2_ORIG_VA)   __atomic_store_n(m_r2, (uint64_t)(uintptr_t)&lp_pb_movfs_read2_wrap, __ATOMIC_RELEASE);
         }
     }
     __atomic_store_n(&pb->redirect_active, Z52_LP_PB_REDIR_ACTIVE, __ATOMIC_RELEASE);
@@ -1245,9 +1258,15 @@ int z52_lp_pb_bg_step(z52_live_photo_state_t *st) {
     uint16_t kind = 0u, page_id = 0u;
     int has_pg = lp_pb_read_page(&kind, &page_id);
     int in_pb = (has_pg && kind == FW_PB_PAGE_KIND) ? 1 : 0;
+    int in_single = (has_pg && z52_lp_pb_is_single_page(kind, page_id)) ? 1 : 0;
+
+    if (enabled && in_pb) {
+        uint32_t cur_fid = in_single ? lp_fw_ui_get(FW_UI_SETTING_PB_FILE_ID) : 0u;
+        z52_lp_pb_sync_deletes(st, in_single, cur_fid);
+    }
 
     if (!enabled || __atomic_load_n(&pb->redirect_active, __ATOMIC_ACQUIRE) ||
-        !has_pg || !z52_lp_pb_is_single_page(kind, page_id)) {
+        !in_single) {
         lp_pb_sync_badge(st, 0u);
         return in_pb;
     }
@@ -1270,24 +1289,35 @@ int z52_lp_pb_bg_step(z52_live_photo_state_t *st) {
         return 1;
     }
 
+    /* Track current viewed photo's path so single-image deletion unlinks companions immediately */
+    z52_lp_pb_track_photo(st, fid, mgen, drive, file_num);
+
     z52_lp_pb_cache_entry_t ent;
     uint8_t has_mov = 0u;
     if (z52_lp_pb_cache_lookup(pb, fid, mgen, &ent)) {
         has_mov = ent.has_mov;
     } else {
         /* We are on the background mux_task (never the UI thread), so perform SD probe directly.
-         * Prefer LIVE####.MOV (Apple/Both); fall back to LVP_####.JPG (pure Android tail-view). */
+         * Prefer Android LVP_####.JPG first when Android mode is active; otherwise prefer LIVE####.MOV. */
         char path[Z52_LP_PB_REAL_PATH_CAP];
         z52_mem_zero(&ent, (uint32_t)sizeof(ent));
         ent.fid = fid;
         ent.mount_gen = mgen;
-        if (z52_lp_pb_format_real_mov_path(drive, file_num, path) &&
-            lp_pb_probe_mov(pb, path, &ent.mov_w, &ent.mov_h, &ent.moov_size, &ent.mebx_trim)) {
-            ent.has_mov = 1u;
-        } else if (z52_lp_pb_format_real_android_path(drive, file_num, path) &&
-                   lp_pb_probe_android_jpg(pb, path, &ent.mov_w, &ent.mov_h, &ent.mp_base, &ent.mp_len)) {
-            ent.has_mov = 1u;
-            ent.is_mp4  = 1u;
+        int prefer_android = (st->mode == Z52_LIVE_MODE_ANDROID) ? 1 : 0;
+        for (int pass = 0; pass < 2 && !ent.has_mov; pass++) {
+            int try_android = (pass == 0) ? prefer_android : !prefer_android;
+            if (try_android) {
+                if (z52_lp_pb_format_real_android_path(drive, file_num, path) &&
+                    lp_pb_probe_android_jpg(pb, path, &ent.mov_w, &ent.mov_h, &ent.mp_base, &ent.mp_len)) {
+                    ent.has_mov = 1u;
+                    ent.is_mp4  = 1u;
+                }
+            } else {
+                if (z52_lp_pb_format_real_mov_path(drive, file_num, path) &&
+                    lp_pb_probe_mov(pb, path, &ent.mov_w, &ent.mov_h, &ent.moov_size, &ent.mebx_trim)) {
+                    ent.has_mov = 1u;
+                }
+            }
         }
         if (z52_fs_mount_gen(drive) == mgen) {
             z52_lp_pb_cache_store(pb, &ent);

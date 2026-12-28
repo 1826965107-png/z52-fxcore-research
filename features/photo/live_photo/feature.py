@@ -48,15 +48,6 @@ LIVE_PANEL_ROWS = (
         kind="toggle",
         is_disabled_fn="z52_live_photo_is_off",
     ),
-    PanelRowSpec(
-        id="shutter_mute",
-        label=Text("快门静音", "Mute Shutter"),
-        values=(Text("关", "OFF"), Text("开", "ON")),
-        get_fn="z52_live_photo_mute_get",
-        set_fn="z52_live_photo_mute_set",
-        kind="toggle",
-        is_disabled_fn="z52_live_photo_is_off",
-    ),
 )
 
 
@@ -81,9 +72,11 @@ class LivePhotoFeature(Feature):
         FEAT_DIR / "live_photo_hooks.c",
         FEAT_DIR / "live_photo_menu.c",
         FEAT_DIR / "live_photo_pb.c",
+        FEAT_DIR / "live_photo_pb_sync.c",
     )
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_live_photo_tick"
+    uses_w5_dec_cb = True
     ram_bytes = 16384
     ram_align = 64
 
@@ -117,16 +110,6 @@ class LivePhotoFeature(Feature):
                 key_id=0x0802,
                 key="live_photo.audio_off",
                 c_name="live_photo_audio_off",
-                value_type="u8",
-                storage="snor",
-                default=0,
-                min_val=0,
-                max_val=1,
-            ),
-            SettingSpec(
-                key_id=0x0803,
-                key="live_photo.shutter_mute_off",
-                c_name="live_photo_shutter_mute_off",
                 value_type="u8",
                 storage="snor",
                 default=0,

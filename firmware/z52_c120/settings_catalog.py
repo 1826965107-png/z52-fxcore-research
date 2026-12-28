@@ -72,9 +72,8 @@ SNOR_KEY_LAYOUT: dict[str, dict[str, int]] = {
     "nraw_opengate.format": {"word": 1, "shift": 10, "mask": 0x3, "encoding_version": 1},
     # Word 2 (0x0F20)
     "live_photo.audio_off": {"word": 2, "shift": 0, "mask": 0x1, "encoding_version": 1},
-    "live_photo.shutter_mute_off": {"word": 2, "shift": 1, "mask": 0x1, "encoding_version": 1},
-    # Reserved for PR #5 (not yet registered):
-    #   bit  2     : h265_opengate.mode (shift=2, mask=0x1)
+    # bit 1: free (retired live_photo.shutter_mute_off, key_id 0x0803)
+    "h265_opengate.mode": {"word": 2, "shift": 2, "mask": 0x1, "encoding_version": 1},
     "pcnnp_af.mode": {"word": 2, "shift": 3, "mask": 0x3, "encoding_version": 1},
     #   bits 5..7  : free (3 bits)
     "nraw_opengate.restore_tag": {"word": 2, "shift": 8, "mask": 0x1F, "encoding_version": 1},
@@ -93,4 +92,5 @@ SNOR_KEY_LAYOUT: dict[str, dict[str, int]] = {
 #   0x0001: legacy Word 1 shutter_sound 2-bit slot (migrated to Word 3)
 #   0x0002: legacy Word 2 4-bit photo_lut slot (migrated to Word 4)
 #   0x0003: legacy Word 2 4-bit log_lut slot (migrated to Word 4)
-SETTINGS_RETIRED_KEY_IDS: frozenset[int] = frozenset({0x0001, 0x0002, 0x0003})
+#   0x0803: retired Word 2 bit 1 live_photo.shutter_mute_off (replaced by automatic audio-busy mute)
+SETTINGS_RETIRED_KEY_IDS: frozenset[int] = frozenset({0x0001, 0x0002, 0x0003, 0x0803})

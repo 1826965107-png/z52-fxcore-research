@@ -22,6 +22,7 @@ extern int      z52_cam_host_is_recording(void);
 extern int      z52_cam_host_is_hsfc_active(void);
 extern int      z52_cam_host_is_hdr_disp(void);
 extern int      z52_cam_host_is_silent_mode(void);
+extern int      z52_cam_host_is_audio_busy(void);
 #endif
 
 static inline uint32_t z52_cam_shoot_mode(void) {
@@ -61,6 +62,28 @@ static inline int z52_cam_is_menu_or_pb(void) {
     return (d == 2u || d == 3u) ? 1 : 0;
 }
 
+/* Return 1 iff camera is in Playback mode (LV_MODE == 11) or active MoviePlay
+ * (including Live Photo borrowed-shell playback). LiveView pixel effects
+ * (Video 3D LUT, False Color, Photo Mist/Grain) must bypass playback frames
+ * even when MoviePlay submits 8-bit NV12 frames with disp_state <= 1. */
+static inline int z52_cam_is_playback_active(void) {
+#ifdef Z52_CAM_STATE_HOST_HOOKS
+    return 0;
+#elif defined(__aarch64__) && defined(FW_CAM_MOVIEPLAY_ACTIVE_VA) && defined(FW_CAM_LV_MODE_VA)
+    if (*(const volatile uint8_t *)(uintptr_t)FW_CAM_MOVIEPLAY_ACTIVE_VA != 0u) {
+        return 1;
+    }
+    if (*(const volatile uint32_t *)(uintptr_t)FW_CAM_LV_MODE_VA == FW_CAM_LV_MODE_PLAYBACK) {
+        return 1;
+    }
+    return 0;
+#elif defined(Z52_CAM_STATE_TEST_PB_VA)
+    return (*(const volatile uint32_t *)(uintptr_t)Z52_CAM_STATE_TEST_PB_VA != 0u) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
 static inline int z52_cam_is_recording(void) {
 #ifdef Z52_CAM_STATE_HOST_HOOKS
     return z52_cam_host_is_recording();
@@ -96,6 +119,20 @@ static inline int z52_cam_is_silent_mode(void) {
     return z52_cam_host_is_silent_mode();
 #elif defined(FW_SILENT_MODE_VA)
     return (*(const volatile uint32_t *)(uintptr_t)FW_SILENT_MODE_VA == 1u) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+/* Return 1 iff stock AUDIOAPL service is in states {0, 4, 5} (capturing/busy).
+ * Matches Audio Manager 0x40E31188 bitmask 0x31 which rejects electronic shutter
+ * playback with event 0x04102004 (deadlocking SHTSND if triggered while busy). */
+static inline int z52_cam_is_audio_busy(void) {
+#ifdef Z52_CAM_STATE_HOST_HOOKS
+    return z52_cam_host_is_audio_busy();
+#elif defined(FW_AUDIO_SERVICE_STATE_VA)
+    uint32_t s = *(const volatile uint32_t *)(uintptr_t)FW_AUDIO_SERVICE_STATE_VA;
+    return (s <= 5u && (((1u << s) & 0x31u) != 0u)) ? 1 : 0;
 #else
     return 0;
 #endif

@@ -235,6 +235,7 @@ static uint32_t g_shutter_en   = 0u;
 static uint32_t g_shutter_type = 2u;
 static uint32_t g_shutter_vol  = 0u;
 static uint32_t g_silent_mode  = 0u;
+static uint32_t g_audio_state  = 1u;
 static int      g_armed        = 0;
 static uint16_t g_persist_raw  = 0u;
 
@@ -247,6 +248,8 @@ static uint16_t g_persist_raw  = 0u;
 #define Z52_SHUTTER_VOL_VA         ((uintptr_t)&g_shutter_vol)
 #undef FW_SILENT_MODE_VA
 #define FW_SILENT_MODE_VA          ((uintptr_t)&g_silent_mode)
+#undef FW_AUDIO_SERVICE_STATE_VA
+#define FW_AUDIO_SERVICE_STATE_VA  ((uintptr_t)&g_audio_state)
 
 /* Stubs for gate, persist, fs, wav_io */
 void z52_gate_arm_from_menu(void) { g_armed = 1; }
@@ -319,6 +322,23 @@ int main(void) {
     assert(g_shutter_en == 1u);
     assert((ram->state.slots_backed_up & (1u << 7)) != 0u);
     assert(hw[7].ptr == expected_buf && hw[7].byte_len == Z52_SHUTTER_PCM_BYTES);
+
+    /* 4b. AUDIOAPL busy (state 5 = Live Photo audio rec) suppresses shutter_en immediately
+     * without clobbering muted shutter_vol, and restores shutter_en + vol once idle (state 1). */
+    g_audio_state = 5u;
+    g_shutter_vol = 0u;
+    z52_shutter_sound_tick();
+    assert(g_shutter_en == 0u);
+    assert(g_shutter_vol == 0u);
+    for (uint32_t t = 0u; t < Z52_SHUTTER_VERIFY_DIV; t++) {
+        z52_shutter_sound_tick();
+    }
+    assert(g_shutter_en == 0u);
+    assert(g_shutter_vol == 0u);
+    g_audio_state = 1u;
+    z52_shutter_sound_tick();
+    assert(g_shutter_en == 1u);
+    assert(g_shutter_vol == Z52_SHUTTER_DEFAULT_VOL);
 
     /* 5. Pick Stock restores backed-up slot 7, clears empty slots 0..6, and restores controls */
     z52_shutter_sound_menu_pick(Z52_SHUTTER_MODE_STOCK);

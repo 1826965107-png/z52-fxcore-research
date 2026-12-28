@@ -86,13 +86,16 @@ typedef struct mux_parsed {
     mux_nal_t     sps;
     mux_nal_t     pps;
     uint8_t       hevc_config[23];
-    uint8_t       is_cfr_30000;   /* 1 when mdhd uses native Nikon 30000/1001 CFR */
+    uint8_t       is_cfr_30000;   /* 1 when mvhd/mdhd use native Nikon 30000/1001 CFR */
+    uint32_t      mvhd_timescale; /* 30000 when is_cfr_30000 (matches stock Nikon), else 1000000 */
+    uint32_t      mvhd_duration;  /* Exact duration in mvhd_timescale (sample_count*1001 for CFR) */
     uint32_t      nal_count;
     uint32_t      sample_count;
     uint32_t      video_payload;
-    uint32_t      total_ticks;    /* Duration in 1 MHz ticks (mvhd/tkhd) */
-    uint32_t      press_ticks;    /* Still-image-time in 1 MHz ticks */
-    uint32_t      press_dur;      /* Duration of press sample in 1 MHz ticks */
+    uint32_t      total_us;       /* Floor duration in 1 MHz us (for audio cap) */
+    uint32_t      press_us;       /* Still-image-time in 1 MHz us (for Android XMP) */
+    uint32_t      press_mvhd;     /* Still-image-time in mvhd_timescale (for Apple mebx) */
+    uint32_t      press_dur_mvhd; /* Press sample duration in mvhd_timescale */
 } mux_parsed_t;
 
 /* Shared core primitives implemented in z52_live_mux.c */

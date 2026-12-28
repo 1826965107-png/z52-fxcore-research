@@ -80,10 +80,10 @@ int z52_w5_open(z52_w5_ctx_t *w) {
     if (!w) return -1;
     if (z52_w5_is_alive(w)) return 0;
     uint32_t expected = 0u;
-    if (!__atomic_compare_exchange_n(&w->busy, &expected, 1u, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+    if (!__atomic_compare_exchange_n(&w->busy, &expected, 1u, 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST)) {
         return -2;
     }
-    if (__atomic_load_n(&w->release_req, __ATOMIC_ACQUIRE)) {
+    if (__atomic_load_n(&w->release_req, __ATOMIC_SEQ_CST)) {
         __atomic_store_n(&w->busy, 0u, __ATOMIC_RELEASE);
         return -2;
     }
@@ -137,6 +137,18 @@ int z52_w5_open(z52_w5_ctx_t *w) {
     }
     for (uint32_t i = 0u; i < Z52_W5_SLOTS; i++) {
         w->slot[i] = cur;
+        /* Initialize borrowed NV12 slots to neutral black (Y=0x00, UV=0x80) so stale
+         * PID 0x29 memory can never leave green (U=0,V=0) borders in any encoder slot. */
+        uint64_t slot_wb = z52_mem_to_cacheable(cur, slot_sz);
+        uint8_t *sva = (uint8_t *)(uintptr_t)(slot_wb ? slot_wb : cur);
+        uint32_t luma_bytes = Z52_W5_STRIDE * slot_h;
+        uint32_t uv_bytes = (slot_sz > luma_bytes) ? (slot_sz - luma_bytes) : 0u;
+        z52_mem_zero(sva, luma_bytes);
+        uint64_t *uv64 = (uint64_t *)(void *)(sva + luma_bytes);
+        uint32_t n64 = uv_bytes >> 3;
+        for (uint32_t k = 0u; k < n64; k++) uv64[k] = 0x8080808080808080ULL;
+        for (uint32_t k = n64 << 3; k < uv_bytes; k++) sva[luma_bytes + k] = 0x80u;
+        if (slot_wb) fw_dcache_clean(sva, slot_sz);
         cur += slot_sz;
     }
     w->width = Z52_W5_WIDTH;
@@ -149,6 +161,10 @@ int z52_w5_open(z52_w5_ctx_t *w) {
     int fail_rc = -5;
 
     /* 1. Bring up Wave5 hardware for client 4 (rate=8000; stock returns 1 on success) */
+    if (__atomic_load_n(&w->release_req, __ATOMIC_ACQUIRE)) {
+        fail_rc = -5;
+        goto fail_free;
+    }
     if (fw_w5_bringup(FW_W5_LIVE_CLIENT, 8000u, w->arena_pa, FW_W5_LIVE_ARENA_BYTES) != 1u) {
         fail_rc = -5;
         goto fail_free;
@@ -686,8 +702,12 @@ void z52_w5_close(z52_w5_ctx_t *w) {
 
 void z52_w5_preempt(z52_w5_ctx_t *w) {
     if (!w) return;
-    if (!w->magic && !w->arena_buf.desc && !w->block_buf.desc) return;
-    __atomic_store_n(&w->release_req, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&w->release_req, 1u, __ATOMIC_SEQ_CST);
+    if (!w->magic && !w->arena_buf.desc && !w->block_buf.desc &&
+        !__atomic_load_n(&w->busy, __ATOMIC_SEQ_CST)) {
+        __atomic_store_n(&w->release_req, 0u, __ATOMIC_RELEASE);
+        return;
+    }
     w->preempts++;
     Z52_RTOS_WAIT_UNTIL_US(
         __atomic_load_n(&w->busy, __ATOMIC_ACQUIRE) == 0u, W5_PREEMPT_WAIT_US, 1u);

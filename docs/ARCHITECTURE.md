@@ -41,7 +41,7 @@
 - **门控与语言**。[gate/feature.py](../features/core/gate/feature.py) 安装启动、周期、版本页与取景挂点；[ui_zh/feature.py](../features/core/ui_zh/feature.py) 仅在构建期改写默认语言表与字库（仅静态构建）。
 - **视频曲线与监看**。[log/tables.py](../features/video/log/tables.py) + [log.c](../features/video/log/log.c) 管录制曲线和元数据；[z52_log_lut.c](../features/video/log_lut/z52_log_lut.c) 管监看 LUT 与 DISP 覆盖。
 - **N-RAW**。[feature.py](../features/video/nraw_opengate/feature.py) 生成菜单行与挂点，[nraw_opengate.c](../features/video/nraw_opengate/nraw_opengate.c) / [nraw_menu.c](../features/video/nraw_opengate/nraw_menu.c) / [nraw_hooks.c](../features/video/nraw_opengate/nraw_hooks.c) 分别负责计划应用/兼容保存、菜单选择与 ROM 挂点，见[传感器专题](reference/SENSOR_VIDEO.md)。
-- **照片与预拍**。[photo_lut.c](../features/photo/photo_lut/photo_lut.c) 管 16 槽机内导入（`z52_cube_fit.c` + `z52_ui_kit.c`）、`MIPU_LV` 预览与静照 `MIPU 2A` 硬件调色（[z52_isp_mipu.c](../runtime/drivers/z52_isp_mipu.c) / [z52_isp_mipu_still.c](../runtime/drivers/z52_isp_mipu_still.c)）；[photo_fx.c](../features/photo/photo_fx/photo_fx.c) + [photo_fx_kernel.c](../features/photo/photo_fx/photo_fx_kernel.c) 管柔光与颗粒取景/JPEG 处理；[live_photo.c](../features/photo/live_photo/live_photo.c) / [live_photo_dcim.c](../features/photo/live_photo/live_photo_dcim.c) / [live_photo_hooks.c](../features/photo/live_photo/live_photo_hooks.c) / [live_photo_menu.c](../features/photo/live_photo/live_photo_menu.c) / [live_photo_pb.c](../features/photo/live_photo/live_photo_pb.c) 联合 [z52_wave5.c](../runtime/drivers/z52_wave5.c)、[z52_audio_rec.c](../runtime/drivers/z52_audio_rec.c)、[z52_aac_enc.c](../runtime/codecs/z52_aac_enc.c) 与 [z52_live_mux.c](../runtime/codecs/z52_live_mux.c) / [z52_live_mux_nikon.c](../runtime/codecs/z52_live_mux_nikon.c) 管连续实况照片与机内回放；[raw_precapture.c](../features/photo/raw_precapture/raw_precapture.c) 经 [z52_still.c](../runtime/drivers/z52_still.c) 订阅槽 `30..36`，见[静照专题](reference/STILL_CAPTURE.md)。
+- **照片与预拍**。[photo_lut.c](../features/photo/photo_lut/photo_lut.c) 管 16 槽机内导入（`z52_cube_fit.c` + `z52_ui_kit.c`）、`MIPU_LV` 预览与静照 `MIPU 2A` 硬件调色（[z52_isp_mipu.c](../runtime/drivers/z52_isp_mipu.c) / [z52_isp_mipu_still.c](../runtime/drivers/z52_isp_mipu_still.c)）；[photo_fx.c](../features/photo/photo_fx/photo_fx.c) + [photo_fx_kernel.c](../features/photo/photo_fx/photo_fx_kernel.c) 管柔光与颗粒取景/JPEG 处理；[live_photo.c](../features/photo/live_photo/live_photo.c) / [live_photo_dcim.c](../features/photo/live_photo/live_photo_dcim.c) / [live_photo_hooks.c](../features/photo/live_photo/live_photo_hooks.c) / [live_photo_menu.c](../features/photo/live_photo/live_photo_menu.c) / [live_photo_pb.c](../features/photo/live_photo/live_photo_pb.c) / [live_photo_pb_sync.c](../features/photo/live_photo/live_photo_pb_sync.c) 联合 [z52_wave5.c](../runtime/drivers/z52_wave5.c)、[z52_audio_rec.c](../runtime/drivers/z52_audio_rec.c)、[z52_aac_enc.c](../runtime/codecs/z52_aac_enc.c) 与 [z52_live_mux.c](../runtime/codecs/z52_live_mux.c) / [z52_live_mux_nikon.c](../runtime/codecs/z52_live_mux_nikon.c) 管连续实况照片与机内回放；[raw_precapture.c](../features/photo/raw_precapture/raw_precapture.c) 经 [z52_still.c](../runtime/drivers/z52_still.c) 订阅槽 `30..36`，见[静照专题](reference/STILL_CAPTURE.md)。
 - **伪色与快门音**。[false_color.c](../features/display/false_color/false_color.c) 选色表交 [z52_lv_pipe.c](../runtime/drivers/z52_lv_pipe.c) 处理（视频 17³ NEON 3D LUT 在 [z52_lv_lut3d.c](../runtime/drivers/z52_lv_lut3d.c)，叠加层见 [z52_osd.c](../runtime/drivers/z52_osd.c)）；[shutter_sound.c](../features/audio/shutter_sound/shutter_sound.c) 与 `shutter_pcm.h` 管理音频槽重定向与周期复查。
 
 ## 从构建命令到相机启动
@@ -134,7 +134,7 @@ flowchart LR
 
 **槽号规则**
 
-- 槽 ID 保持稳定，不随列表顺序重排；新增槽优先填空洞。当前 `70..77` 预留给 PR #3 `h265_opengate`、`78..79` 预留给 PR #3 `pcnnp_af`（暂未写入冻结常驻 Loader）。
+- 槽 ID 保持稳定，不随列表顺序重排；新增槽优先填空洞。当前 `70..77` 已分配给 `h265_opengate`（仅 `--profile debug`，`release` 常驻零漂移），`78..79` 预留给 PR #6 `pcnnp_af`（暂未写入 `main`）。
 - 槽 19 仍为 `0x4103BB48 → 0x4103E540` 原厂选择器，槽 62 仍为 `0x40FE6AB8 → 0x40D6F958` 通用设置保存。常驻 Loader 不含业务策略。
 - 区分上限 128、活跃数和最大 ID。`z52_loader_api_t`（`struct_size = 192 B`）通过只读双 64 位位图 `slot_valid_mask[2]` 与 `before_only_mask[2]` 校验注册，先判 `< 128` 再查位。
 - 常驻每槽每阶段采用单入口函数指针（`hooks[128][2]`，拒绝重复注册）；多订阅由补丁侧静态分发函数按确定顺序调用。Loader 最多 16 个周期函数。新增逻辑槽或修改跳板/构建档案（`--profile`）会改变 `loader_id`，需要重刷匹配的 `eg2270_loader.bi`。
@@ -163,7 +163,7 @@ flowchart LR
 
 - `runtime/core/`：开机门控、暖唤醒清零、FXCore 常驻 Loader（ABI v3）、版本页 `0x2ED`、RAM 分区，以及依托 `firmware/<target>/fw_platform_backend.h` 实现的跨 E6/E7 内存/Cache/屏障/计时原语与轻量 RTOS 任务/同步封装（`z52_gate`、`z52_loader`、`z52_fwver`、`z52_ram.h`、`z52_mem.h`、`z52_rtos.h`；严格限定任务上下文，禁在真硬件 ISR 调阻塞/唤醒原语）。
 - `runtime/services/`：持久化、文件系统、机身运行态、类型化设置、卡上双副本配置、统一流式 IEEE CRC32（64 B 4-bit 查表）、LUT 暂存区锁与 UTF-8 字符串工具（`z52_persist`、`z52_fs`、`z52_fs_replace`、`z52_cam_state.h`、`z52_settings`、`z52_card_cfg`、`z52_crc32`、`z52_lut_io.h`、`z52_str`）。
-- `runtime/drivers/`：取景仲裁与视频 3D LUT、DISP VA、MIPU_LV/Still、静照预拍、IMB 缓冲借用/释放（显式分离 `.pa`/`.va`）、Wave5 硬件 HEVC、WM8962 拍照录音、HUD、常驻 OSD 与按需左栏固定槽位 OSD 徽标引擎、槽 43 PNG 服务（`z52_lv_pipe`、`z52_lv_lut3d`、`z52_disp_va`、`z52_isp_mipu`、`z52_isp_mipu_still`、`z52_still`、`z52_imb.h`、`z52_wave5`、`z52_audio_rec`、`z52_hud`、`z52_osd`、`z52_osd_badge`、`z52_png_service`）。
+- `runtime/drivers/`：取景仲裁与视频 3D LUT、DISP VA、MIPU_LV/Still、静照预拍、IMB 缓冲借用/释放（显式分离 `.pa`/`.va`）、Wave5 硬件 HEVC 与 MoviePlay 解码回调多属主仲裁、WM8962 拍照录音、HUD、常驻 OSD 与按需左栏固定槽位 OSD 徽标引擎、槽 43 PNG 服务（`z52_lv_pipe`、`z52_lv_lut3d`、`z52_disp_va`、`z52_isp_mipu`、`z52_isp_mipu_still`、`z52_still`、`z52_imb.h`、`z52_wave5`、`z52_w5_dec_cb`、`z52_audio_rec`、`z52_hud`、`z52_osd`、`z52_osd_badge`、`z52_png_service`）。
 - `runtime/ui/`：原生菜单适配、列表/字体、加强版 8 层 ViewStack、双语字典与声明式控件（`z52_menu_kit`、`z52_ui_kit`、`z52_view_stack`、`z52_widgets`、`z52_i18n.h`）。
 - `runtime/codecs/`：按需链接的 `.cube` 拟合（照片/视频）、`.wav` 重采样转码、AAC-LC 编码与 Live Photo 双格式混流（`z52_cube_fit*`、`z52_wav_io`、`z52_aac_enc`、`z52_live_mux*`），仅依赖 `z52_mem.h` 与底层服务（`z52_str.h`、`z52_crc32.h`、`z52_lut_io.h`），严禁依赖 `runtime/ui/`。
 
@@ -225,9 +225,9 @@ LUT 池 `0x0A165A0000..0x0A165DFFFF`：照片槽 `01–16` 位于 `0x0A165A0000.
 | 载荷位域 | 宏前缀 | 归属功能 | 取值说明 |
 | --- | --- | --- | --- |
 | `0` | `live_photo.audio_off` | `live_photo` | `0=实况录音开（默认）, 1=关` |
-| `1` | `live_photo.shutter_mute_off` | `live_photo` | `0=快门静音开（默认）, 1=关` |
-| `2` | *（预留，PR #3）* | `h265_opengate` | 预留 1 bit（`h265_opengate.mode`） |
-| `3..4` | *（预留，PR #3）* | `pcnnp_af` | 预留 2 bit（`pcnnp_af.mode`） |
+| `1` | *（空闲）* | — | 空闲 1 bit（已退役 `live_photo.shutter_mute_off`，`0x0803`） |
+| `2` | `h265_opengate.mode` | `h265_opengate` (`debug`) | `0=OFF (16:9 UHD), 1=3840×2560 3:2` |
+| `3..4` | *（预留，PR #6）* | `pcnnp_af` | 预留 2 bit（`pcnnp_af.mode`） |
 | `5..7` | *（空闲）* | — | 空闲 3 bit |
 | `8..12` | `Z52_PERSIST2_NRAW_*` | `nraw_opengate` | 写盘副本中 8–9 为画幅，10–11 为 30/25/24p 索引 0/1/2，12 为有效位 |
 
