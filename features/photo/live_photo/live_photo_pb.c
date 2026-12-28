@@ -18,6 +18,7 @@
 #else
 #include "live_photo_internal.h"
 #include "z52_osd_badge.h"
+#include "z52_w5_dec_cb.h"
 #endif
 
 /* =========================================================================
@@ -717,13 +718,12 @@ static void lp_pb_restore_fid_now(z52_lp_pb_state_t *pb) {
     }
 }
 
-/* Pure-RAM Wave5 MoviePlay decoder callback wrapper (FW_W5_DEC_CB_SLOT_VA).
- * Installed strictly while redirect_active==1, restored unconditionally on exit.
+/* Wave5 MoviePlay decoder pre-open hook (arbitrated via z52_w5_dec_cb).
+ * Registered strictly while redirect_active==1, cleared unconditionally on exit.
  * Aligns both Wave5 coded width/height/stride (0x40C342CC) and MOVCS_D's IMPRSZ
  * source crop (FW_MOVCS_CROP_WH_VA, set to 1920x1080 for res_class=3 by 0x40CFA2DC)
  * to true 3:2 1280x852, and marks moov parsing complete so mdat reads skip scanning. */
-static void lp_pb_w5_dec_cb_wrap(uint32_t flags) {
-    void (*orig)(uint32_t) = (void (*)(uint32_t))(uintptr_t)FW_W5_DEC_CB_ORIG_VA;
+static void lp_pb_w5_dec_cb_pre_open(uint32_t flags) {
     z52_live_photo_state_t *st = lp_state();
     if (st->magic == Z52_LIVE_PHOTO_MAGIC && (flags & 1u) != 0u) {
         z52_lp_pb_state_t *pb = &st->pb;
@@ -746,7 +746,6 @@ static void lp_pb_w5_dec_cb_wrap(uint32_t flags) {
             }
         }
     }
-    orig(flags);
 }
 
 static inline int32_t lp_pb_open_wrap_common(uint64_t open_orig_va, uint64_t close_orig_va,
@@ -891,12 +890,9 @@ static void lp_pb_restore_redirect(z52_live_photo_state_t *st) {
     }
     __atomic_store_n(&st->preempt_until_us, z52_mem_now_us() + 1000000ULL, __ATOMIC_RELEASE);
 
-    /* Restore pure-RAM Wave5 decoder callback & NCTG/MP/MOVFS_P vtable pointers first */
+    /* Clear Wave5 decoder callback owner & restore persistent NCTG/MP/MOVFS_P vtable pointers */
     if (pb->w5_dec_hook_installed) {
-        volatile uint64_t *w5slot = (volatile uint64_t *)(uintptr_t)FW_W5_DEC_CB_SLOT_VA;
-        if (*w5slot == (uint64_t)(uintptr_t)&lp_pb_w5_dec_cb_wrap) {
-            __atomic_store_n(w5slot, FW_W5_DEC_CB_ORIG_VA, __ATOMIC_RELEASE);
-        }
+        z52_w5_dec_cb_clear(Z52_W5_DEC_CB_OWNER_LIVE_PHOTO);
         pb->w5_dec_hook_installed = 0u;
     }
     {
@@ -1106,11 +1102,9 @@ static void lp_pb_launch_movieplay(z52_live_photo_state_t *st, uint32_t orig_fid
     pb->launch_ts_us   = z52_mem_now_us();
     z52_mem_copy64(pb->virt_path, virt_path, Z52_LP_PB_PATH_CAP);
     z52_mem_copy64(pb->real_path, real_path, Z52_LP_PB_REAL_PATH_CAP);
-    /* Install Wave5 decoder geometry & persistent NCTG/MoviePlay vtable RAM wrappers */
+    /* Register Wave5 decoder geometry hook & install persistent NCTG/MoviePlay vtable RAM wrappers */
     {
-        volatile uint64_t *w5slot = (volatile uint64_t *)(uintptr_t)FW_W5_DEC_CB_SLOT_VA;
-        if (*w5slot == FW_W5_DEC_CB_ORIG_VA) {
-            __atomic_store_n(w5slot, (uint64_t)(uintptr_t)&lp_pb_w5_dec_cb_wrap, __ATOMIC_RELEASE);
+        if (z52_w5_dec_cb_set(Z52_W5_DEC_CB_OWNER_LIVE_PHOTO, lp_pb_w5_dec_cb_pre_open)) {
             pb->w5_dec_hook_installed = 1u;
         }
         if (is_mp4) {

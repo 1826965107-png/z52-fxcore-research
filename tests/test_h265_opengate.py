@@ -17,6 +17,7 @@ from z52patch.plan import plan_build
 from z52patch.settings_gen import generate_settings_header
 from z52patch.slots import (
     LOADER_SLOT_BY_VA,
+    assert_resident_symbols_clean,
     compute_before_only_mask,
     compute_slot_valid_mask,
     generate_loader_slots_header,
@@ -129,6 +130,28 @@ class TestH265OpengateFeature(unittest.TestCase):
         self.assertEqual([h.fn for h in lv_apply_hooks], list(names))
         self.assertEqual([h.priority for h in lv_apply_hooks], [40, 50, 60])
 
+    def test_w5_dec_cb_arbitrator_plan_and_resident_isolation(self) -> None:
+        plan_both = plan_build(
+            ["gate", "live_photo", "h265_opengate"],
+            mode="dynamic",
+            profile="debug",
+        )
+        ram_owners = {slot.owner: slot for slot in plan_both.ram_layout}
+        self.assertIn("w5_dec_cb", ram_owners)
+        self.assertEqual(ram_owners["w5_dec_cb"].size, 64)
+        linked_names = {s.path.name for s in plan_both.sources if s.status == "linked"}
+        self.assertIn("z52_w5_dec_cb.c", linked_names)
+
+        plan_none = plan_build(["gate", "log"], mode="dynamic", profile="release")
+        self.assertNotIn("w5_dec_cb", {slot.owner for slot in plan_none.ram_layout})
+        self.assertNotIn(
+            "z52_w5_dec_cb.c",
+            {s.path.name for s in plan_none.sources if s.status == "linked"},
+        )
+
+        with self.assertRaisesRegex(ValueError, "z52_w5_dec_cb_"):
+            assert_resident_symbols_clean({"z52_w5_dec_cb_set": 0x408D4100})
+
     @unittest.skipUnless(STOCK_MAIN_BI.exists(), "unpacked stock eg2270_0120i0.bi not present")
     def test_stock_binary_branch_sites_and_data_tables(self) -> None:
         fw = STOCK_MAIN_BI.read_bytes()
@@ -193,7 +216,7 @@ class TestH265OpengateFeature(unittest.TestCase):
 
             assert_aarch64_pure_ro(
                 self,
-                [*C_SOURCES, tramps_c, hooks_c],
+                [*C_SOURCES, ROOT / "runtime" / "drivers" / "z52_w5_dec_cb.c", tramps_c, hooks_c],
                 include_dirs=[
                     FW_DIR,
                     FEAT_DIR,
@@ -201,7 +224,10 @@ class TestH265OpengateFeature(unittest.TestCase):
                     *RUNTIME_INCLUDE_DIRS,
                 ],
                 extra_flags=("-std=c11", "-mno-outline-atomics"),
-                ram_slots={"h265_opengate": (0x0A165F9000, 512)},
+                ram_slots={
+                    "h265_opengate": (0x0A165F9000, 512),
+                    "w5_dec_cb": (0x0A165F9400, 64),
+                },
                 require_text=True,
             )
 

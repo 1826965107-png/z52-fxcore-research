@@ -49,6 +49,8 @@ if TYPE_CHECKING:
     from .builder import Feature
 
 VALID_BUILD_MODES: tuple[str, ...] = ("static", "dynamic")
+W5_DEC_CB_RAM_BYTES = 64
+W5_DEC_CB_RAM_ALIGN = 64
 RUNTIME_DIR = ROOT / "runtime"
 RUNTIME_SERVICES_DIR = RUNTIME_DIR / "services"
 RUNTIME_DRIVERS_DIR = RUNTIME_DIR / "drivers"
@@ -689,6 +691,7 @@ def _stage_allocate_resources(
     allow_ext_ram: bool,
     has_png: bool,
     has_card_settings: bool,
+    has_w5_dec_cb: bool = False,
 ) -> tuple[
     list[PlannedRamSlot],
     tuple[int, int, int],
@@ -726,6 +729,8 @@ def _stage_allocate_resources(
         _reserve_ram("png_service", PNG_SERVICE_RAM_BYTES, PNG_SERVICE_RAM_ALIGN)
     if has_card_settings:
         _reserve_ram("card_cfg", CARD_CFG_RAM_BYTES, CARD_CFG_RAM_ALIGN)
+    if has_w5_dec_cb:
+        _reserve_ram("w5_dec_cb", W5_DEC_CB_RAM_BYTES, W5_DEC_CB_RAM_ALIGN)
 
     menu_pairs: list[tuple[str, PageSpec]] = []
     for feat in active_instances:
@@ -825,6 +830,7 @@ def _stage_collect_sources(
     has_png: bool,
     has_settings: bool,
     has_card_settings: bool,
+    has_w5_dec_cb: bool = False,
 ) -> tuple[list[PlannedSource], list[Path]]:
     """Stage 4: Collect linked/resident/excluded C sources and deduplicated include dirs."""
     planned_sources: list[PlannedSource] = []
@@ -879,6 +885,12 @@ def _stage_collect_sources(
                 RUNTIME_DRIVERS_DIR / "z52_png_service.c",
                 "png_service",
                 "Linked into WL.PATCH for common Slot 43 PNG service",
+            )
+        if has_w5_dec_cb:
+            _add_linked(
+                RUNTIME_DRIVERS_DIR / "z52_w5_dec_cb.c",
+                "w5_dec_cb",
+                "Linked into WL.PATCH for shared Wave5 MoviePlay decoder CB arbitrator",
             )
         if has_settings:
             _add_linked(
@@ -937,6 +949,12 @@ def _stage_collect_sources(
                 RUNTIME_DRIVERS_DIR / "z52_png_service.c",
                 "png_service",
                 "Linked into static image for common Slot 43 PNG service",
+            )
+        if has_w5_dec_cb:
+            _add_linked(
+                RUNTIME_DRIVERS_DIR / "z52_w5_dec_cb.c",
+                "w5_dec_cb",
+                "Linked into static image for shared Wave5 MoviePlay decoder CB arbitrator",
             )
         if has_settings:
             _add_linked(
@@ -1015,6 +1033,7 @@ def plan_build(
         registry=registry,
     )
     has_card_settings = any(r.spec.storage == "card" for r in resolved_settings)
+    has_w5_dec_cb = any(getattr(f, "uses_w5_dec_cb", False) for f in active_for_hooks_png)
     ram_slots_ordered, (ram_pri, ram_ext, ram_pext), planned_menus, planned_text_slots = (
         _stage_allocate_resources(
             active_for_hooks_png,
@@ -1024,6 +1043,7 @@ def plan_build(
             allow_ext_ram=allow_ext_ram,
             has_png=bool(resolved_png),
             has_card_settings=has_card_settings,
+            has_w5_dec_cb=has_w5_dec_cb,
         )
     )
     planned_sources, inc_dirs = _stage_collect_sources(
@@ -1034,6 +1054,7 @@ def plan_build(
         has_png=bool(resolved_png),
         has_settings=bool(resolved_settings),
         has_card_settings=has_card_settings,
+        has_w5_dec_cb=has_w5_dec_cb,
     )
 
     return BuildPlan(

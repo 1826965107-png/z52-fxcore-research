@@ -1,4 +1,5 @@
 #include "h265_opengate.h"
+#include "z52_w5_dec_cb.h"
 
 typedef uint64_t (*hv_nctg_fn_t)(
     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
@@ -432,7 +433,7 @@ static void hv_recover_idle_slot(
 static void hv_pb_restore_w5_cb_now(volatile z52_h265_og_state_t *st);
 
 /*
- * Pure-RAM Wave5 MoviePlay decoder callback wrapper (FW_W5_DEC_CB_SLOT_VA).
+ * Wave5 MoviePlay decoder pre-open hook (arbitrated via z52_w5_dec_cb).
  *
  * On real Z5 II hardware, DCF/movie_info records 3840x2560 H.265 OpenGate
  * clips as UHD (3840x2160, res_class=2), while MOVFS_P demuxes the true
@@ -440,81 +441,63 @@ static void hv_pb_restore_w5_cb_now(volatile z52_h265_og_state_t *st);
  * Wave5 opens (flags & 1).
  *
  * Slot 77 (hv_rate_1 @ 0x402FDCA8 inside w5_dec_init) pre-sizes Wave5
- * DPB/FBC/FB pools for 3840x2560 and installs this wrapper via atomic CAS.
- * When Wave5 opens:
+ * DPB/FBC/FB pools for 3840x2560 and registers this owner callback.
+ * When Wave5 opens (flags & 1):
  *   - True 3840x2560 clip: keep W5_DEC_CTX height=2560 (matches HEVC SPS at
  *     0x40C342DC) and align MOVCS_D IMPRSZ crop (0x0A032E19F4) to 3840x2560.
  *   - Normal 3840x2160 clip: restore W5_DEC_CTX height=2160 (matches 16:9 SPS;
  *     allocated pool has ample headroom) and leave stock 3840x2160 crop intact.
- * On Wave5 close (flags & 0x10, 0x402FD898), restore FW_W5_DEC_CB_SLOT_VA
- * immediately after orig(flags) finishes so Playback->LivePhoto transitions
- * never contend for FW_W5_DEC_CB_SLOT_VA even without 0x41013668 ticks.
+ *   - Immediately self-clear OWNER_H265_OG on (flags & 1) or (flags & 0x10).
+ * Because FW_W5_DEC_CB_SLOT_VA is arbitrated by z52_w5_dec_cb, even a trailing
+ * w5_dec_init call without open (e.g. 0x40727F48 -> 0x40CFAC80 on MoviePlay
+ * exit) NEVER blocks live_photo's independent owner slot.
  */
-static void hv_pb_w5_dec_cb_wrap(uint32_t flags) {
-    void (*orig)(uint32_t) =
-        (void (*)(uint32_t))(uintptr_t)FW_W5_DEC_CB_ORIG_VA;
+static void hv_pb_w5_dec_cb_pre_open(uint32_t flags) {
     volatile z52_h265_og_state_t *st = z52_h265_og_state();
 
-    if (st->magic == Z52_H265_OG_MAGIC &&
-        (flags & 1u) != 0u &&
-        __atomic_load_n(&st->pb_w5_hook_installed, __ATOMIC_ACQUIRE) != 0u &&
-        hv_dram_ok(FW_W5_DEC_CTX_VA, FW_W5_DEC_CTX_HEIGHT_OFF + 4ULL) &&
-        hv_dram_ok(FW_MOVFS_DEMUX_VA, FW_MOVFS_DEMUX_H_OFF + 4ULL) &&
-        hv_dram_ok(FW_MOVCS_CROP_WH_VA, 4ULL)) {
-        uint32_t demux_w = hv_rd32(FW_MOVFS_DEMUX_VA + FW_MOVFS_DEMUX_W_OFF);
-        uint32_t demux_h = hv_rd32(FW_MOVFS_DEMUX_VA + FW_MOVFS_DEMUX_H_OFF);
-        st->pb_last_demux_wh = ((demux_w & 0xFFFFu) << 16u) | (demux_h & 0xFFFFu);
-
-        if ((hv_rd8(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_INIT_OFF) & 1u) != 0u &&
-            hv_rd32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_WIDTH_OFF) == 3840u &&
-            hv_rd32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_HEIGHT_OFF) == 2560u) {
-            if (demux_w == 3840u && demux_h == 2560u) {
-                hv_wr16(FW_MOVCS_CROP_WH_VA, 3840u);
-                hv_wr16(FW_MOVCS_CROP_WH_VA + 2ULL, 2560u);
-                z52_mem_wmb();
-                st->pb_crop_fixes++;
-            } else if (demux_w == 3840u && demux_h == 2160u) {
-                hv_wr32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_HEIGHT_OFF, 2160u);
-                z52_mem_wmb();
-            }
-        }
+    if (st->magic != Z52_H265_OG_MAGIC) {
+        return;
     }
 
-    orig(flags);
+    if ((flags & 1u) != 0u &&
+        __atomic_load_n(&st->pb_w5_hook_installed, __ATOMIC_ACQUIRE) != 0u) {
+        if (hv_dram_ok(FW_W5_DEC_CTX_VA, FW_W5_DEC_CTX_HEIGHT_OFF + 4ULL) &&
+            hv_dram_ok(FW_MOVFS_DEMUX_VA, FW_MOVFS_DEMUX_H_OFF + 4ULL) &&
+            hv_dram_ok(FW_MOVCS_CROP_WH_VA, 4ULL)) {
+            uint32_t demux_w = hv_rd32(FW_MOVFS_DEMUX_VA + FW_MOVFS_DEMUX_W_OFF);
+            uint32_t demux_h = hv_rd32(FW_MOVFS_DEMUX_VA + FW_MOVFS_DEMUX_H_OFF);
+            st->pb_last_demux_wh = ((demux_w & 0xFFFFu) << 16u) | (demux_h & 0xFFFFu);
 
-    /* Bit 4 (0x10) is Wave5 decoder close (0x402FD898..0x402FD908). */
-    if ((flags & 0x10u) != 0u && st->magic == Z52_H265_OG_MAGIC) {
+            if ((hv_rd8(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_INIT_OFF) & 1u) != 0u &&
+                hv_rd32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_WIDTH_OFF) == 3840u &&
+                hv_rd32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_HEIGHT_OFF) == 2560u) {
+                if (demux_w == 3840u && demux_h == 2560u) {
+                    hv_wr16(FW_MOVCS_CROP_WH_VA, 3840u);
+                    hv_wr16(FW_MOVCS_CROP_WH_VA + 2ULL, 2560u);
+                    z52_mem_wmb();
+                    st->pb_crop_fixes++;
+                } else if (demux_w == 3840u && demux_h == 2160u) {
+                    hv_wr32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_HEIGHT_OFF, 2160u);
+                    z52_mem_wmb();
+                }
+            }
+        }
+        /* All work is done on Wave5 Open; clear H265_OG owner immediately. */
+        hv_pb_restore_w5_cb_now(st);
+    } else if ((flags & 0x10u) != 0u) {
+        /* Backup release on Wave5 close in case open was skipped. */
         hv_pb_restore_w5_cb_now(st);
     }
 }
 
 static void hv_pb_restore_w5_cb_now(volatile z52_h265_og_state_t *st) {
-    if (hv_dram_ok(FW_W5_DEC_CB_SLOT_VA, 8ULL)) {
-        uint64_t expected = (uint64_t)(uintptr_t)&hv_pb_w5_dec_cb_wrap;
-        volatile uint64_t *slot =
-            (volatile uint64_t *)(uintptr_t)FW_W5_DEC_CB_SLOT_VA;
-        (void)__atomic_compare_exchange_n(
-            slot, &expected, FW_W5_DEC_CB_ORIG_VA, 0,
-            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
-    }
+    z52_w5_dec_cb_clear(Z52_W5_DEC_CB_OWNER_H265_OG);
     st->pb_idle_ticks = 0u;
     __atomic_store_n(&st->pb_w5_hook_installed, 0u, __ATOMIC_RELEASE);
 }
 
 void z52_hv_pb_install_w5_cb(volatile z52_h265_og_state_t *st) {
-    if (!hv_dram_ok(FW_W5_DEC_CB_SLOT_VA, 8ULL)) {
-        return;
-    }
-
-    uint64_t wrapper = (uint64_t)(uintptr_t)&hv_pb_w5_dec_cb_wrap;
-    volatile uint64_t *slot =
-        (volatile uint64_t *)(uintptr_t)FW_W5_DEC_CB_SLOT_VA;
-    uint64_t expected = FW_W5_DEC_CB_ORIG_VA;
-
-    if (__atomic_compare_exchange_n(
-            slot, &expected, wrapper, 0,
-            __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ||
-        expected == wrapper) {
+    if (z52_w5_dec_cb_set(Z52_W5_DEC_CB_OWNER_H265_OG, hv_pb_w5_dec_cb_pre_open)) {
         st->pb_idle_ticks = 0u;
         __atomic_store_n(&st->pb_w5_hook_installed, 1u, __ATOMIC_RELEASE);
     }

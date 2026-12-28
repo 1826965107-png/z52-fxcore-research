@@ -601,10 +601,11 @@ void z52_hv_rate_before(uint64_t *regs) {
         if (k0 == 1u &&
             k1 <= 1u &&
             k2 == FW_HV_SIZE_UHD) {
-            if (hv_rd32(FW_OG_LV_MODE_VA) == FW_HV_LV_MODE_PLAYBACK &&
-                k3 >= 2u && k3 <= 8u &&
-                hv_is_w5_dec_init_call(k0, k1, k2, k3)) {
-                ok = 2u; /* MoviePlay w5_dec_init (hv_rate_1) */
+            if (hv_rd32(FW_OG_LV_MODE_VA) == FW_HV_LV_MODE_PLAYBACK) {
+                if (k3 >= 2u && k3 <= 8u &&
+                    hv_is_w5_dec_init_call(k0, k1, k2, k3)) {
+                    ok = 2u; /* MoviePlay w5_dec_init (hv_rate_1) */
+                }
             } else if (k3 >= 6u && k3 <= 8u) {
                 ok = 1u; /* Recording (24/25/30p) */
             }
@@ -641,12 +642,17 @@ void z52_hv_rate_after(uint64_t *regs) {
      * MoviePlay playback path (Playback is LV_MODE == 11):
      * DCF/movie_info classifies 3840x2560 H.265 clips as UHD (3840x2160), so
      * w5_dec_init (0x402FDCA8) queries UHD H.265 here before MOVFS_P demuxes
-     * the real MOV dimensions into FW_MOVFS_DEMUX_VA. Pre-size Wave5 pools
-     * to 3840x2560 and wrap FW_W5_DEC_CB_SLOT_VA; when Wave5 opens (flags & 1),
-     * the wrapper inspects FW_MOVFS_DEMUX_VA to either set 3840x2560 IMPRSZ
-     * crop (true 3:2 clip) or restore height=2160 (normal 16:9 UHD clip).
+     * the real MOV dimensions into FW_MOVFS_DEMUX_VA. Consume the one-shot
+     * W5_DEC_CTX+0x1C (size_cls) token immediately so subsequent shared
+     * Slot 77 queries (hv_rate_0 @ 0x402FC99C via 0x40CFC040 or hv_rate_3 @
+     * 0x40300A58) can NEVER re-install the Wave5 CB wrapper after close and
+     * block live_photo's MoviePlay wrapper.
      */
     if (ok == 2u) {
+        if (hv_dram_ok(FW_W5_DEC_CTX_VA, FW_W5_DEC_CTX_KEY_OFF + 16ULL)) {
+            hv_wr32(FW_W5_DEC_CTX_VA + FW_W5_DEC_CTX_KEY_OFF + 8ULL, 0u);
+            z52_mem_wmb();
+        }
         if (z52_feature_enabled(Z52_FEAT_OPENGATE_H265) &&
             hv_rd16(dst + 6ULL) == 3840u &&
             hv_dram_ok(FW_PB_CUR_FID_VA, 4ULL)) {

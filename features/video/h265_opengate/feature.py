@@ -22,6 +22,7 @@ class H265OpengateFeature(Feature):
     include_dirs = (FEAT_DIR,)
     init_fn = "z52_hv_init"
     tick_fn = "z52_hv_tick"
+    uses_w5_dec_cb = True
     ram_bytes = 512  # z52_h265_og_state_t (checked by _Static_assert)
 
     def settings(self) -> tuple[SettingSpec, ...]:
