@@ -222,3 +222,34 @@ uint32_t z52_pcnnp_parse_model(
     model->total   = rd_le32_b(rom + 0x28u);
     return Z52_PCNNP_ERR_OK;
 }
+
+int z52_pcnnp_detect_z8m1_slot(
+    const uint8_t *header,
+    uint32_t available,
+    uint32_t *out_slot) {
+    if (!header || !out_slot || available < 0x0Cu) return 0;
+    if (rd_le32_b(header) != Z52_PCNNP_Z8M1_MAGIC) return 0;
+    const uint32_t slot = rd_le32_b(header + 0x08u);
+    if (slot >= FW_PCNNP_SLOT_COUNT) return 0;
+    *out_slot = slot;
+    return 1;
+}
+
+static char ascii_upper(char c) {
+    return (c >= 'a' && c <= 'z') ? (char)(c - ('a' - 'A')) : c;
+}
+
+int z52_pcnnp_parse_filename_slot(const char *name) {
+    if (!name) return -1;
+    static const char k_prefix[5] = {'S', 'L', 'O', 'T', '0'};
+    static const char k_suffix[5] = {'.', 'P', 'C', 'N', '\0'};
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        if (ascii_upper(name[i]) != k_prefix[i]) return -1;
+    }
+    const char d = name[5];
+    if (d < '0' || d > '9') return -1;
+    for (uint32_t i = 0u; i < 5u; ++i) {
+        if (ascii_upper(name[6u + i]) != k_suffix[i]) return -1;
+    }
+    return (int)(d - '0');
+}

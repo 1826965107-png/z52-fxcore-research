@@ -65,4 +65,14 @@ uint32_t z52_pcnnp_parse_model(
     uint32_t file_size,
     z52_pcnnp_model_t *model);
 
+/* Extract slot index [0..9] from a Z8M1 header; returns 1 if valid Z8M1 slot, 0 otherwise. */
+int z52_pcnnp_detect_z8m1_slot(
+    const uint8_t *header,
+    uint32_t available,
+    uint32_t *out_slot);
+
+/* Parse slot index [0..9] from canonical "SLOT0d.PCN" filename (case-insensitive);
+ * returns 0..9 on match, or -1 for arbitrary user filenames (e.g. "FURSUIT_V33C.PCN"). */
+int z52_pcnnp_parse_filename_slot(const char *name);
+
 #endif /* Z52_FEAT_PCNNP_VALIDATE_H */

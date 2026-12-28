@@ -101,6 +101,7 @@ FW_FUNCS: dict[str, int] = {
     "fw_widget_subfind":        0x403FE7AC,  # Find child widget slot pointer by sub-ID (e.g. 0x2D6 in 0x4B1F dialog)
     "fw_widget_show":           0x40402FF0,  # Show/hide widget ([w+0x28]: 1=visible, 0=hidden)
     "fw_widget_set_enabled":    0x40402FFC,  # Set widget enabled state ([w+0x29]: 1=enabled, 0=disabled/grayed)
+    "fw_widget_set_align":      0x40402FE0,  # Set widget text alignment ([w+0x18]: 0=center, 1=left, 2=right via 0x4297CF10)
     "fw_widget_set_fg":         0x40403028,  # Set widget foreground color (w, idx, color)
     "fw_widget_set_bg":         0x40403030,  # Set widget background color (w, idx, color)
     "fw_fwver_entry":           0x405B07A8,  # Firmware Version page (0x2ED) stock entry handler

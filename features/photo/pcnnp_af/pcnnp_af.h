@@ -31,11 +31,29 @@
 #define Z52_PCNNP_RUNNING            3u
 #define Z52_PCNNP_SCAN_WAIT_MS       8000u
 #define Z52_PCNNP_CALLS              4u
+#define Z52_PCNNP_MAX_LIST_FILES     16u
+#define Z52_PCNNP_NAME_CAP           64u
 
 int z52_pcnnp_ensure_worker(void);
 char z52_pcnnp_patch_drive(uint32_t *generation);
 void z52_pcnnp_scan_pending(void);
 void z52_pcnnp_notify_and_wait(uint32_t timeout_ms);
+
+/* Phase-2 NPU model loading contract: passed to z52_pcnnp_npu_apply_verified()
+ * strictly on scan_task after full read-only validation, CRC/padding check,
+ * EOF check, and (drive, mount_gen) verification all succeed. */
+typedef struct z52_pcnnp_verified_model {
+    char drive;
+    uint32_t mount_gen;
+    uint32_t target_slot;      /* Verified Z5 II ROM slot 0..9 */
+    uint32_t is_z8m1;          /* 1 = Z8M1 v1 container, 0 = raw PCNNP v2.01 */
+    uint32_t is_stock_match;   /* 1 = byte-identical to stock ROM */
+    uint32_t header_end;
+    uint32_t payload_bytes;
+    uint32_t total_bytes;
+    uint32_t payload_crc32;
+    const char *path;          /* Pinned "<drive>:\\Z52\\PCNNP\\<name>" */
+} z52_pcnnp_verified_model_t;
 
 /* Diagnostic layout v4. The private task stack stays out of PTP snapshots. */
 typedef struct z52_pcnnp_af_state {
@@ -60,6 +78,7 @@ typedef struct z52_pcnnp_ram {
     _Alignas(64) uint8_t header[Z52_PCNNP_HEADER_BYTES];
     _Alignas(64) uint8_t chunk[Z52_PCNNP_CHUNK_BYTES];
     _Alignas(64) uint8_t stack[4096];
+    _Alignas(64) char selected_name[Z52_PCNNP_NAME_CAP];
 } z52_pcnnp_ram_t;
 
 #include "z52_ram_slots.h"
@@ -86,10 +105,21 @@ const char *z52_pcnnp_short_label(uint32_t idx);
 uint32_t z52_pcnnp_apply_xm6_tables(
     volatile z52_pcnnp_af_state_t *st, uint32_t mode);
 
+/* Phase-2 NPU model loading hooks (Phase 1: strictly read-only no-ops). */
+uint32_t z52_pcnnp_npu_apply_verified(const z52_pcnnp_verified_model_t *verified);
+void z52_pcnnp_npu_restore_stock(void);
+
+struct z52_widget_page;
+
 void z52_pcnnp_init(void);
 void z52_pcnnp_tick(void);
 uint32_t z52_pcnnp_menu_get(void);
-void z52_pcnnp_menu_pick(uint32_t idx);
+uint32_t z52_pcnnp_sens_get(void);
+void z52_pcnnp_sens_set(uint32_t step);
+
+/* SD model nested file-selector subpage (pushed from PanelWidget row 1). */
+const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap);
+extern const struct z52_widget_page k_z52_pcnnp_model_page;
 
 void z52_pcnnp_load_before(uint64_t *regs);
 void z52_pcnnp_load_after(uint64_t *regs);

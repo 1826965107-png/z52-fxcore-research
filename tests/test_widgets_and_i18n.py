@@ -168,13 +168,35 @@ static const z52_bilingual_text_t k_panel_type_vals[3] = {
 static const z52_bilingual_text_t k_panel_str_vals[3] = {
     {"1/4", "1/4"}, {"1/2", "1/2"}, {"1", "1"}
 };
-static const z52_panel_row_desc_t k_panel_rows[3] = {
-    {{"类型", "Type"}, k_panel_type_vals, Z52_PANEL_ROW_RADIO, 3u, {0u, 0u}, mock_panel_type_get, mock_panel_type_set, NULL},
-    {{"强度", "Strength"}, k_panel_str_vals, Z52_PANEL_ROW_STEPPER, 3u, {0u, 0u}, mock_panel_val_get, mock_panel_val_set, mock_panel_row1_is_disabled},
-    {{"启用预览", "Preview"}, NULL, Z52_PANEL_ROW_TOGGLE, 2u, {0u, 0u}, mock_panel_tog_get, mock_panel_tog_set, NULL},
+static const char *mock_panel_sub_val(uint32_t lang, char *buf, uint32_t cap) {
+    (void)buf; (void)cap;
+    return (lang == FW_LANG_ZH) ? "内置" : "Stock";
+}
+static const z52_widget_page_t k_mock_sub_page = {
+    .base = {
+        .feature_id = 0u,
+        .page_id = 99u,
+        .flags = 0u,
+        .viewport_rows = 6u,
+        .on_enter = NULL,
+        .on_pause = NULL,
+        .on_resume = NULL,
+        .on_exit = NULL,
+        .on_refresh = NULL,
+        .on_event = NULL,
+        .on_commit = NULL,
+        .resolve_item_row = NULL,
+    },
+    .build_snapshot = NULL,
+};
+static const z52_panel_row_desc_t k_panel_rows[4] = {
+    {{"类型", "Type"}, k_panel_type_vals, Z52_PANEL_ROW_RADIO, 3u, {0u, 0u}, mock_panel_type_get, mock_panel_type_set, NULL, NULL, NULL},
+    {{"强度", "Strength"}, k_panel_str_vals, Z52_PANEL_ROW_STEPPER, 3u, {0u, 0u}, mock_panel_val_get, mock_panel_val_set, mock_panel_row1_is_disabled, NULL, NULL},
+    {{"启用预览", "Preview"}, NULL, Z52_PANEL_ROW_TOGGLE, 2u, {0u, 0u}, mock_panel_tog_get, mock_panel_tog_set, NULL, NULL, NULL},
+    {{"子页", "Subpage"}, NULL, Z52_PANEL_ROW_SUBPAGE, 0u, {0u, 0u}, NULL, NULL, NULL, mock_panel_sub_val, &k_mock_sub_page.base},
 };
 static const z52_widget_panel_t k_panel_w = {
-    {"柔光滤镜", "Mist filter"}, k_panel_rows, NULL, 3u, 0u, mock_panel_val_get, mock_panel_short
+    {"柔光滤镜", "Mist filter"}, k_panel_rows, NULL, 4u, 0u, mock_panel_val_get, mock_panel_short
 };
 
 /* Mock standalone FilePicker (independent of AssetManager) */
@@ -264,18 +286,55 @@ int main(void) {
     assert(send_evt(vs, Z52_FW_EVT_OK, 0, (void *)&k_choice_w) == Z52_VIEW_EVT_CONSUMED);
     assert(g_choice_val == 2u && g_choice_picks == 1u);
 
-    /* 2. PanelWidget declarative Row Controls: Radio cyclic + Stepper clamped dial ADJUST */
+    /* 2. PanelWidget declarative Row Controls: browse/edit state + dial quick-adjust */
     z52_view_stack_init(vs, 0u, 'A', 1u, FW_LANG_EN);
     assert(z52_view_push(vs, &k_z52_widget_panel_page.base, 0u, (void *)&k_panel_w) == Z52_VIEW_OK);
     assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &k_panel_w, &snap));
     assert(snap.stays_on_pick == 1u && snap.intercepts_dial == 1u);
+    assert(strcmp(snap.subtitle, "L Back  [OK] Edit") == 0);
     assert(strcmp(snap.format_row(vs, z52_view_current(vs), 0u, FW_LANG_EN, buf, sizeof(buf), snap.row_ctx), "Type: White") == 0);
     assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_ctx), "强度: 1/2") == 0);
+    /* Browse-mode dials quick-adjust immediately */
     vs->frames[0].row = 1u;
     assert(send_evt(vs, Z52_FW_EVT_MAIN_DIAL_R, 1, (void *)&k_panel_w) == Z52_VIEW_EVT_CONSUMED);
-    assert(g_panel_val == 2);
+    assert(g_panel_val == 2 && vs->edit.mode == Z52_VIEW_EDIT_NONE);
     assert(send_evt(vs, Z52_FW_EVT_SUB_DIAL_L, 1, (void *)&k_panel_w) == Z52_VIEW_EVT_CONSUMED);
-    assert(g_panel_val == 1);
+    assert(g_panel_val == 1 && vs->edit.mode == Z52_VIEW_EDIT_NONE);
+    /* OK enters active edit mode: edit bar arrows, other rows dimmed, footer updates (label text unbracketed) */
+    assert(send_evt(vs, Z52_FW_EVT_OK, 0, (void *)&k_panel_w) == Z52_VIEW_EVT_CONSUMED);
+    assert(vs->edit.mode == Z52_VIEW_EDIT_NUMBER && vs->edit.target_row == 1u && vs->edit.staged_val == 1);
+    assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &k_panel_w, &snap));
+    assert(strcmp(snap.subtitle, "← → 调节  [OK] 完成") == 0);
+    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_ctx), "强度: 1/2") == 0);
+    assert(snap.is_row_disabled(0u, snap.row_ctx) == 1u && snap.is_row_disabled(1u, snap.row_ctx) == 0u);
+    {
+        z52_ui_row_bar_t ebar = {0};
+        assert(snap.get_row_bar(1u, snap.row_ctx, &ebar) == 1u && ebar.mode == Z52_UI_BAR_SEGMENTS_EDIT && ebar.value == 2u && ebar.disabled == 0u);
+        assert(snap.get_row_bar(0u, snap.row_ctx, &ebar) == 1u && ebar.disabled == 1u);
+    }
+    /* RIGHT increments staged_val (updates live display without premature commit); OK commits once -> browse mode */
+    assert(send_evt(vs, Z52_FW_EVT_RIGHT, 0, (void *)&k_panel_w) == Z52_VIEW_EVT_CONSUMED);
+    assert(vs->edit.staged_val == 2 && g_panel_val == 1);
+    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_ctx), "强度: 1") == 0);
+    assert(send_evt(vs, Z52_FW_EVT_OK, 0, (void *)&k_panel_w) == Z52_VIEW_EVT_CONSUMED);
+    assert(vs->edit.mode == Z52_VIEW_EDIT_NONE && g_panel_val == 2);
+    assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &k_panel_w, &snap));
+    assert(strcmp(snap.subtitle, "← 返回  [OK] 编辑") == 0);
+    assert(snap.is_row_disabled(0u, snap.row_ctx) == 0u);
+    assert(strcmp(snap.format_row(vs, z52_view_current(vs), 1u, FW_LANG_ZH, buf, sizeof(buf), snap.row_ctx), "强度: 1") == 0);
+    g_panel_val = 1;
+
+    /* Dynamic ZH ASCII sanitizer maps all 18 missing face[2] ASCII chars cleanly */
+    assert(z52_ui_sanitize_zh_ascii_cp('_') == '-');
+    assert(z52_ui_sanitize_zh_ascii_cp('j') == 'J');
+    assert(z52_ui_sanitize_zh_ascii_cp('Y') == 'y');
+    assert(z52_ui_sanitize_zh_ascii_cp('Q') == '?');
+    assert(z52_ui_sanitize_zh_ascii_cp('A') == 'A');
+    printf("SANITIZED_ASCII=");
+    for (uint32_t c = 0x20u; c <= 0x7Eu; c++) {
+        putchar((int)z52_ui_sanitize_zh_ascii_cp(c));
+    }
+    putchar('\n');
 
     /* 3. Multi-layer AssetManager ViewStack: Home -> Files -> Options -> Slots -> Confirm -> Cancel -> Back restore */
     g_slot_occ[1] = 1u; /* Pre-occupy S01 to test overwrite confirm */
@@ -421,16 +480,33 @@ int main(void) {
         assert(send_evt(vs, Z52_FW_EVT_MAIN_DIAL_R, 1, (void *)&k_panel_w) == Z52_VIEW_EVT_CONSUMED);
         assert(g_panel_val == 1); /* blocked while disabled */
 
-        /* Row 2: Z52_PANEL_ROW_TOGGLE omits ON/OFF text and emits stock Z52_UI_BAR_TOGGLE */
+        /* Row 2: Z52_PANEL_ROW_TOGGLE omits ON/OFF text, shows Toggle hint, flips in place */
         assert(strcmp(snap.format_row(vs, &vs->frames[0], 2u, FW_LANG_ZH, buf, sizeof(buf), snap.row_ctx), "启用预览") == 0);
         assert(strcmp(snap.format_row(vs, &vs->frames[0], 2u, FW_LANG_EN, buf, sizeof(buf), snap.row_ctx), "Preview") == 0);
         assert(snap.get_row_bar(2u, snap.row_ctx, &bar) == 1u && bar.mode == Z52_UI_BAR_TOGGLE && bar.value == 0u && bar.count == 2u);
         vs->frames[0].row = 2u;
+        assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &k_panel_w, &snap));
+        assert(strcmp(snap.subtitle, "← 返回  [OK] 切换") == 0);
         assert(send_evt(vs, Z52_FW_EVT_RIGHT, 0, (void *)&k_panel_w) == Z52_VIEW_EVT_CONSUMED);
-        assert(g_panel_tog == 1u);
+        assert(g_panel_tog == 1u && vs->edit.mode == Z52_VIEW_EDIT_NONE);
         assert(snap.get_row_bar(2u, snap.row_ctx, &bar) == 1u && bar.mode == Z52_UI_BAR_TOGGLE && bar.value == 1u);
         assert(send_evt(vs, Z52_FW_EVT_OK, 0, (void *)&k_panel_w) == Z52_VIEW_EVT_CONSUMED);
-        assert(g_panel_tog == 0u);
+        assert(g_panel_tog == 0u && vs->edit.mode == Z52_VIEW_EDIT_NONE);
+
+        /* Row 3: Z52_PANEL_ROW_SUBPAGE formats dynamic value, shows Open hint, emits CHEVRON, pushes on OK/RIGHT */
+        assert(strcmp(snap.format_row(vs, &vs->frames[0], 3u, FW_LANG_ZH, buf, sizeof(buf), snap.row_ctx), "子页: 内置") == 0);
+        assert(strcmp(snap.format_row(vs, &vs->frames[0], 3u, FW_LANG_EN, buf, sizeof(buf), snap.row_ctx), "Subpage: Stock") == 0);
+        assert(snap.get_row_bar(3u, snap.row_ctx, &bar) == 1u && bar.mode == Z52_UI_BAR_CHEVRON && bar.disabled == 0u);
+        vs->frames[0].row = 3u;
+        assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &k_panel_w, &snap));
+        assert(strcmp(snap.subtitle, "← 返回  [OK] 进入") == 0);
+        assert(send_evt(vs, Z52_FW_EVT_MAIN_DIAL_R, 1, (void *)&k_panel_w) == Z52_VIEW_EVT_CONSUMED);
+        assert(vs->depth == 1u); /* browse-mode dial must NOT push subpage */
+        assert(send_evt(vs, Z52_FW_EVT_SUB_DIAL_L, 1, (void *)&k_panel_w) == Z52_VIEW_EVT_CONSUMED);
+        assert(vs->depth == 1u); /* left adjust consumed without pushing */
+        assert(send_evt(vs, Z52_FW_EVT_OK, 0, (void *)&k_panel_w) == Z52_VIEW_EVT_CONSUMED);
+        assert(vs->depth == 2u && z52_view_current(vs)->page_id == 99u);
+        assert(z52_view_pop(vs, NULL) == Z52_VIEW_OK && vs->depth == 1u && vs->frames[0].row == 3u);
         vs->frames[0].row = 1u;
 
         /* Compose Panel (Layer 0) -> standalone FilePicker (Layer 1) -> pick pops cleanly back to Layer 0 */
@@ -488,6 +564,13 @@ int main(void) {
                 exe_name="test_widgets",
             )
             self.assertIn("WIDGETS_I18N_ALL_OK", run.stdout)
+            glyphs = c120_face2_glyphs()
+            if glyphs is not None:
+                line = next(ln for ln in run.stdout.splitlines() if ln.startswith("SANITIZED_ASCII="))
+                sanitized = line[len("SANITIZED_ASCII="):]
+                self.assertEqual(len(sanitized), 95)
+                missing = [ch for ch in sanitized if ch not in glyphs]
+                self.assertEqual(missing, [], f"Sanitized ASCII still missing from face[2]: {missing!r}")
 
     def test_static_single_feature_menu_build_links_cleanly(self) -> None:
         """P1-2 regression: static single-feature build of non-FS menu feature (false_color) must link with 0 undefs."""
@@ -507,7 +590,13 @@ int main(void) {
     def test_adaptive_bar_png_generator_counts_2_to_8(self) -> None:
         """Adaptive small-block GRAY8 PNG generator supports arbitrary counts 2..8 with valid distinct PNGs."""
         import struct
-        from z52patch.ui_bar_pngs import PNG_H, PNG_W, render_bar_png
+        from z52patch.ui_bar_pngs import PNG_H, PNG_W, render_bar_png, render_chevron_png, render_empty_png
+
+        for special in (render_empty_png(), render_chevron_png(), render_chevron_png(dim=True)):
+            self.assertEqual(special[:8], b"\x89PNG\r\n\x1a\n")
+            w, h, bd, ct = struct.unpack(">IIBB", special[16:26])
+            self.assertEqual((w, h, bd, ct), (PNG_W, PNG_H, 8, 0))
+        self.assertEqual(len({render_empty_png(), render_chevron_png(), render_chevron_png(dim=True)}), 3)
 
         for cnt in range(2, 9):
             seen: set[bytes] = set()
@@ -520,6 +609,13 @@ int main(void) {
             self.assertEqual(len(seen), cnt + 1, f"SEGMENTS count={cnt} must produce {cnt + 1} distinct PNGs")
             rad_seen = {render_bar_png(2, val, cnt) for val in range(cnt)}
             self.assertEqual(len(rad_seen), cnt, f"RADIO count={cnt} must produce {cnt} distinct PNGs")
+            # Active-edit bars (modes 5 & 6) with flanking '< >' arrows must be valid and distinct from browse bars
+            sege_seen = {render_bar_png(5, val, cnt) for val in range(1, cnt + 1)}
+            self.assertEqual(len(sege_seen), cnt)
+            self.assertNotEqual(render_bar_png(5, 1, cnt), render_bar_png(1, 1, cnt))
+            rade_seen = {render_bar_png(6, val, cnt) for val in range(cnt)}
+            self.assertEqual(len(rade_seen), cnt)
+            self.assertNotEqual(render_bar_png(6, 0, cnt), render_bar_png(2, 0, cnt))
             # RADIO val=0 (e.g. OFF) must light block 0 (distinct from all-dim SEGMENTS val=0)
             self.assertNotEqual(render_bar_png(2, 0, cnt), render_bar_png(1, 0, cnt))
 
@@ -553,6 +649,7 @@ int main(void) {
         from z52patch.menu_gen import generate_menu_tables_header
 
         self.assertEqual(FW_FUNCS["fw_widget_set_enabled"], 0x40402FFC)
+        self.assertEqual(FW_FUNCS["fw_widget_set_align"], 0x40402FE0)
         img = Image(stock_eg.read_bytes()[:MAIN_BYTES])
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
@@ -562,9 +659,11 @@ int main(void) {
             # Panel rows have 0x102005 (bit 12 cleared: 0x101000 -> 0x100000 | 0x2000 | 0x05)
             self.assertIn("0x102005u", menu_txt)
             self.assertNotIn("0x103005u", menu_txt)
-            # Panel transitions route Up/Down/OK/Touch through disabled-row-aware handlers (stay 0x6e2)
+            # Panel transitions route Up/Down/Left/Right/OK/Touch through browse/edit-aware handlers
             self.assertIn("z52_menu_panel_up_custom", menu_txt)
             self.assertIn("z52_menu_panel_down_custom", menu_txt)
+            self.assertIn("z52_menu_panel_left_custom", menu_txt)
+            self.assertIn("z52_menu_panel_right_custom", menu_txt)
             self.assertIn("z52_menu_panel_ok_custom", menu_txt)
 
             fsfr_h = td_p / "z52_nraw_vft_fsfr_gen.h"

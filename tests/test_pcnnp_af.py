@@ -19,7 +19,7 @@ from tests.helpers import (
     get_cached_loader_dir,
 )
 from tools import z52_ctl
-from z52patch.builder import RUNTIME_INCLUDE_DIRS, Text
+from z52patch.builder import PanelWidget, RUNTIME_INCLUDE_DIRS, Text
 from z52patch.image import Image, ROOT
 from z52patch.plan import plan_build
 from z52patch.settings_gen import generate_settings_header
@@ -42,7 +42,7 @@ class TestPcnnpAfFeature(unittest.TestCase):
         self.assertEqual(feat.name, "pcnnp_af")
         self.assertEqual(feat.domain, "photo")
         self.assertTrue(feat.debug_only)
-        self.assertEqual(feat.ram_bytes, 5632)
+        self.assertEqual(feat.ram_bytes, 5696)
         self.assertEqual(feat.ram_align, 64)
         self.assertEqual(feat.supported_targets, ("z52_c120",))
         self.assertEqual(feat.requires, ("gate",))
@@ -64,19 +64,27 @@ class TestPcnnpAfFeature(unittest.TestCase):
         items = feat.menu_items()
         self.assertEqual(len(items), 1)
         self.assertEqual(items[0].target, "photo")
+        self.assertEqual(items[0].title, Text("AI识别增强", "AI Subject AF"))
         widget = items[0].widget
+        self.assertIsInstance(widget, PanelWidget)
+        self.assertEqual(len(widget.rows), 2)
+        sens_row, model_row = widget.rows
+        self.assertEqual(sens_row.id, "sensitivity")
+        self.assertEqual(sens_row.kind, "stepper")
         self.assertEqual(
-            tuple(widget.options),
+            tuple(sens_row.values),
             (
-                Text("标准默认", "Stock"),
-                Text("高灵敏度 (弱光/小目标)", "High-Sens (Far/LowLight)"),
-                Text("减少误识别 (防误检)", "Strict (Anti-FalseLock)"),
-                Text("SD 模型校验 (只读)", "SD Check (Read Only)"),
+                Text("低(减少误识别)", "Low (Strict)"),
+                Text("中(标准默认)", "Mid (Stock)"),
+                Text("高(弱光/小目标)", "High (LowLight)"),
             ),
         )
+        self.assertEqual(model_row.id, "model")
+        self.assertEqual(model_row.kind, "subpage")
+        self.assertEqual(model_row.sub_page_sym, "k_z52_pcnnp_model_page")
+        self.assertEqual(model_row.value_label_fn, "z52_pcnnp_model_row_value")
         self.assertEqual(len(widget.short_options), 4)
-        self.assertEqual(widget.short_options[3], Text("SD", "SD"))
-        self.assertEqual(widget.setting_key, "pcnnp_af.mode")
+        self.assertEqual(widget.get_short_label_fn, "z52_pcnnp_short_label")
 
         specs = feat.hooks()
         self.assertEqual(len(specs), 6)
@@ -441,6 +449,19 @@ int main(void) {
 
     assert(z52_pcnnp_parse_model(stock, SLOT_CAP, 0u, stock, 256u, SLOT_CAP, &m) == Z52_PCNNP_ERR_OK);
     assert(m.z8m1 == 0u && m.end == HDR_END && m.payload == PAYLOAD && m.total == SLOT_CAP);
+
+    /* 5. Z8M1 slot auto-detection and filename slot parsing */
+    uint32_t det_slot = 99u;
+    build_z8m1_hdr(zh, 9u, PAYLOAD, 0xEEDC884Bu, 754u);
+    assert(z52_pcnnp_detect_z8m1_slot(zh, 64u, &det_slot) == 1 && det_slot == 9u);
+    build_z8m1_hdr(zh, 10u, PAYLOAD, 0xEEDC884Bu, 754u);
+    assert(z52_pcnnp_detect_z8m1_slot(zh, 64u, &det_slot) == 0);
+    assert(z52_pcnnp_detect_z8m1_slot(stock, 256u, &det_slot) == 0);
+
+    assert(z52_pcnnp_parse_filename_slot("SLOT00.PCN") == 0);
+    assert(z52_pcnnp_parse_filename_slot("slot09.pcn") == 9);
+    assert(z52_pcnnp_parse_filename_slot("FURSUIT_V33C.PCN") == -1);
+    assert(z52_pcnnp_parse_filename_slot("SLOT10.PCN") == -1);
 
     printf("PCNNP_VALIDATORS_OK\n");
     return 0;

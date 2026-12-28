@@ -143,28 +143,47 @@ class ToggleWidget:
 
 @dataclass(frozen=True)
 class PanelRowSpec:
-    """Declarative row control inside a PanelWidget (STEPPER, RADIO, or stock-style TOGGLE)."""
+    """Declarative row control inside a PanelWidget (STEPPER, RADIO, TOGGLE, or SUBPAGE)."""
 
     id: str
     label: Text
-    values: tuple[Text, ...]
-    get_fn: str
-    set_fn: str
-    kind: str = "stepper"  # "stepper" (clamped + SEGMENTS) | "radio" (cyclic + RADIO) | "toggle" (stock switch icon, no ON/OFF text)
+    values: tuple[Text, ...] = ()
+    get_fn: str = ""
+    set_fn: str = ""
+    kind: str = "stepper"  # "stepper" | "radio" | "toggle" | "subpage"
     is_disabled_fn: str | None = None
+    value_label_fn: str | None = None
+    sub_page_sym: str | None = None
 
     def __post_init__(self) -> None:
         require(bool(self.id), "PanelRowSpec.id must not be empty")
-        require(self.kind in ("stepper", "radio", "toggle"), f"PanelRowSpec '{self.id}' invalid kind: {self.kind!r}")
-        if self.kind == "toggle":
+        require(
+            self.kind in ("stepper", "radio", "toggle", "subpage"),
+            f"PanelRowSpec '{self.id}' invalid kind: {self.kind!r}",
+        )
+        if self.kind == "subpage":
             require(
-                len(self.values) in (0, 2),
-                f"PanelRowSpec '{self.id}' toggle must have 0 or 2 values (got {len(self.values)})",
+                bool(self.sub_page_sym) and self.sub_page_sym.isidentifier(),
+                f"PanelRowSpec '{self.id}' subpage requires valid sub_page_sym: {self.sub_page_sym!r}",
             )
+            if self.value_label_fn is not None:
+                require(
+                    self.value_label_fn.isidentifier(),
+                    f"PanelRowSpec '{self.id}' invalid value_label_fn: {self.value_label_fn!r}",
+                )
         else:
-            require(2 <= len(self.values) <= 8, f"PanelRowSpec '{self.id}' must have 2..8 values (got {len(self.values)})")
-        require(self.get_fn.isidentifier(), f"PanelRowSpec '{self.id}' invalid get_fn: {self.get_fn!r}")
-        require(self.set_fn.isidentifier(), f"PanelRowSpec '{self.id}' invalid set_fn: {self.set_fn!r}")
+            if self.kind == "toggle":
+                require(
+                    len(self.values) in (0, 2),
+                    f"PanelRowSpec '{self.id}' toggle must have 0 or 2 values (got {len(self.values)})",
+                )
+            else:
+                require(
+                    2 <= len(self.values) <= 8,
+                    f"PanelRowSpec '{self.id}' must have 2..8 values (got {len(self.values)})",
+                )
+            require(self.get_fn.isidentifier(), f"PanelRowSpec '{self.id}' invalid get_fn: {self.get_fn!r}")
+            require(self.set_fn.isidentifier(), f"PanelRowSpec '{self.id}' invalid set_fn: {self.set_fn!r}")
         if self.is_disabled_fn is not None:
             require(
                 self.is_disabled_fn.isidentifier(),

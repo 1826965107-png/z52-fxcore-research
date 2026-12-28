@@ -1,5 +1,6 @@
 #include "pcnnp_af.h"
 #include "z52_i18n.h"
+#include "z52_widgets.h"
 
 #define F32_0_20 0x3E4CCCCDu
 #define F32_0_30 0x3E99999Au
@@ -93,6 +94,7 @@ static void pcnnp_init_if_needed(volatile z52_pcnnp_af_state_t *st) {
         return;
     }
     z52_mem_zero_vol(st, sizeof(*st));
+    z52_mem_zero(z52_pcnnp_ram()->selected_name, Z52_PCNNP_NAME_CAP);
     st->version = Z52_PCNNP_VERSION;
     st->mode = Z52_PCNNP_MODE_STOCK;
     st->applied_mode = Z52_PCNNP_MODE_STOCK;
@@ -205,6 +207,17 @@ static void xm6_write_pair(uint64_t a_eff, uint64_t v_eff, const xm6_profile_t *
     xm6_sync_pair(a_eff, v_eff);
 }
 
+static int xm6_find_known_profile(
+    uint64_t a_eff, uint64_t v_eff, uint64_t a_cln, uint64_t v_cln, int clone_active) {
+    for (uint32_t p = 0u; p <= Z52_PCNNP_MODE_STRICT; ++p) {
+        if (xm6_matches(a_eff, v_eff, &k_profiles[p]) &&
+            (!clone_active || xm6_matches(a_cln, v_cln, &k_profiles[p]))) {
+            return (int)p;
+        }
+    }
+    return -1;
+}
+
 static uint32_t pcnnp_apply_xm6_locked(volatile z52_pcnnp_af_state_t *st, uint32_t mode) {
     if (__atomic_load_n(&st->xm6_inflight, __ATOMIC_ACQUIRE)) return 0u;
     if (__atomic_exchange_n(&st->xm6_reload_pending, 0u, __ATOMIC_ACQ_REL)) {
@@ -223,7 +236,7 @@ static uint32_t pcnnp_apply_xm6_locked(volatile z52_pcnnp_af_state_t *st, uint32
     const uint32_t effective = pcnnp_effective_xm6_mode(mode);
     const uint32_t prior = st->applied_mode;
     if (st->xm6_foreign || prior > Z52_PCNNP_MODE_STRICT) return 0u;
-    if (prior == effective) return 1u;
+    if (st->xm6_backup_ready && prior == effective) return 1u;
 
     const uint64_t a_eff = xm6_va_to_dram(FW_XM6_ANIMAL_EFF_TH_VA, FW_XM6_ANIMAL_TBL_BYTES);
     const uint64_t v_eff = xm6_va_to_dram(FW_XM6_VEHICLE_EFF_TH_VA, FW_XM6_VEHICLE_TBL_BYTES);
@@ -232,7 +245,7 @@ static uint32_t pcnnp_apply_xm6_locked(volatile z52_pcnnp_af_state_t *st, uint32
     if ((!a_eff || !v_eff || !a_cln || !v_cln) && !st->xm6_backup_ready) return 0u;
 
     /* Check both active tables (and .data.external.clone once XM6 crt0 has
-     * populated it) against the last published profile before writing. */
+     * populated it) before writing. */
     if (!a_eff || !v_eff || !a_cln || !v_cln ||
         (st->xm6_backup_ready &&
          (a_eff != st->xm6_animal_eff_va || v_eff != st->xm6_vehicle_eff_va))) {
@@ -242,14 +255,30 @@ static uint32_t pcnnp_apply_xm6_locked(volatile z52_pcnnp_af_state_t *st, uint32
     /* Invalidate A53 cache lines before reading DRAM that non-coherent XM6 may have updated. */
     xm6_sync_pair(a_eff, v_eff);
     xm6_sync_pair(a_cln, v_cln);
-    if (!xm6_matches(a_eff, v_eff, &k_profiles[prior])) {
-        st->xm6_foreign = 1u;
-        return 0u;
-    }
     const int clone_active = !xm6_is_zero(a_cln, v_cln);
-    if (clone_active && !xm6_matches(a_cln, v_cln, &k_profiles[prior])) {
-        st->xm6_foreign = 1u;
-        return 0u;
+
+    if (!st->xm6_backup_ready) {
+        /* Cold boot before XM6 crt0 populates .data.external: defer without latching foreign. */
+        if (xm6_is_zero(a_eff, v_eff)) return 0u;
+        /* Warm wakeup / soft reload may retain our own High-Sens or Strict tables in DRAM while
+         * Loader zeroes pcnnp_af state RAM: recognize any exact matching known profile pair. */
+        const int found = xm6_find_known_profile(a_eff, v_eff, a_cln, v_cln, clone_active);
+        if (found < 0) {
+            st->xm6_foreign = 1u;
+            return 0u;
+        }
+        st->xm6_animal_eff_va = a_eff;
+        st->xm6_vehicle_eff_va = v_eff;
+        st->xm6_elf_loaded = 1u;
+        st->xm6_backup_ready = 1u;
+        st->applied_mode = (uint32_t)found;
+        if ((uint32_t)found == effective) return 1u;
+    } else {
+        if (!xm6_matches(a_eff, v_eff, &k_profiles[prior]) ||
+            (clone_active && !xm6_matches(a_cln, v_cln, &k_profiles[prior]))) {
+            st->xm6_foreign = 1u;
+            return 0u;
+        }
     }
     if (__atomic_load_n(&st->xm6_inflight, __ATOMIC_ACQUIRE) ||
         __atomic_load_n(&st->xm6_reload_pending, __ATOMIC_ACQUIRE)) return 0u;
@@ -297,7 +326,7 @@ static uint64_t pcnnp_rom_slot(uint32_t slot, uint32_t *cap) {
 }
 
 typedef struct pcnnp_source {
-    char path[32];
+    char path[96];
     uint32_t request;
     char drive;
     uint32_t kind;
@@ -324,11 +353,30 @@ static uint32_t pcnnp_path_eq_ci(const volatile char *a, const char *b, uint32_t
     return 0u;
 }
 
+static uint32_t pcnnp_build_model_path(char *out, uint32_t cap, char drive, const char *name) {
+    static const char k_mid[] = ":\\Z52\\PCNNP\\";
+    if (!out || !name || name[0] == '\0' || cap < sizeof(k_mid) + 2u) return 0u;
+    if (drive != 'A' && drive != 'B' && drive != 'Q') return 0u;
+    out[0] = drive;
+    uint32_t pos = 1u;
+    for (uint32_t i = 0u; k_mid[i] != '\0'; ++i) {
+        out[pos++] = k_mid[i];
+    }
+    for (uint32_t i = 0u; name[i] != '\0'; ++i) {
+        const char c = name[i];
+        if (c == '/' || c == '\\' || c == ':' || pos + 1u >= cap) return 0u;
+        if (c == '.' && name[i + 1u] == '.') return 0u;
+        out[pos++] = c;
+    }
+    out[pos] = '\0';
+    return 1u;
+}
+
 static uint32_t scan_error(uint32_t request) {
     volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
     if (z52_cam_is_recording()) return Z52_PCNNP_ERR_RECORDING;
     if (__atomic_load_n(&st->sd_request, __ATOMIC_ACQUIRE) != request ||
-        pcnnp_selected_mode(st) != Z52_PCNNP_MODE_SD_STOCK)
+        z52_pcnnp_ram()->selected_name[0] == '\0')
         return Z52_PCNNP_ERR_CANCELLED;
     return Z52_PCNNP_ERR_OK;
 }
@@ -380,19 +428,17 @@ static uint32_t pcnnp_pick_qsd2(pcnnp_source_t *source, const char *rel) {
     return 0u;
 }
 
-/* Pin the volume and its mount generation at the user's explicit request. */
-static int pcnnp_select_source(
-    pcnnp_source_t *source, uint32_t slot, uint32_t request, char drive, uint32_t gen) {
-    static const char path[] = "A:\\Z52\\PCNNP\\SLOT00.PCN";
+/* Pin the volume and its mount generation at the user's explicit file pick. */
+static int pcnnp_select_file_source(
+    pcnnp_source_t *source, const char *name, uint32_t request, char drive, uint32_t gen) {
     z52_mem_zero(source, sizeof(*source));
     source->request = request;
     source->drive = drive;
     source->generation = gen;
     source->fd = -1;
-    z52_mem_copy_to_vol(source->path, path, sizeof(path));
-    source->path[0] = drive;
-    source->path[sizeof(path) - 6u] = (char)('0' + slot);
-
+    if (!pcnnp_build_model_path(source->path, (uint32_t)sizeof(source->path), drive, name)) {
+        return -1;
+    }
     if (scan_error(request) || !(gen & 1u) || z52_fs_mount_gen(drive) != gen) return -1;
     if (drive == 'Q') {
         if (!pcnnp_pick_qsd2(source, source->path + 3)) return 0;
@@ -488,23 +534,73 @@ static uint32_t pcnnp_check_eof(pcnnp_source_t *source, uint8_t *bounce) {
     return pcnnp_source_current(source) ? Z52_PCNNP_ERR_OK : Z52_PCNNP_ERR_IO_FAIL;
 }
 
-/* Raw PCNNP has no expected payload CRC: report format and stock equality
- * separately. Z8M1 carries explicit header and payload CRC-32 checksums. */
-static uint32_t check_model(
-    pcnnp_source_t *src, uint32_t slot, uint32_t cap,
-    const uint8_t *rom, z52_pcnnp_model_t *m, int *stock) {
-    z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
-    if (src->size < Z52_PCNNP_Z8M1_HEADER_SIZE || src->size > cap) {
-        return Z52_PCNNP_ERR_BAD_SIZE;
-    }
-    uint32_t n = pcnnp_min_u32(src->size, (uint32_t)sizeof(ram->header));
-    uint32_t rc = pcnnp_read_exact(src, ram->header, (uint32_t)sizeof(ram->header), n);
-    if (rc) return rc;
-    rc = z52_pcnnp_parse_model(rom, cap, slot, ram->header, n, src->size, m);
-    if (rc) return rc;
+/* Phase-2 NPU model loading hooks (Phase 1: strictly read-only no-ops).
+ * Future NPU integration plugs quiesce + streaming DMA + cache clean here
+ * without changing UI, file validation, or safety gates. */
+uint32_t z52_pcnnp_npu_apply_verified(const z52_pcnnp_verified_model_t *verified) {
+    (void)verified;
+    return Z52_PCNNP_ERR_OK;
+}
 
+void z52_pcnnp_npu_restore_stock(void) {
+    /* Phase 1 read-only: NPU DRAM is never modified. */
+}
+
+/* Resolve target ROM slot [0..9] from Z8M1 header, canonical SLOT0d.PCN name,
+ * or raw PCNNP header scan across all 10 signed-off stock ROM descriptors. */
+static uint32_t resolve_model_slot(
+    const char *name, const uint8_t *header, uint32_t hdr_len, uint32_t file_size,
+    uint32_t *out_slot, uint64_t *out_rom_va, z52_pcnnp_model_t *model) {
+    uint32_t slot = 0u;
+    uint32_t cap = 0u;
+    if (z52_pcnnp_detect_z8m1_slot(header, hdr_len, &slot)) {
+        const uint64_t addr = pcnnp_rom_slot(slot, &cap);
+        *out_slot = slot;
+        if (!addr) return Z52_PCNNP_ERR_ROM_SLOT;
+        *out_rom_va = addr;
+        return z52_pcnnp_parse_model((const uint8_t *)(uintptr_t)addr, cap, slot, header, hdr_len, file_size, model);
+    }
+
+    const int fn_slot = z52_pcnnp_parse_filename_slot(name);
+    if (fn_slot >= 0) {
+        slot = (uint32_t)fn_slot;
+        *out_slot = slot;
+        const uint64_t addr = pcnnp_rom_slot(slot, &cap);
+        if (!addr) return Z52_PCNNP_ERR_ROM_SLOT;
+        *out_rom_va = addr;
+        return z52_pcnnp_parse_model((const uint8_t *)(uintptr_t)addr, cap, slot, header, hdr_len, file_size, model);
+    }
+
+    /* Arbitrary filename: probe all 10 stock ROM descriptors to find the unique slot match. */
+    uint32_t first_rc = Z52_PCNNP_ERR_SHAPE_MISMATCH;
+    *out_slot = 0u;
+    for (uint32_t s = 0u; s < FW_PCNNP_SLOT_COUNT; ++s) {
+        const uint64_t addr = pcnnp_rom_slot(s, &cap);
+        if (!addr) continue;
+        const uint32_t rc = z52_pcnnp_parse_model(
+            (const uint8_t *)(uintptr_t)addr, cap, s, header, hdr_len, file_size, model);
+        if (rc == Z52_PCNNP_ERR_OK) {
+            *out_slot = s;
+            *out_rom_va = addr;
+            return Z52_PCNNP_ERR_OK;
+        }
+        if (s == 0u) first_rc = rc;
+        if (rc == Z52_PCNNP_ERR_BAD_MAGIC || rc == Z52_PCNNP_ERR_BAD_VER || rc == Z52_PCNNP_ERR_BAD_CRC) {
+            return rc;
+        }
+    }
+    return first_rc;
+}
+
+/* Stream-verify payload CRC (Z8M1) or stock equality + 16-byte tail-zero
+ * padding (raw PCNNP), then verify EOF on the pinned source. */
+static uint32_t check_model_body(
+    pcnnp_source_t *src, const uint8_t *rom, const z52_pcnnp_model_t *m,
+    uint32_t initial_n, int *stock) {
+    z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
     uint32_t crc = Z52_CRC32_INIT;
     uint32_t offset = 0u;
+    uint32_t n = initial_n;
     const uint8_t *data = ram->header;
     *stock = !m->z8m1;
     for (;;) {
@@ -521,7 +617,7 @@ static uint32_t check_model(
         offset += n;
         if (offset == src->size) break;
         n = pcnnp_min_u32(src->size - offset, (uint32_t)sizeof(ram->chunk));
-        rc = pcnnp_read_exact(src, ram->chunk, (uint32_t)sizeof(ram->chunk), n);
+        const uint32_t rc = pcnnp_read_exact(src, ram->chunk, (uint32_t)sizeof(ram->chunk), n);
         if (rc) return rc;
         data = ram->chunk;
     }
@@ -537,43 +633,75 @@ static void clear_results(volatile z52_pcnnp_af_state_t *st) {
     }
 }
 
-static uint32_t scan_files(volatile z52_pcnnp_af_state_t *st, uint32_t request) {
+static uint32_t verify_selected_file(volatile z52_pcnnp_af_state_t *st, uint32_t request) {
+    z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
     const char drive = (char)st->sd_drive;
     const uint32_t gen = st->sd_mount_gen;
-    for (uint32_t i = 0u; i < FW_PCNNP_SLOT_COUNT; ++i) {
-        st->sd_slot = i;
-        const uint32_t bit = 1u << i;
-        pcnnp_source_t src;
-        int found = pcnnp_select_source(&src, i, request, drive, gen);
-        if (!found) continue;
+    char name[Z52_PCNNP_NAME_CAP];
+    z52_ui_strlcpy(name, ram->selected_name, sizeof(name));
 
-        uint32_t rc = Z52_PCNNP_ERR_IO_FAIL;
-        uint32_t cap = 0u;
-        const uint64_t addr = pcnnp_rom_slot(i, &cap);
-        z52_pcnnp_model_t model;
-        int stock = 0;
-        if (!addr) {
-            rc = Z52_PCNNP_ERR_ROM_SLOT;
-        } else if (found > 0) {
-            rc = pcnnp_source_open(&src);
-            if (!rc) {
-                rc = check_model(&src, i, cap, (const uint8_t *)(uintptr_t)addr, &model, &stock);
-                if (pcnnp_source_close(&src)) rc = Z52_PCNNP_ERR_IO_FAIL;
+    pcnnp_source_t src;
+    int found = pcnnp_select_file_source(&src, name, request, drive, gen);
+    uint32_t slot = 0u;
+    const int fn_slot = z52_pcnnp_parse_filename_slot(name);
+    if (fn_slot >= 0) slot = (uint32_t)fn_slot;
+
+    uint32_t rc = Z52_PCNNP_ERR_IO_FAIL;
+    z52_pcnnp_model_t model;
+    z52_mem_zero(&model, sizeof(model));
+    int stock = 0;
+
+    if (found > 0) {
+        rc = pcnnp_source_open(&src);
+        if (!rc) {
+            if (src.size < Z52_PCNNP_Z8M1_HEADER_SIZE) {
+                rc = Z52_PCNNP_ERR_BAD_SIZE;
+            } else {
+                const uint32_t n = pcnnp_min_u32(src.size, (uint32_t)sizeof(ram->header));
+                rc = pcnnp_read_exact(&src, ram->header, (uint32_t)sizeof(ram->header), n);
+                if (!rc) {
+                    uint64_t rom_va = 0ULL;
+                    rc = resolve_model_slot(name, ram->header, n, src.size, &slot, &rom_va, &model);
+                    if (!rc) {
+                        rc = check_model_body(&src, (const uint8_t *)(uintptr_t)rom_va, &model, n, &stock);
+                    }
+                }
             }
+            if (pcnnp_source_close(&src)) rc = Z52_PCNNP_ERR_IO_FAIL;
         }
-        uint32_t stop = scan_error(request);
-        if (stop) return stop;
-        if (!(gen & 1u) || z52_fs_mount_gen(drive) != gen) return Z52_PCNNP_ERR_STALE_MOUNT;
-        if (rc) {
-            st->sd_reject_mask |= bit;
-            st->sd_slot_err[i] = (uint8_t)rc;
-            st->last_error = rc;
-        } else {
-            st->sd_slot_bytes[i] = model.total;
-            st->sd_format_mask |= bit;
-            if (model.z8m1) st->sd_crc_mask |= bit;
-            if (stock) st->sd_stock_mask |= bit;
-        }
+    }
+
+    uint32_t stop = scan_error(request);
+    if (stop) return stop;
+    if (!(gen & 1u) || z52_fs_mount_gen(drive) != gen) return Z52_PCNNP_ERR_STALE_MOUNT;
+
+    st->sd_slot = slot;
+    const uint32_t bit = 1u << slot;
+    if (!rc) {
+        const z52_pcnnp_verified_model_t verified = {
+            .drive = drive,
+            .mount_gen = gen,
+            .target_slot = slot,
+            .is_z8m1 = model.z8m1,
+            .is_stock_match = (uint32_t)(stock ? 1u : 0u),
+            .header_end = model.end,
+            .payload_bytes = model.payload,
+            .total_bytes = model.total,
+            .payload_crc32 = model.expected_crc,
+            .path = src.path,
+        };
+        rc = z52_pcnnp_npu_apply_verified(&verified);
+    }
+
+    if (rc) {
+        st->sd_reject_mask |= bit;
+        st->sd_slot_err[slot] = (uint8_t)rc;
+        st->last_error = rc;
+    } else {
+        st->sd_slot_bytes[slot] = model.total;
+        st->sd_format_mask |= bit;
+        if (model.z8m1) st->sd_crc_mask |= bit;
+        if (stock) st->sd_stock_mask |= bit;
     }
     return scan_error(request);
 }
@@ -585,7 +713,7 @@ void z52_pcnnp_scan_pending(void) {
     if (!__atomic_compare_exchange_n(&st->sd_busy, &queued, Z52_PCNNP_RUNNING,
                                      0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
     const uint32_t request = st->sd_queued_request;
-    uint32_t rc = scan_files(st, request);
+    uint32_t rc = verify_selected_file(st, request);
     if (rc) {
         clear_results(st);
         if (rc == Z52_PCNNP_ERR_RECORDING) st->sd_rec_skips++;
@@ -595,13 +723,19 @@ void z52_pcnnp_scan_pending(void) {
     __atomic_store_n(&st->sd_busy, 0u, __ATOMIC_RELEASE);
 }
 
-static void request_scan(volatile z52_pcnnp_af_state_t *st) {
+static void request_file_scan(volatile z52_pcnnp_af_state_t *st, const char *filename) {
+    z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
+    if (__atomic_load_n(&st->sd_busy, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
+        z52_pcnnp_notify_and_wait(500u);
+    }
     uint32_t idle = 0u;
     if (!__atomic_compare_exchange_n(&st->sd_busy, &idle, Z52_PCNNP_PREPARING,
                                      0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
     clear_results(st);
     st->last_error = 0u;
     st->sd_slot = 0u;
+    z52_ui_strlcpy(ram->selected_name, filename, Z52_PCNNP_NAME_CAP);
     uint32_t req = __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
     st->sd_queued_request = req;
     uint32_t gen = 0u;
@@ -649,38 +783,235 @@ uint32_t z52_pcnnp_menu_get(void) {
     return st->mode <= Z52_PCNNP_MODE_SD_STOCK ? st->mode : 0u;
 }
 
-void z52_pcnnp_menu_pick(uint32_t idx) {
+static void pcnnp_menu_pick(uint32_t idx) {
     volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
     pcnnp_init_if_needed(st);
-    const uint32_t next = idx <= Z52_PCNNP_MODE_SD_STOCK ? idx : 0u;
-    if (next != Z52_PCNNP_MODE_SD_STOCK && __atomic_load_n(&st->sd_busy, __ATOMIC_ACQUIRE))
-        __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
+    const uint32_t next = idx <= Z52_PCNNP_MODE_STRICT ? idx : Z52_PCNNP_MODE_STOCK;
     st->mode = next;
     __atomic_store_n(&st->persist_loaded, 1u, __ATOMIC_RELEASE);
     if (next) z52_gate_arm_from_menu();
     st->persist_error = z52_setting_set_pcnnp_af_mode(next) <= 0;
+    if (!st->xm6_backup_ready && !st->xm6_foreign) {
+        (void)z52_pcnnp_apply_xm6_tables(st, pcnnp_effective_xm6_mode(next));
+    }
     z52_pcnnp_tick();
-    if (next == Z52_PCNNP_MODE_SD_STOCK) request_scan(st);
+}
+
+/* Ordered sensitivity bar steps (0=Strict, 1=Stock, 2=High-Sens) <-> SNOR mode. */
+static const uint8_t k_pcnnp_step_to_mode[3] = {
+    Z52_PCNNP_MODE_STRICT,
+    Z52_PCNNP_MODE_STOCK,
+    Z52_PCNNP_MODE_HIGH_SENS,
+};
+
+uint32_t z52_pcnnp_sens_get(void) {
+    const uint32_t mode = z52_pcnnp_menu_get();
+    if (mode == Z52_PCNNP_MODE_STRICT) return 0u;
+    if (mode == Z52_PCNNP_MODE_HIGH_SENS) return 2u;
+    return 1u;
+}
+
+void z52_pcnnp_sens_set(uint32_t step) {
+    if (step >= 3u) step = 1u;
+    pcnnp_menu_pick((uint32_t)k_pcnnp_step_to_mode[step]);
 }
 
 const char *z52_pcnnp_short_label(uint32_t idx) {
+    (void)idx;
     volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
     int zh = z52_ui_effective_lang() == FW_LANG_ZH;
     if (st->xm6_foreign) return zh ? "冲突" : "CONFLICT";
     if (st->persist_error) return zh ? "未保存" : "UNSAVED";
-    if (idx != Z52_PCNNP_MODE_SD_STOCK) return NULL;
-    if (__atomic_load_n(&st->sd_busy, __ATOMIC_ACQUIRE)) return zh ? "校验中" : "CHECK";
-    if (!st->sd_finished) return NULL;
-    if (st->last_error == Z52_PCNNP_ERR_RECORDING) return zh ? "录制中" : "REC";
-    if (st->last_error == Z52_PCNNP_ERR_CANCELLED) return zh ? "已取消" : "CANCEL";
-    if (st->last_error == Z52_PCNNP_ERR_STALE_MOUNT ||
-        z52_fs_mount_gen((char)st->sd_drive) != st->sd_mount_gen) return zh ? "卡已变更" : "CARD";
-    if (st->sd_reject_mask || st->last_error) return zh ? "失败" : "FAIL";
-    if (!st->sd_format_mask) return zh ? "无文件" : "EMPTY";
-    if (st->sd_format_mask == st->sd_crc_mask) return "CRC OK";
-    if (st->sd_format_mask == st->sd_stock_mask) return zh ? "原厂" : "STOCK";
-    return zh ? "格式通过" : "FORMAT";
+    return NULL;
 }
+
+/* ---- Nested SD Model File Selector (pushed from PanelWidget Row 1) ---- */
+
+static void model_menu_open(void) {
+    volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
+    z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
+    pcnnp_init_if_needed(st);
+
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    r->count = 1u;
+    r->cursor = 0u;
+    r->am_file_count = 0u;
+    r->am_drive = '\0';
+
+    if (z52_cam_is_recording()) return;
+
+    uint32_t gen = 0u;
+    const char drive = z52_pcnnp_patch_drive(&gen);
+    if (!drive || !(gen & 1u) || z52_fs_mount_gen(drive) != gen) return;
+
+    char dir_path[16];
+    static const char k_dir[] = "A:\\Z52\\PCNNP";
+    z52_mem_copy_to_vol(dir_path, k_dir, sizeof(k_dir));
+    dir_path[0] = drive;
+
+    uint32_t cnt = 0u;
+    char out_drv = '\0';
+    if (z52_fs_list_dir(dir_path, ".pcn", r->dir_items, Z52_PCNNP_MAX_LIST_FILES, &cnt, &out_drv) != Z52_FS_OK) {
+        return;
+    }
+    if (cnt > Z52_PCNNP_MAX_LIST_FILES) cnt = Z52_PCNNP_MAX_LIST_FILES;
+    r->am_file_count = cnt;
+    r->am_drive = drive;
+    r->count = 1u + cnt;
+    for (uint32_t i = 0u; i < cnt; ++i) {
+        if (ram->selected_name[0] != '\0' &&
+            pcnnp_path_eq_ci(r->dir_items[i].name, ram->selected_name, Z52_PCNNP_NAME_CAP)) {
+            r->cursor = 1u + i;
+        }
+    }
+}
+
+static void model_menu_pick(uint32_t row) {
+    volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
+    z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
+    pcnnp_init_if_needed(st);
+
+    if (row == 0u) {
+        if (__atomic_load_n(&st->sd_busy, __ATOMIC_ACQUIRE) != 0u) {
+            __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
+            z52_pcnnp_notify_and_wait(500u);
+        }
+        uint32_t idle = 0u;
+        if (!__atomic_compare_exchange_n(&st->sd_busy, &idle, Z52_PCNNP_PREPARING,
+                                         0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            /* Worker still draining slow I/O: signal cancel & restore without racing on state. */
+            ram->selected_name[0] = '\0';
+            __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
+            z52_pcnnp_npu_restore_stock();
+            return;
+        }
+        z52_mem_zero(ram->selected_name, Z52_PCNNP_NAME_CAP);
+        clear_results(st);
+        st->last_error = 0u;
+        st->sd_finished = 0u;
+        z52_pcnnp_npu_restore_stock();
+        __atomic_store_n(&st->sd_busy, 0u, __ATOMIC_RELEASE);
+        return;
+    }
+
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    const uint32_t idx = row - 1u;
+    if (idx >= r->am_file_count || r->dir_items[idx].name[0] == '\0') return;
+    request_file_scan(st, r->dir_items[idx].name);
+}
+
+const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap) {
+    volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
+    z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
+    pcnnp_init_if_needed(st);
+    const int zh = (lang == FW_LANG_ZH);
+    if (__atomic_load_n(&st->sd_busy, __ATOMIC_ACQUIRE)) {
+        return zh ? "校验中" : "Checking";
+    }
+    if (ram->selected_name[0] == '\0' || !st->sd_finished) {
+        return zh ? "内置默认" : "Stock";
+    }
+    if (st->last_error == Z52_PCNNP_ERR_RECORDING) return zh ? "录制中" : "REC";
+    if (st->last_error == Z52_PCNNP_ERR_CANCELLED) return zh ? "已取消" : "Cancel";
+    if (st->last_error == Z52_PCNNP_ERR_STALE_MOUNT ||
+        st->sd_drive == 0u || !(st->sd_mount_gen & 1u) ||
+        z52_fs_mount_gen((char)st->sd_drive) != st->sd_mount_gen) {
+        return zh ? "卡已变更" : "Card Changed";
+    }
+    z52_ui_format_name(ram->selected_name, buf, cap, 16u, 1);
+    if (st->sd_reject_mask || st->last_error) {
+        z52_ui_strlcat(buf, zh ? "(失败)" : " (FAIL)", cap);
+    } else if (st->sd_crc_mask) {
+        z52_ui_strlcat(buf, "(CRC OK)", cap);
+    } else if (st->sd_stock_mask) {
+        z52_ui_strlcat(buf, zh ? "(内置)" : " (Stock)", cap);
+    } else if (st->sd_format_mask) {
+        z52_ui_strlcat(buf, zh ? "(通过)" : " (OK)", cap);
+    }
+    return buf;
+}
+
+static void model_subpage_on_enter(z52_view_frame_t *frame, void *ctx) {
+    (void)ctx;
+    if (!frame) return;
+    model_menu_open();
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    const uint16_t cnt = (uint16_t)r->count;
+    const uint16_t cur = (cnt > 0u && r->cursor < cnt) ? (uint16_t)r->cursor : 0u;
+    z52_view_frame_set_list(frame, cnt, cur, (uint32_t)cur + 1u, 0u);
+}
+
+static z52_view_result_t model_subpage_on_event(
+    const z52_view_frame_t *frame, const z52_ui_action_t *act, void *ctx) {
+    (void)ctx;
+    z52_view_result_t res = {0};
+    if (!frame || !act) return res;
+    if (act->kind == Z52_UI_ACT_CONFIRM || act->kind == Z52_UI_ACT_MOVE_RIGHT) {
+        model_menu_pick((uint32_t)frame->row);
+        res.op = Z52_VIEW_RES_POP;
+        res.dirty_mask = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
+        return res;
+    }
+    if (act->kind == Z52_UI_ACT_BACK || act->kind == Z52_UI_ACT_MOVE_LEFT) {
+        res.op = Z52_VIEW_RES_POP;
+        res.dirty_mask = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
+        return res;
+    }
+    res.op = Z52_VIEW_RES_DEFAULT;
+    return res;
+}
+
+static const char *model_subpage_format_row(
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *ctx) {
+    (void)vs;
+    (void)frame;
+    (void)ctx;
+    if (row == 0u) return (lang == FW_LANG_ZH) ? "内置默认" : "Stock (ROM)";
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    const uint32_t idx = row - 1u;
+    if (idx >= r->am_file_count || !buf || cap == 0u) return "";
+    z52_ui_format_name(r->dir_items[idx].name, buf, cap, 36u, 1);
+    return buf;
+}
+
+static void model_subpage_build_snapshot(
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    uint32_t lang, const void *ctx, z52_ui_view_snapshot_t *out) {
+    (void)vs;
+    (void)ctx;
+    out->title = (lang == FW_LANG_ZH) ? "SD模型" : "SD Model";
+    out->subtitle = (lang == FW_LANG_ZH) ? "← 返回  [OK] 确认" : "L Back  [OK] Select";
+    out->row_count = frame ? frame->item_count : 1u;
+    out->cursor = frame ? frame->row : 0u;
+    out->checked_row = -1;
+    out->stays_on_pick = 1u;
+    out->intercepts_back = 1u;
+    out->intercepts_dial = 0u;
+    out->show_chevrons = 0u;
+    out->format_row = model_subpage_format_row;
+    out->is_row_disabled = NULL;
+    out->get_row_bar = NULL;
+    out->row_ctx = NULL;
+}
+
+const z52_widget_page_t k_z52_pcnnp_model_page = {
+    .base = {
+        .feature_id = 0u,
+        .page_id = 12u,
+        .flags = Z52_VIEW_PAGE_F_CARD_BOUND | Z52_VIEW_PAGE_F_IMMEDIATE,
+        .viewport_rows = 6u,
+        .on_enter = model_subpage_on_enter,
+        .on_pause = NULL,
+        .on_resume = NULL,
+        .on_exit = NULL,
+        .on_refresh = NULL,
+        .on_event = model_subpage_on_event,
+        .on_commit = NULL,
+        .resolve_item_row = NULL,
+    },
+    .build_snapshot = model_subpage_build_snapshot,
+};
 
 /* ABI v3 call trampolines pass the same stack frame to both callbacks.
  * Store the address as an opaque key only. A full table drops the sample. */

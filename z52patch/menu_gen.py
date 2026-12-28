@@ -206,7 +206,8 @@ def allocate_menu_items(
         elif isinstance(w, ListWidget):
             capacity = len(w.options)
         elif isinstance(w, PanelWidget):
-            capacity = len(w.rows)
+            has_subpage = any(r.kind == "subpage" for r in w.rows)
+            capacity = list_capacity if has_subpage else len(w.rows)
         elif isinstance(w, ToggleWidget):
             capacity = 1
         else:
@@ -379,8 +380,16 @@ def _emit_callback_declarations(page_specs: Sequence[PageSpec], allocated: Seque
             if w.get_short_label_fn:
                 _decl(w.get_short_label_fn, f"extern const char *{w.get_short_label_fn}(uint32_t val);")
             for row in w.rows:
-                _decl(row.get_fn, f"extern uint32_t    {row.get_fn}(void);")
-                _decl(row.set_fn, f"extern void        {row.set_fn}(uint32_t val);")
+                if row.kind == "subpage":
+                    _decl(row.sub_page_sym, f"extern const z52_widget_page_t {row.sub_page_sym};")
+                    if row.value_label_fn:
+                        _decl(
+                            row.value_label_fn,
+                            f"extern const char *{row.value_label_fn}(uint32_t lang, char *buf, uint32_t cap);",
+                        )
+                else:
+                    _decl(row.get_fn, f"extern uint32_t    {row.get_fn}(void);")
+                    _decl(row.set_fn, f"extern void        {row.set_fn}(uint32_t val);")
                 if row.is_disabled_fn:
                     _decl(row.is_disabled_fn, f"extern uint8_t     {row.is_disabled_fn}(void);")
         elif isinstance(w, ListWidget):
@@ -532,9 +541,13 @@ def _emit_sub_transitions_and_elements(
             panel_sub_tr.append((e, 0x3, 0, 0x6E2))
         elif e == 0x2B0:
             panel_sub_tr.append((e, 0x4, 0, 0x6E2))
-        elif e in (0x2B1, 0x2C9, 0x2CB):
+        elif e == 0x2B1:
+            panel_sub_tr.append((e, 0x6, 0, 0x6E2))
+        elif e == 0x2B2:
+            panel_sub_tr.append((e, 0x7, 0, 0x6E2))
+        elif e in (0x2C9, 0x2CB):
             panel_sub_tr.append((e, 0x1, 0, 0x6E2))
-        elif e in (0x2B2, 0x2CA, 0x2CC):
+        elif e in (0x2CA, 0x2CC):
             panel_sub_tr.append((e, 0x2, 0, 0x6E2))
         elif e in (0x2B7, 0x2DA):
             panel_sub_tr.append((e, 0x5, 0, 0x6E2))
@@ -562,7 +575,7 @@ def _emit_sub_transitions_and_elements(
             guard_2ae=guard_2ae,
         ),
         "",
-        "/* Parameter panel transition table (Up/Down skip disabled rows; OK/Touch stays on disabled row) */",
+        "/* Parameter panel transition table (browse: Left exits, OK/Right edits/toggles/pushes; edit: L/R adjust, OK commits) */",
         *emit_c_event_table(
             "z52_menu_panel_trans",
             panel_sub_tr,
@@ -573,6 +586,8 @@ def _emit_sub_transitions_and_elements(
                 0x3: "z52_menu_panel_up_custom",
                 0x4: "z52_menu_panel_down_custom",
                 0x5: "z52_menu_panel_ok_custom",
+                0x6: "z52_menu_panel_left_custom",
+                0x7: "z52_menu_panel_right_custom",
             },
             guard_2ae=guard_2ae,
         ),
@@ -655,7 +670,7 @@ def _emit_widget_descriptors(
         elif isinstance(w, PanelWidget):
             has_any_bars = True
             for r in w.rows:
-                if r.kind != "toggle":
+                if r.kind not in ("toggle", "subpage"):
                     bar_counts.add(len(r.values))
         elif isinstance(w, ToggleWidget):
             has_any_bars = True
@@ -671,8 +686,9 @@ def _emit_widget_descriptors(
         is_mgr = isinstance(w, AssetManagerWidget)
         is_list = isinstance(w, ListWidget)
         is_panel = isinstance(w, (PanelWidget, ToggleWidget))
+        has_subpage = isinstance(w, PanelWidget) and any(r.kind == "subpage" for r in w.rows)
         has_bars = bool((isinstance(w, ChoiceWidget) and w.row_bars) or is_panel)
-        base = list_base if (is_list or is_mgr) else slot_sub_opt_base
+        base = list_base if (is_list or is_mgr or has_subpage) else slot_sub_opt_base
         lines.append("")
         lines.append(
             f"/* Custom item {idx}: {pspec.id} "
@@ -736,7 +752,7 @@ def _emit_widget_descriptors(
             lines.append(f"static const z52_panel_row_desc_t z52_w_prows_{idx}[1] = {{")
             lines.append(
                 f"    {{{_c_bilingual(pspec.title)}, NULL, Z52_PANEL_ROW_TOGGLE, 2u, "
-                f"{{0u, 0u}}, {w.get_fn}, {w.pick_fn}, NULL}},"
+                f"{{0u, 0u}}, {w.get_fn}, {w.pick_fn}, NULL, NULL, NULL}},"
             )
             lines.append("};")
             lines.append(f"static const z52_bilingual_text_t z52_w_shorts_{idx}[{len(sopts)}] = {{")
@@ -756,7 +772,7 @@ def _emit_widget_descriptors(
             entry_bindings.append(("&k_z52_widget_panel_page", f"&z52_w_ctx_{idx}", "z52_widget_panel_parent_value", base, 2))
         elif isinstance(w, PanelWidget):
             for ri, row in enumerate(w.rows):
-                if row.kind != "toggle" and row.values:
+                if row.kind not in ("toggle", "subpage") and row.values:
                     lines.append(f"static const z52_bilingual_text_t z52_w_pvals_{idx}_{ri}[{len(row.values)}] = {{")
                     lines.extend(f"    {_c_bilingual(vt)}," for vt in row.values)
                     lines.append("};")
@@ -766,12 +782,17 @@ def _emit_widget_descriptors(
                     "stepper": "Z52_PANEL_ROW_STEPPER",
                     "radio": "Z52_PANEL_ROW_RADIO",
                     "toggle": "Z52_PANEL_ROW_TOGGLE",
+                    "subpage": "Z52_PANEL_ROW_SUBPAGE",
                 }[row.kind]
-                v_sym = "NULL" if row.kind == "toggle" else f"z52_w_pvals_{idx}_{ri}"
-                v_cnt = 2 if row.kind == "toggle" else len(row.values)
+                v_sym = "NULL" if row.kind in ("toggle", "subpage") else f"z52_w_pvals_{idx}_{ri}"
+                v_cnt = 0 if row.kind == "subpage" else (2 if row.kind == "toggle" else len(row.values))
+                g_fn = "NULL" if row.kind == "subpage" else row.get_fn
+                s_fn = "NULL" if row.kind == "subpage" else row.set_fn
+                vl_fn = row.value_label_fn or "NULL"
+                sp_ref = f"&{row.sub_page_sym}.base" if row.kind == "subpage" else "NULL"
                 lines.append(
                     f"    {{{_c_bilingual(row.label)}, {v_sym}, {kind_macro}, {v_cnt}u, "
-                    f"{{0u, 0u}}, {row.get_fn}, {row.set_fn}, {row.is_disabled_fn or 'NULL'}}},"
+                    f"{{0u, 0u}}, {g_fn}, {s_fn}, {row.is_disabled_fn or 'NULL'}, {vl_fn}, {sp_ref}}},"
                 )
             lines.append("};")
             shorts_sym = "NULL"

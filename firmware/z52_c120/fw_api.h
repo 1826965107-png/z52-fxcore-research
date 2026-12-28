@@ -121,8 +121,14 @@ extern void    *fw_widget_find(uint32_t id, void *list);
 extern void    *fw_widget_subfind(void *widget, uint32_t sub_id);
 extern void     fw_widget_show(void *widget, uint32_t on);
 extern void     fw_widget_set_enabled(void *widget, uint32_t enabled);
+extern void     fw_widget_set_align(void *widget, uint32_t align);
 extern void     fw_widget_set_fg(void *widget, uint32_t idx, uint32_t color);
 extern void     fw_widget_set_bg(void *widget, uint32_t idx, uint32_t color);
+
+/* Widget text horizontal alignment codes (0x40336D10 -> table 0x4297CF10: {1,0,2,3}) */
+#define FW_WIDGET_ALIGN_CENTER    0u
+#define FW_WIDGET_ALIGN_LEFT      1u
+#define FW_WIDGET_ALIGN_RIGHT     2u
 extern uint64_t fw_fwver_entry(void *window);
 extern uint32_t fw_fwver_is_update(uint32_t flag_id);
 extern void     fw_menu_goto_page(uint32_t page_id);

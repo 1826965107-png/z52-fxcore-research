@@ -27,8 +27,8 @@ runtime/ui/z52_ui_bars.c              ← Slot 43 原生 GRAY8 PNG 行尾自适�
 | 控件 | 源码 | 适用场景 | 交互与视觉 |
 | --- | --- | --- | --- |
 | `ChoiceWidget` | `widgets/choice.c` | 1–9 项静态单选（如 Log、伪色） | `OK`/右键立即选中并返回；支持可选 `confirm_prompt` 弹原厂 `0x021` 是/否弹窗、可选 `row_bars` |
-| `ToggleWidget` | `widgets/panel.c` + `z52_ui_bars.c` | 独立 2 态开关 | 系统图标样式右对齐开关（`[ O OFF ]` / `[ ON O ]`），行文案自动省略「开/关」字样；左右键/拨轮/`OK` 切换 |
-| `PanelWidget` + `PanelRowSpec` | `widgets/panel.c` | 1–6 行参数面板（柔光、颗粒、LUT 强度、N-RAW 码率、实况照片） | 每行独立声明 `kind="stepper"`（限位步进 + 累加小方块）、`kind="radio"`（循环切换 + 单格点亮）或 `kind="toggle"`（原厂 4 态 RGBA 开关，自动省略开/关字样）；灰显禁用行自动跳过上下光标、拦截左右/拨轮/触控确认且不退出；启用行左右键/主副拨轮页内调节，`OK` 保存并返回；底部自动带原厂整行深灰提示栏 |
+| `ToggleWidget` | `widgets/panel.c` + `z52_ui_bars.c` | 独立 2 态开关 | 系统图标样式右对齐开关（`[ O OFF ]` / `[ ON O ]`），行文案自动省略「开/关」字样；`←` 返回上级，右键/`OK`/拨轮原地切换 |
+| `PanelWidget` + `PanelRowSpec` | `widgets/panel.c` | 1–6 行参数面板（柔光、颗粒、LUT 强度、N-RAW 码率、实况照片、AI 识别增强） | 每行独立声明 `kind="stepper"`（限位步进 + 累加小方块）、`kind="radio"`（单格点亮）、`kind="toggle"`（原厂 4 态 RGBA 开关，自动省略开/关字样）或 `kind="subpage"`（右对齐 `>` 箭头，动态状态值 `value_label_fn`，`OK`/右键压栈 `ViewStack` 子页并在返回时自动保留行光标）。全站统一**浏览/编辑两态**：浏览态 `←` 一律返回上级，`OK`/右键按行类型进入编辑态、原地切换开关或压入子页，主/副拨轮可快捷微调参数行；编辑态下右侧方块条原地不变宽并展开 `◀ … ▶` 方向箭头、其余行自动置灰锁定光标、底栏切换为「`← → 调节  [OK] 完成`」，`←/→`/拨轮暂存调节、`OK` 一次提交并回浏览态 |
 | `ListWidget` | `widgets/list.c` | 1–17 项动态滚动单选（16 槽 LUT / 快门音） | 支持 `on_open_fn` 懒扫描 SD 与动态行文案 |
 | `FilePicker` | `widgets/file_picker.c` | 独立 SD 卡目录文件选择页 | 传入 `dir`、`ext_filter`、`on_file_picked` 回调，自动处理文件名省略与卷代次绑定 |
 | `AssetManagerWidget` | `widgets/asset_mgr.c` | 4 层导入/删除管理器 | 组合 `FilePicker` + 可选选项页 + 槽位页 + `confirm.c`（`0x021` 弹窗） |
@@ -96,10 +96,10 @@ PageSpec(
 ```
 
 C 侧只需提供极简 `uint32_t get(void)` / `void set(uint32_t v)`（以及可选 `uint8_t is_disabled(void)`），`panel.c` 自动处理：
-- 双语行文案拼装（`属性: 数值`）；
-- 左右键 / 主副拨轮步进与限位/循环；
-- 禁用行原厂置灰与输入拦截；
-- 右侧 `108×36` 自适应圆角小方块（2–8 格按 `len(values)` 自动均分生成，兼容原厂上下光标局部重绘裁剪框）与原厂 4 态 RGBA 开关图标（`kind="toggle"` 运行期经 `z52_png_lookup_stock_asset()` 直接查原厂 PNG 资源表 `0x1259..0x125C` 实现开/关与置灰态，零原厂资源拷入补丁，自动省略行内「开/关」字样）。
+- 双语行文案拼装（`属性: 数值`，编辑态实时反映暂存值且不附加多余括弧）；
+- 统一浏览/编辑态导航：浏览态 `←` 统一退回上级、`OK`/右键进入行编辑/切开关/进子页、前后拨轮快捷调节；编辑态 `←/→`/拨轮限位调节、`↑/↓` 锁行、`OK` 提交并返回浏览态；
+- 禁用行（及编辑态下非当前行）原厂置灰与输入拦截；
+- 右侧 `130×36` 自适应圆角小方块（复用原厂 `0x064A..0x064F` 槽，2–8 格固定占用中间 `104 px` 并在两侧预留箭头位，进编辑态展开 `◀ … ▶` 边界感知箭头且不缩小或偏移进度条）、原厂 4 态 RGBA 开关图标（`kind="toggle"` 运行期经 `z52_png_lookup_stock_asset()` 直接查原厂 PNG 资源表 `0x1259..0x125C`，零原厂资源拷入补丁，自动省略行内「开/关」字样），以及嵌套子页行（`kind="subpage"`：自动渲染右对齐 `>` 箭头含置灰态，压入自定义 `ViewStack` 子页时以透明占位 PNG 屏蔽原厂图标槽）。
 
 ### 3.3 独立复用 `FilePicker`（C 侧组合）
 

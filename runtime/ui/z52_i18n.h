@@ -64,6 +64,32 @@ static inline int z52_ui_has_non_ascii(const char *s) {
     return 0;
 }
 
+/* Map the 18 ASCII codepoints missing from C1.20 ZH face[2] ($&'<=@QY\^_`jq{|}~)
+ * to face[2]-present substitutes so dynamic mixed CJK + ASCII rows never draw tofu. */
+static inline uint32_t z52_ui_sanitize_zh_ascii_cp(uint32_t cp) {
+    switch (cp) {
+        case '_':
+        case '^':
+        case '~': return (uint32_t)'-';
+        case '<':
+        case '{': return (uint32_t)'(';
+        case '}': return (uint32_t)')';
+        case '\\':
+        case '|': return (uint32_t)'/';
+        case '=': return (uint32_t)':';
+        case '&': return (uint32_t)'+';
+        case '\'':
+        case '`': return (uint32_t)'"';
+        case 'j': return (uint32_t)'J';
+        case 'Y': return (uint32_t)'y';
+        case '$':
+        case '@':
+        case 'Q':
+        case 'q': return (uint32_t)'?';
+        default:  return cp;
+    }
+}
+
 /* Decode one UTF-8 codepoint starting at *p. Advances *p safely; invalid bytes yield '?'. */
 static inline uint32_t z52_ui_utf8_next(const char **p) {
     const unsigned char *s = (const unsigned char *)(*p);

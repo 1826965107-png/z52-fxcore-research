@@ -4,7 +4,14 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from z52patch.builder import ChoiceWidget, Feature, PageSpec, SettingSpec, Text
+from z52patch.builder import (
+    Feature,
+    PageSpec,
+    PanelRowSpec,
+    PanelWidget,
+    SettingSpec,
+    Text,
+)
 from z52patch.hooks import HookSpec
 from z52patch.image import ROOT
 from z52patch.target import TargetProfile, load_target
@@ -32,7 +39,7 @@ class PcnnpAfFeature(Feature):
     include_dirs = (FEAT_DIR,)
     init_fn = "z52_pcnnp_init"
     tick_fn = "z52_pcnnp_tick"
-    ram_bytes = 5632  # state + aligned I/O and private verification task stack
+    ram_bytes = 5696  # state + aligned I/O + 4 KiB worker stack + 64 B selected model name
     ram_align = 64
 
     def settings(self) -> tuple[SettingSpec, ...]:
@@ -53,29 +60,42 @@ class PcnnpAfFeature(Feature):
         return [
             PageSpec(
                 id="pcnnp_af",
-                title=Text("AI 识别增强 (PCNNP)", "AI Subject AF (PCNNP)"),
-                widget=ChoiceWidget(
-                    options=(
-                        Text("标准默认", "Stock"),
-                        Text("高灵敏度 (弱光/小目标)", "High-Sens (Far/LowLight)"),
-                        Text("减少误识别 (防误检)", "Strict (Anti-FalseLock)"),
-                        Text("SD 模型校验 (只读)", "SD Check (Read Only)"),
+                title=Text("AI识别增强", "AI Subject AF"),
+                widget=PanelWidget(
+                    rows=(
+                        PanelRowSpec(
+                            id="sensitivity",
+                            label=Text("灵敏度", "Sensitivity"),
+                            values=(
+                                Text("低(减少误识别)", "Low (Strict)"),
+                                Text("中(标准默认)", "Mid (Stock)"),
+                                Text("高(弱光/小目标)", "High (LowLight)"),
+                            ),
+                            get_fn="z52_pcnnp_sens_get",
+                            set_fn="z52_pcnnp_sens_set",
+                            kind="stepper",
+                        ),
+                        PanelRowSpec(
+                            id="model",
+                            label=Text("SD模型", "SD Model"),
+                            kind="subpage",
+                            value_label_fn="z52_pcnnp_model_row_value",
+                            sub_page_sym="k_z52_pcnnp_model_page",
+                        ),
                     ),
+                    get_fn="z52_pcnnp_menu_get",
                     short_options=(
                         Text("标准", "STD"),
                         Text("高敏", "HIGH"),
                         Text("防误", "STRC"),
-                        Text("SD", "SD"),
+                        Text("标准", "STD"),
                     ),
-                    get_fn="z52_pcnnp_menu_get",
-                    pick_fn="z52_pcnnp_menu_pick",
                     get_short_label_fn="z52_pcnnp_short_label",
-                    setting_key="pcnnp_af.mode",
                 ),
                 after_stock_row=9,
                 category="photo",
                 target="photo",
-            )
+            ),
         ]
 
     def hooks(self, target: TargetProfile | None = None) -> list[HookSpec]:

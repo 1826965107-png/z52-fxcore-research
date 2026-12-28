@@ -17,10 +17,13 @@
  * rendering adapter (runtime/z52_menu_kit.c).
  */
 
-#define Z52_UI_BAR_NONE      0u
-#define Z52_UI_BAR_SEGMENTS  1u /* Cumulative rounded small blocks (0..value-1 lit) */
-#define Z52_UI_BAR_RADIO     2u /* Discrete rounded small blocks (active index 0..count-1 lit) */
-#define Z52_UI_BAR_TOGGLE    3u /* Stock Nikon right-aligned pill toggle switch (0=OFF, 1=ON) */
+#define Z52_UI_BAR_NONE          0u
+#define Z52_UI_BAR_SEGMENTS      1u /* Cumulative rounded small blocks (0..value-1 lit) */
+#define Z52_UI_BAR_RADIO         2u /* Discrete rounded small blocks (active index 0..count-1 lit) */
+#define Z52_UI_BAR_TOGGLE        3u /* Stock Nikon right-aligned pill toggle switch (0=OFF, 1=ON) */
+#define Z52_UI_BAR_CHEVRON       4u /* Right-aligned '>' branch chevron for nested sub-page rows */
+#define Z52_UI_BAR_SEGMENTS_EDIT 5u /* Active-edit SEGMENTS bar with flanking '< >' adjustment arrows */
+#define Z52_UI_BAR_RADIO_EDIT    6u /* Active-edit RADIO bar with flanking '< >' adjustment arrows */
 
 typedef struct z52_ui_row_bar {
     uint8_t mode;     /* Z52_UI_BAR_* */
@@ -81,16 +84,19 @@ typedef struct z52_widget_choice {
 #define Z52_PANEL_ROW_STEPPER 0u /* Clamped 0..count-1 + SEGMENTS bar (filled = val + 1) */
 #define Z52_PANEL_ROW_RADIO   1u /* Cyclic  0..count-1 + RADIO bar (0 = OFF dim, >0 = active block) */
 #define Z52_PANEL_ROW_TOGGLE  2u /* Binary 0/1 switch: omits ON/OFF text, right-aligned stock toggle icon */
+#define Z52_PANEL_ROW_SUBPAGE 3u /* Branch row with '>' chevron that pushes sub_page on Right/OK */
 
 typedef struct z52_panel_row_desc {
     z52_bilingual_text_t        label;        /* Bilingual row property name, e.g. {"强度", "Strength"} */
     const z52_bilingual_text_t *value_labels; /* Bilingual value names [0..count-1] */
-    uint8_t                     kind;         /* Z52_PANEL_ROW_STEPPER | Z52_PANEL_ROW_RADIO */
+    uint8_t                     kind;         /* Z52_PANEL_ROW_* */
     uint8_t                     count;        /* Value & adaptive bar block count (2..8) */
     uint8_t                     _pad[2];
     uint32_t                  (*get_val)(void);
     void                      (*set_val)(uint32_t val);
     uint8_t                   (*is_disabled)(void); /* Optional dynamic disable predicate */
+    const char               *(*get_value_label)(uint32_t lang, char *buf, uint32_t cap); /* Optional subpage value */
+    const z52_view_page_desc_t *sub_page;           /* Pushed on ViewStack when kind == Z52_PANEL_ROW_SUBPAGE */
 } z52_panel_row_desc_t;
 
 typedef struct z52_widget_panel {

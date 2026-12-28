@@ -115,7 +115,7 @@ entry, refresh = image.u64(handler), image.u64(handler + 0x20)
 - **共享事件表（`z52_menu_ok_trans`）**：4 域叶页统一克隆 `0x114` 的 14 项 OK 转移表（补齐 `0x0BC` 缺失的实体 OK `0x2B7`，含 `0x2B2` 右键、`0x2DA` 触摸 → `0x6E3`）。
 
 ### 中日文界面下的双语 UTF-8（`mode=4`）与按脚本字库绑定
-29 语言表中 `0=日/1=英/8=简中`。`fw_font_face(ZH, 1268)`（`face[2]`）仅覆盖 937 字符且缺小写 `'q'` 等 18 个 ASCII 字符；[z52_menu_kit.c](../../runtime/ui/z52_menu_kit.c) 通过 `fw_text_store_utf8`（`mode=4`）存储文本，并按串内容选择字体：纯 ASCII 绑定 `FW_LANG_EN (1u)`，含非 ASCII 绑定 `FW_LANG_ZH (8u)`。`font_recs` 位于 16 KiB UI 共享区且经 `_Static_assert` 锁定与 `FW_FONT_CACHE_VA` 同余 `mod 16 == 8`。
+29 语言表中 `0=日/1=英/8=简中`。`fw_font_face(ZH, 1268)`（`face[2]`）仅覆盖 937 字符且缺 `_`、小写 `'q'` 等 18 个 ASCII 字符；[z52_menu_kit.c](../../runtime/ui/z52_menu_kit.c) 通过 `fw_text_store_utf8`（`mode=4`）存储文本并按串内容选择字体：纯 ASCII 绑定 `FW_LANG_EN (1u)`，含非 ASCII 绑定 `FW_LANG_ZH (8u)` 并经 `z52_ui_sanitize_zh_ascii_cp()` 将动态拼接串中缺失的 18 个 ASCII 码位映射为 `face[2]` 已有可读字符（如 `_` → `-`），避免中文行拼接文件名出现缺字方块。`font_recs` 位于 16 KiB UI 共享区且经 `_Static_assert` 锁定与 `FW_FONT_CACHE_VA` 同余 `mod 16 == 8`。
 
 ### 自定义设定 `0x18A` 分类表与文本绑定
 - `0x405240AC` 按 `item_id` 查 `0x429E400C`（90 项×20 B），未知 ID 会回退到 `0` 图标错乱。需要新增时可重定位已注册 `g` 类的隐藏占位行 `0x344E`（原 row 76）并隐藏左侧徽章 `0x4B1D`。
@@ -133,6 +133,7 @@ entry, refresh = image.u64(handler), image.u64(handler + 0x20)
 | `fw_text_bind` | `0x40403228` | `void (void *widget, uint32_t slot_or_strid)` — 绑定动态槽或静态文本到控件 |
 | `fw_widget_find` | `0x403A71AC` | `void *(uint32_t widget_id, void *list_at_win_plus_0x18)` — 查找窗口子控件 |
 | `fw_widget_show` | `0x40402FF0` | `void (void *widget, uint32_t visible)` — 显隐控件 |
+| `fw_widget_set_align` | `0x40402FE0` | `void (void *widget, uint32_t align)` — 设置文本水平对齐（`[w+0x18]` 经 `0x4297CF10`：`0`=居中、`1`=左、`2`=右，右对齐锚定 `x1` 向左扩展不遮挡 `>`） |
 | `fw_widget_set_fg` / `_bg` | `0x40403028` / `0x40403030` | `void (void *widget, uint32_t idx, uint32_t color)` — 设置前/背景色（如 `0x00` 黑 / `0x3A` 白） |
 | `fw_row_enable` | `0x403FE3DC` | `void (void *row_widget, uint32_t disabled)` — `0` 启用、`1` 灰显 |
 | `fw_set_cursor` | `0x403BA890` | `void (void *window, uint32_t item_id)` — 定位高亮光标 |
@@ -183,7 +184,7 @@ Z5 II C1.20 全机菜单与 LiveView HUD 图标均为标准 PNG（多为 8-bit �
 
 - `Photo LUT` 经 `ListWidget` + `z52_ui_kit`（`z52_ui_pager_*`）实现 16 槽滚动选择器，仅列出 `OFF` 与已导入的 `01–16` 号槽（`01: <名称>`），`z52_ui_pager_open()` 自动隐藏空槽；`z52_photo_lut_menu_pick()` 亦对未装入槽位做防御性忽略，不改变当前选择或持久化字。下一项 `LUT strength`（`PanelWidget` 步进器）独立选择 `25%`、`50%`、`75%`、`100%`。
 - `Import Photo LUT`（`AssetManagerWidget` / `z52_photo_lut_mgr_desc`）负责机内扫描 `IMPORT\PHOTO\*.cube` 并拟合导入至 1–16 号槽及删除已占槽位。
-- `Mist filter`、`Film grain` 走 `PanelWidget` 各两行：第一行（`radio`）循环关闭和两种类型，第二行（`stepper`）有界步进调节强度（不循环）。走面板事件表（`z52_menu_ev_panel`）：左/右键及指令拨盘在当前行原地增减（`0x6E2`），按 OK 或点按确认并返回上级（`0x6E3`）。预览跟随效果，取景与 JPEG 共用强度表，颗粒随新帧更换种子。
+- `Mist filter`、`Film grain` 走 `PanelWidget` 各两行：第一行（`radio`）切关闭和两种类型，第二行（`stepper`）有界步进调节强度。走统一面板事件表（`z52_menu_ev_panel`）：浏览态下 `←` 返回上级（`0x6E3`）、`OK`/右键进入该行编辑态（或直接用前后拨轮快捷调节），编辑态下右侧 `130×36` 进度条保持原宽展开 `◀ … ▶` 箭头、其余行置灰锁定，`←/→`/拨轮调值、`OK` 提交并回浏览态（`0x6E2`）。预览跟随效果，取景与 JPEG 共用强度表，颗粒随新帧更换种子。
 - 照片取景在 Assist 下方的 OSD 空白区（1024×682 下 x=8、y=132，68×30）显示 MIST、GRN 或 M+G。只写透明或自己已占用的区域，遇原厂内容让位。切到视频或退出取景时只在已记录的缓冲再次成为当前面时清理。徽标不进入 JPEG 或取景 Y 平面。
 
 ### LiveView HUD `N·LOG` 与 `(ASSIST)` 图标及显隐控制（C1.20 实证）

@@ -20,6 +20,8 @@ void            z52_menu_dial_dec_custom(struct z52_nav *n);
 void            z52_menu_dial_inc_custom(struct z52_nav *n);
 void            z52_menu_panel_up_custom(struct z52_nav *n);
 void            z52_menu_panel_down_custom(struct z52_nav *n);
+void            z52_menu_panel_left_custom(struct z52_nav *n);
+void            z52_menu_panel_right_custom(struct z52_nav *n);
 void            z52_menu_panel_ok_custom(struct z52_nav *n);
 uint64_t        z52_menu_confirm_entry(void *window);
 void            z52_menu_confirm_yes(struct z52_nav *n);
@@ -100,7 +102,22 @@ static inline void menu_bind_utf8(void *w, uint32_t slot) {
     z52_menu_bind_utf8(w, slot);
 }
 
-static void menu_store_utf8_ext(const char *s, uint32_t slot, uint32_t style) {
+static void store_utf8_sanitized_short(const char *s, uint32_t slot, uint32_t style, int is_zh) {
+    if (!is_zh) {
+        fw_text_store_utf8(s, slot, style);
+        return;
+    }
+    char tmp[Z52_UI_ROW_TEXT_CAP];
+    uint32_t n = 0u;
+    for (const char *p = s; *p != '\0' && n + 1u < sizeof(tmp); ++p) {
+        unsigned char c = (unsigned char)*p;
+        tmp[n++] = (c < 0x80u) ? (char)z52_ui_sanitize_zh_ascii_cp((uint32_t)c) : (char)c;
+    }
+    tmp[n] = '\0';
+    fw_text_store_utf8(tmp, slot, style);
+}
+
+static void menu_store_utf8_ext(const char *s, uint32_t slot, uint32_t style, int is_zh) {
     if (slot >= Z52_LIST_SUBTITLE && slot < Z52_LIST_SUBTITLE + Z52_UI_EXT_TEXT_SLOTS) {
         /* Let stock fw_text_store_utf8 initialize the style cache & descriptor +0x10,
          * then point the slot's UTF-16LE buffer to our 40-char ext_u16_buf. */
@@ -110,6 +127,9 @@ static void menu_store_utf8_ext(const char *s, uint32_t slot, uint32_t style) {
         const char *p = s;
         while (*p != '\0' && n < Z52_UI_EXT_TEXT_MAX_U16) {
             uint32_t cp = z52_ui_utf8_next(&p);
+            if (is_zh && cp < 0x80u) {
+                cp = z52_ui_sanitize_zh_ascii_cp(cp);
+            }
             dst[n++] = (cp <= 0xFFFFu) ? (uint16_t)cp : (uint16_t)'?';
         }
         dst[n] = 0u;
@@ -119,14 +139,15 @@ static void menu_store_utf8_ext(const char *s, uint32_t slot, uint32_t style) {
         *(volatile uint32_t *)(uintptr_t)(desc + 0u) = n;
         z52_mem_wmb();
     } else {
-        fw_text_store_utf8(s, slot, style);
+        store_utf8_sanitized_short(s, slot, style, is_zh);
     }
 }
 
 void z52_menu_set_label(const char *text, uint32_t slot) {
     const char *s = text ? text : "";
-    menu_store_utf8_ext(s, slot, FW_TEXT_STYLE_LABEL);
-    if (z52_ui_has_non_ascii(s)) {
+    int is_zh = z52_ui_has_non_ascii(s);
+    menu_store_utf8_ext(s, slot, FW_TEXT_STYLE_LABEL, is_zh);
+    if (is_zh) {
         apply_font_record(slot, 1u, FW_TEXT_STYLE_LABEL, FW_LANG_ZH, 0);
     } else {
         apply_font_record(slot, 0u, FW_TEXT_STYLE_LABEL, FW_LANG_EN, 0);
@@ -135,8 +156,9 @@ void z52_menu_set_label(const char *text, uint32_t slot) {
 
 void z52_menu_set_title(const char *text, uint32_t slot) {
     const char *s = text ? text : "";
-    menu_store_utf8_ext(s, slot, FW_TEXT_STYLE_TITLE);
-    if (z52_ui_has_non_ascii(s)) {
+    int is_zh = z52_ui_has_non_ascii(s);
+    menu_store_utf8_ext(s, slot, FW_TEXT_STYLE_TITLE, is_zh);
+    if (is_zh) {
         apply_font_record(slot, 3u, FW_TEXT_STYLE_TITLE, FW_LANG_ZH, 1);
     } else {
         apply_font_record(slot, 2u, FW_TEXT_STYLE_TITLE, FW_LANG_EN, 1);
@@ -147,8 +169,9 @@ void z52_menu_set_title(const char *text, uint32_t slot) {
  * cloned 0x46 with ZH face for CJK so values never collide with '>' chevron. */
 void z52_menu_set_value(const char *short_text, uint32_t slot) {
     const char *s = short_text ? short_text : "";
-    fw_text_store_utf8(s, slot, FW_TEXT_STYLE_VALUE);
-    if (z52_ui_has_non_ascii(s)) {
+    int is_zh = z52_ui_has_non_ascii(s);
+    store_utf8_sanitized_short(s, slot, FW_TEXT_STYLE_VALUE, is_zh);
+    if (is_zh) {
         apply_font_record(slot, 4u, FW_TEXT_STYLE_VALUE, FW_LANG_ZH, 1);
     }
 }
@@ -222,17 +245,56 @@ static int find_active_custom_item_in_domain(uint32_t sub_domain) {
 
 /* ---- Parent Menu Entry & Refresh Hooks ---- */
 
+/* Estimate rendered pixel width of a parent right-column value (style 0x46, 36px) */
+static uint32_t estimate_value_px(const char *s) {
+    if (!s) return 0u;
+    uint32_t w = 0u;
+    const char *p = s;
+    while (*p != '\0') {
+        uint32_t cp = z52_ui_utf8_next(&p);
+        if (cp >= 0x80u) {
+            w += 32u;
+        } else if (cp >= 'A' && cp <= 'Z') {
+            w += 20u;
+        } else if (cp == ' ') {
+            w += 10u;
+        } else {
+            w += 16u;
+        }
+    }
+    return w;
+}
+
+/* Prevent wide right-column values (e.g. "CONFLICT" ~150px) from overflowing Nikon's
+ * centered 110px 0x4B19 slot [498..608] onto the independent '>' chevron 0x4B1A [612..624]:
+ * right-alignment anchors at x1=608 (4px before '>') and expands leftward past x0 without clip,
+ * while persisting across post-entry fw_menu_layout_rows and scroll rebuilds. */
+static void fit_parent_value_widget(void *val_w, const char *val_txt) {
+    if (!val_w) {
+        return;
+    }
+    uint32_t est_w = estimate_value_px(val_txt);
+    fw_widget_set_align(val_w, (est_w > 104u) ? FW_WIDGET_ALIGN_RIGHT : FW_WIDGET_ALIGN_CENTER);
+}
+
 static void bind_target_rows(void *window, uint32_t target, int do_refresh) {
     if (do_refresh) {
         z52_menu_refresh_all_texts();
     }
+    uint32_t lang = z52_ui_effective_lang();
+    z52_ui_shared_ram_t *r = z52_ui_ram();
     for (uint32_t i = 0u; i < Z52_MENU_ITEM_COUNT; i++) {
         const z52_menu_entry_t *entry = &k_z52_menu_entries[i];
         if (entry->target != target) {
             continue;
         }
+        void *row_w = fw_widget_find(entry->parent_item_id, (uint8_t *)window + 0x18);
         void *val_w = fw_row_value(window, entry->parent_item_id, FW_MENU_VALUE_WIDGET);
         if (val_w) {
+            const char *val_txt = entry->format_parent_value
+                ? entry->format_parent_value(entry->page_ctx, lang, r->value_buf, sizeof(r->value_buf))
+                : "";
+            fit_parent_value_widget(val_w, val_txt);
             menu_bind_utf8(val_w, entry->value_slot);
         }
         if (target == Z52_MENU_TARGET_CUSTOM) {
@@ -241,7 +303,6 @@ static void bind_target_rows(void *window, uint32_t target, int do_refresh) {
                 fw_widget_show(badge_w, 0u);
             }
         }
-        void *row_w = fw_widget_find(entry->parent_item_id, (uint8_t *)window + 0x18);
         if (row_w) {
             menu_bind_utf8(row_w, entry->label_slot);
             fw_widget_set_enabled(row_w, 1u);
@@ -317,6 +378,10 @@ static uint32_t step_enabled_row(
     return find_first_enabled_row(snap, visible);
 }
 
+static inline int entry_is_dynamic_rows(const z52_menu_entry_t *entry) {
+    return (entry->has_subtitle == 1u) || (entry->has_subtitle == 2u && entry->capacity > 6u);
+}
+
 static void render_view_snapshot(void *window, const z52_menu_entry_t *entry, const z52_ui_view_snapshot_t *snap, int is_entry) {
     z52_ui_shared_ram_t *r = z52_ui_ram();
     uint64_t page = k_sub_page_va[entry->sub_domain];
@@ -356,7 +421,7 @@ static void render_view_snapshot(void *window, const z52_menu_entry_t *entry, co
     const z52_view_stack_t *vs = z52_ui_view_stack();
     const z52_view_frame_t *top = z52_view_current(vs);
     for (uint32_t i = 0u; i < entry->capacity; i++) {
-        if (entry->has_subtitle == 1u) {
+        if (entry_is_dynamic_rows(entry)) {
             fw_hide_row(window, i, (i >= visible) ? 1u : 0u);
         }
         if (i >= visible) {
@@ -452,7 +517,7 @@ static uint64_t z52_menu_sub_entry_domain(
     }
     const void *elements = select_sub_elements(entry->has_subtitle);
     uint16_t clamped_rows = (snap.row_count <= entry->capacity) ? snap.row_count : (uint16_t)entry->capacity;
-    uint16_t init_count = (entry->has_subtitle == 1u) ? (uint16_t)entry->capacity : clamped_rows;
+    uint16_t init_count = entry_is_dynamic_rows(entry) ? (uint16_t)entry->capacity : clamped_rows;
     set_sub_descriptor_for(
         entry->sub_domain,
         (uint64_t)(uintptr_t)elements,
@@ -528,7 +593,7 @@ static void z52_menu_open_custom(uint32_t item_idx) {
 
     const void *elements = select_sub_elements(entry->has_subtitle);
     uint16_t clamped_rows = (snap.row_count <= entry->capacity) ? snap.row_count : (uint16_t)entry->capacity;
-    uint16_t init_count = (entry->has_subtitle == 1u) ? (uint16_t)entry->capacity : clamped_rows;
+    uint16_t init_count = entry_is_dynamic_rows(entry) ? (uint16_t)entry->capacity : clamped_rows;
     set_sub_descriptor_for(
         entry->sub_domain,
         (uint64_t)(uintptr_t)elements,
@@ -819,12 +884,17 @@ static void z52_menu_panel_move(struct z52_nav *n, int dir) {
     if (!resolve_active_panel(n, &entry, &vs, &snap, &visible, &cur) || visible == 0u) {
         return;
     }
+    if (vs->edit.mode == Z52_VIEW_EDIT_NUMBER) {
+        /* Lock focus on the actively edited row until user presses OK. */
+        return;
+    }
     uint32_t next = step_enabled_row(&snap, visible, cur, dir);
     int cur_ok = (cur < visible) && (!snap.is_row_disabled || !snap.is_row_disabled(cur, snap.row_ctx));
     if (next == cur && cur_ok) {
         return;
     }
     vs->frames[vs->depth - 1u].row = (uint16_t)next;
+    (void)z52_widget_build_top_snapshot(vs, z52_ui_ram()->active_lang, entry->page_ctx, &snap);
     snap.cursor = (uint16_t)next;
     redraw_active_subpage(n->window, entry, &snap);
 }
@@ -837,7 +907,7 @@ void z52_menu_panel_down_custom(struct z52_nav *n) {
     z52_menu_panel_move(n, 1);
 }
 
-void z52_menu_panel_ok_custom(struct z52_nav *n) {
+void z52_menu_panel_left_custom(struct z52_nav *n) {
     const z52_menu_entry_t *entry = (const z52_menu_entry_t *)0;
     z52_view_stack_t *vs = (z52_view_stack_t *)0;
     z52_ui_view_snapshot_t snap;
@@ -846,16 +916,45 @@ void z52_menu_panel_ok_custom(struct z52_nav *n) {
         fw_menu_goto_page(0x6E3u);
         return;
     }
+    if (vs->edit.mode == Z52_VIEW_EDIT_NUMBER || vs->depth > 1u) {
+        dispatch_subpage_fw_event(n, Z52_FW_EVT_LEFT, 0);
+        return;
+    }
+    /* Browse mode at panel root: LEFT consistently returns to parent menu across all pages. */
+    fw_menu_goto_page(0x6E3u);
+}
+
+static void z52_menu_panel_activate(struct z52_nav *n, uint32_t fw_evt) {
+    const z52_menu_entry_t *entry = (const z52_menu_entry_t *)0;
+    z52_view_stack_t *vs = (z52_view_stack_t *)0;
+    z52_ui_view_snapshot_t snap;
+    uint32_t visible = 0u, row = 0u;
+    if (!resolve_active_panel(n, &entry, &vs, &snap, &visible, &row)) {
+        return;
+    }
+    if (vs->edit.mode == Z52_VIEW_EDIT_NUMBER) {
+        dispatch_subpage_fw_event(n, fw_evt, 0);
+        return;
+    }
     if (visible > 0u && row < visible && snap.is_row_disabled &&
         snap.is_row_disabled(row, snap.row_ctx)) {
         /* Disabled row tapped or OK'd: stay on panel and snap highlight to an enabled row. */
         uint32_t fb = find_first_enabled_row(&snap, visible);
         vs->frames[vs->depth - 1u].row = (uint16_t)fb;
+        (void)z52_widget_build_top_snapshot(vs, z52_ui_ram()->active_lang, entry->page_ctx, &snap);
         snap.cursor = (uint16_t)fb;
         redraw_active_subpage(n->window, entry, &snap);
         return;
     }
-    fw_menu_goto_page(0x6E3u);
+    dispatch_subpage_fw_event(n, fw_evt, 0);
+}
+
+void z52_menu_panel_right_custom(struct z52_nav *n) {
+    z52_menu_panel_activate(n, Z52_FW_EVT_RIGHT);
+}
+
+void z52_menu_panel_ok_custom(struct z52_nav *n) {
+    z52_menu_panel_activate(n, Z52_FW_EVT_OK);
 }
 
 int z52_menu_query_row_bar(uint32_t row, z52_ui_row_bar_t *out) {
