@@ -41,6 +41,10 @@ C1.20 在 0x40FE6AB8 调用 0x40D6F958 保存设置。槽 62 为通用挂点。�
 
 ### MP4 代理的限制与验证方法
 
+在仓库根目录运行 `python tools/check_opengate_proxy.py sample.MP4`，可一次传入多个文件。工具只读 MP4 容器，跳过媒体数据。它检查视频轨道尺寸、像素比例框以及 C1.20 的已知 SPS 模板。其他模板标为 unknown，不推断其比例。
+
+在 v1.1.0 开发基线上检查了 45 对 Z5 II 素材。NEV 文件头均为 NRAW 6060×4040，MP4 样本描述及轨道尺寸均为 1920×1080，未发现 pasp，均命中 27:32 模板，计算显示比例为 3:2。仅核对元数据，未验证同帧视野或机内播放窗口。下一步对照普通 16:9 与 OpenGate 的播放显示矩形，保留解码缓冲区尺寸和实况照片的回放重定向逻辑。
+
 **当前只修正 H.264 代理的显示比例（SPS SAR `27:32` → DAR `3:2`），编码仍为 `1920×1080`，代理是否保留完整 3:2 上下视野尚未实机确认。** 写入点 `0x40CF0174`（模板 30/25/24p、长度 24 B，仅 OpenGate 替换，保留 PPS 与时间戳，`proxy_fixes` 仅计数）。参考 [open_gate_rec.c](https://github.com/RdWing/z63patch/blob/bf6874f/native/arm_time/groups/open_gate_rec.c#L228-L261)。
 
 **实机验收**：用同次录制的 NEV 与 MP4 对齐同一帧（4K 与 6K OpenGate 各一），检查编码尺寸、SAR/DAR、四边视野和中心圆形比例。后续原生 3:2 方形像素代理与 H.265 OpenGate 研究须遵守 [Loader 功能边界](../../AGENTS.md#安全兼容性与档案隔离)。
