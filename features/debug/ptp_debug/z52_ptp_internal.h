@@ -56,8 +56,11 @@ typedef struct z52_ptp_snap_state {
     uint32_t language_id;
     uint32_t color_attr;
     uint32_t alpha_attr;
+    uint32_t out_mode;
     uint32_t out_lut;
     uint32_t direct_ctrl;
+    uint32_t direct_fmt;
+    uint32_t l0_layer_req;
     uint32_t state_flags;
     uint32_t req_flags;
     uint64_t color_pa;

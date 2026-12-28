@@ -70,7 +70,8 @@ class _DummyFeature(Feature):
     def png_overrides(self) -> tuple[PngOverride, ...]:
         return self._overrides
 
-    def hooks(self) -> list[HookSpec]:
+    def hooks(self, target: object = None) -> list[HookSpec]:
+        _ = target
         return list(self._hooks)
 
 

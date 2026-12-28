@@ -72,10 +72,14 @@ _Static_assert(sizeof(fw_ptp_desc_t) == 64u, "fw_ptp_desc_t must be 64 bytes");
 /* Disassembly-verified from fw_language (0x40338F84): ldr w0, [0x0A03058E28]; ret */
 #define FW_UI_LANG_VA             0x0A03058E28ULL
 
-/* Display Units: 0 = EVF (FW_DISP0_BASE 0x15480000), 1 = LCD (FW_DISP1_BASE 0x15484000).
- * V1 screenshot strictly allows verified LCD (unit 1) Format 6 static menu surfaces only. */
+/* Display Units on Z5 II C1.20 (P-DBG-04 hardware verified):
+ *   unit 0 (FW_DISP0_BASE 0x15480000): unused/off on Z5 II.
+ *   unit 1 (FW_DISP1_BASE 0x15484000): shared by LCD (out_mode=0, 1024x682, disp_va_state=2)
+ *                                      and EVF (out_mode=1, 1280x960, disp_va_state=3).
+ * V1 screenshot strictly allows verified LCD (unit 1, out_mode=0) Format 6 Normal NC (0x44) static menu surfaces. */
 #define FW_DISP_UNIT_COUNT               2u
 #define FW_DISP_VERIFIED_SCREENSHOT_UNIT 1u
+#define FW_DISP_VERIFIED_NC_MAIR_ATTR    0x44u
 #define FW_DISP_BUS_ALIAS_SHIFT          34u
 #define FW_DISP_BUS_ALIAS_TAG            3ULL
 #define FW_DISP_BUS_ALIAS_OFFSET         0x400000000ULL

@@ -127,7 +127,6 @@ from .screenshot import (
 )
 from .gdb_stub import GdbRspSession, serve_gdb_stub
 from .sd import (
-    DEFAULT_SD_STAGING_VA,
     SdCardError,
     SdCardFs,
     SdSlotsInfo,
@@ -156,7 +155,6 @@ from .transport import (
 from .wpd_bridge import WslWpdTransport
 
 __all__ = [
-    "DEFAULT_SD_STAGING_VA",
     "FXP2_CAP_DISP_DIAG",
     "FXP2_CAP_FS_LIST",
     "FXP2_CAP_FS_STREAM",

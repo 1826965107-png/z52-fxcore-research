@@ -188,11 +188,7 @@ def main(argv: list[str] | None = None) -> int:
             # Mode 2: Batch -c or direct one-liner pass-through to Z52PtpShell
             batch = list(args.command)
             if rest and not (len(rest) == 1 and rest[0] == "shell"):
-                # Strip legacy `--confirm-write` / `--confirm-call` flags if passed
-                filtered = [t for t in rest if t not in ("--confirm-write", "--confirm-call")]
-                if filtered and filtered[0] == "sd" and len(filtered) >= 2:
-                    filtered = filtered[1:]
-                batch.append(" ".join(shlex.quote(t) for t in filtered))
+                batch.append(" ".join(shlex.quote(t) for t in rest))
 
             if batch:
                 return shell.run_commands(batch, fail_fast=not args.keep_going)

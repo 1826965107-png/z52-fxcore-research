@@ -489,7 +489,8 @@ class Feature:
     def lv_requests(self) -> tuple[LvPipeRequest, ...] | list[LvPipeRequest]:
         return ()
 
-    def hooks(self) -> list[HookSpec]:
+    def hooks(self, target: TargetProfile | None = None) -> list[HookSpec]:
+        _ = target
         return []
 
     def generate_headers(self, ctx: BuildContext) -> None:

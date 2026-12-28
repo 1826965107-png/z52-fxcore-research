@@ -1177,6 +1177,105 @@ class TestPhase0RecursivePageTreeAndStaticPatchExt(unittest.TestCase):
             self.assertIn(f"{Z52_C120_PROFILE.budgets.patch_ext_ram_va:#x}ULL", disp_src)
             self.assertIn("z52_gate_early_reset_trampoline(warm_resume);", disp_src)
 
+    def test_patch_ext_1mib_window_sd_staging_guard_and_unwired_menu_gen_fail_fast(self) -> None:
+        from z52patch.builder import RamAllocator
+        from z52patch.image import Image
+        from z52patch.wl_patch import WL_HEADER_STRUCT, emit_wl_entry_source, pack_wl_patch, validate_wl_patch
+
+        b = Z52_C120_PROFILE.budgets
+        self.assertEqual(b.patch_ext_ram_size, 1024 * 1024)
+        self.assertEqual(b.patch_ext_feature_ram_bytes, 512 * 1024)
+        self.assertEqual((b.patch_ext_ram_va, b.patch_ext_ram_limit_va), (0x0A16480000, 0x0A16500000))
+        self.assertEqual((b.sd_staging_ram_va, b.sd_staging_ram_size), (0x0A16500000, 512 * 1024))
+        self.assertEqual(b.effective_wl_code_max, 1_572_864)
+        self.assertEqual(b.static_code_limit_va, 0x40A80000)
+
+        # Exact 1,572,864 B (64 B header + 1,572,800 B code) accepted; +4 B aligned rejected
+        max_code_fit = b.effective_wl_code_max - WL_HEADER_STRUCT.size
+        exact_blob = pack_wl_patch(
+            b"\xc0\x03\x5f\xd6" * (max_code_fit // 4),
+            entry_va=b.wl_load_va,
+            loader_id=0x12345678,
+            code_max=b.effective_wl_code_max,
+        )
+        self.assertEqual(len(exact_blob), 1_572_864)
+        hdr_ok = validate_wl_patch(
+            exact_blob,
+            expected_loader_id=0x12345678,
+            max_code_size=b.effective_wl_code_max,
+            max_file_size=b.effective_wl_code_max,
+        )
+        self.assertEqual(hdr_ok.code_size, max_code_fit)
+        with self.assertRaisesRegex(ValueError, "exceeds"):
+            pack_wl_patch(
+                b"\xc0\x03\x5f\xd6" * ((max_code_fit // 4) + 1),
+                entry_va=b.wl_load_va,
+                loader_id=0x12345678,
+                code_max=b.effective_wl_code_max,
+            )
+
+        # Spillover into patch_ext and strict rejection before 512 KiB SD staging window (0x0A16500000)
+        ra = RamAllocator.from_target(Z52_C120_PROFILE, allow_ext=True, allow_patch_ext=True)
+        ra.reserve("fill_pri", 50 * 1024)
+        ra.reserve("fill_ext", 110 * 1024)
+        self.assertEqual(ra.reserve("big_buf", 256 * 1024), 0x0A16480000)
+        with self.assertRaisesRegex(ValueError, "Patch-Extended .* RAM exhausted"):
+            ra.reserve("encroach_sd", 256 * 1024 + 64)
+
+        # Dynamic wl_patch_init zeroes patch_ext before hook registration and init_fns
+        src_z, _ = emit_wl_entry_source(
+            tick_fns=(),
+            hook_regs=[(53, 0, "fn_a")],
+            init_fns=("fn_init",),
+            zero_ram_ranges=[(0x0A16480000, 0x10000)],
+        )
+        self.assertLess(src_z.index("0xa16480000ULL"), src_z.index("register_hook"))
+        self.assertLess(src_z.index("dsb ish"), src_z.index("fn_init()"))
+
+        # Unwired C3/C5 schema widgets must fail fast with NotImplementedError in menu_gen (never emit &None.base or misalign zip)
+        if STOCK_MAIN_BI.is_file():
+            img = Image(STOCK_MAIN_BI.read_bytes()[:-2])
+            fp_spec = PageSpec(
+                id="fp_unwired",
+                title=Text("文件", "Files"),
+                widget=FilePickerWidget(on_pick_fn="fp_pick"),
+                target="photo",
+                after_stock_row=2,
+            )
+            decl_sub_spec = PageSpec(
+                id="decl_sub_unwired",
+                title=Text("设置", "Panel"),
+                subpages=(
+                    SubPageSpec(
+                        id="sub1",
+                        title=Text("子页", "Sub"),
+                        widget=ToggleWidget((Text("关", "OFF"), Text("开", "ON")), "g0", "p0"),
+                    ),
+                ),
+                widget=PanelWidget(
+                    rows=(PanelRowSpec(id="r0", label=Text("入口", "Go"), kind="subpage", sub_page="sub1"),),
+                    get_fn="pg",
+                    short_options=(Text("关", "OFF"),),
+                ),
+                target="photo",
+                after_stock_row=2,
+            )
+            with tempfile.TemporaryDirectory() as td:
+                out_h = Path(td) / "z52_menu_gen.h"
+                with self.assertRaises(NotImplementedError):
+                    generate_menu_tables_header(img, [fp_spec], out_h, target=Z52_C120_PROFILE)
+                with self.assertRaises(NotImplementedError):
+                    generate_menu_tables_header(img, [decl_sub_spec], out_h, target=Z52_C120_PROFILE)
+
+        # Verify layout.toml SSOT generates z52_memory_map_gen.h macros matching TargetBudgets
+        from z52patch.builder import write_memory_map_header
+
+        with tempfile.TemporaryDirectory() as td:
+            mm_txt = write_memory_map_header(Z52_C120_PROFILE, Path(td) / "z52_memory_map_gen.h").read_text(encoding="utf-8")
+            self.assertIn(f"#define Z52_MM_PATCH_EXT_RAM_VA       {b.patch_ext_ram_va:#x}ULL", mm_txt)
+            self.assertIn(f"#define Z52_MM_PATCH_EXT_RAM_SIZE     {b.patch_ext_ram_size:#x}u", mm_txt)
+            self.assertIn(f"#define Z52_MM_WL_EFFECTIVE_CODE_MAX  {b.effective_wl_code_max:#x}u", mm_txt)
+
 
 if __name__ == "__main__":
     unittest.main()

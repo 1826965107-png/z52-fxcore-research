@@ -3,9 +3,10 @@ name: z52-debug
 description: >-
   Workflow and safety runbook for Nikon Z5 II `--profile debug` USB/PTP debugging,
   observability, and live patch deployment via `tools/z52_ptp.py`. Use this skill
-  when pushing `WL.PATCH` to a real camera (`push-patch`), inspecting logs/crashes/tasks,
-  attaching hotprobes/hardware breakpoints/watchpoints, running `gdb-stub`, or
-  running QEMU USB/IP debug E2E (`qemu_ptp_e2e.py`, `qemu_observer_e2e.py`).
+  when pushing `WL.PATCH` to a real camera (`push-patch`), capturing static LCD menu
+  screenshots (`screenshot`), running display/RTOS whitelist diagnostics (`disp`, `rtos`),
+  inspecting logs/crashes/tasks, attaching hotprobes/hardware breakpoints/watchpoints,
+  running `gdb-stub`, or running QEMU USB/IP debug E2E (`qemu_ptp_e2e.py`, `qemu_observer_e2e.py`).
 ---
 
 # Z5 II Debug & PTP Runbook (`--profile debug`)
@@ -75,7 +76,17 @@ ptp=(python3 tools/z52_ptp.py --ssh "ssh host python3 tools/z52_ptp.py --usb --s
   "${ptp[@]}" gdb-stub --port 2345
   ```
 
-### D. 无头 QEMU USB/IP 端到端回归
+### D. 显示诊断、静态菜单截图与 RTOS 白名单
+
+- **只读显示与菜单栈快照**（免解锁）：`disp [--json]`（Z5 II 的 LCD `out_mode=0` 与 EVF `out_mode=1` 共用 `DISP1`，见 `docs/PITFALLS.md` `P-DBG-04`）。
+- **静态菜单 `screenshot` V1**：
+  ```bash
+  "${ptp[@]}" screenshot /tmp/menu.png --meta /tmp/menu.json
+  ```
+  仅开放已验证 LCD（`DISP1 out_mode=0` Format 6 `YYUV+A8`）静态菜单，三重 CRC32 防撕裂，拒绝 LiveView/EVF 且坏帧绝不写盘；采集期间经 `stage_owner` 借用单槽暂存区与 SD 流互斥（忙返 `ERR_BUSY`，断线/取消自动释放）。
+- **审计 `rtos` 白名单**：`rtos <list|disp|ref-tsk <tid>|imb [start] [count]|sd|props> [--json]`（`list`/`disp` 只读免解锁；原生调用项由宿主自动解锁并即时复锁，禁任意字符串透传）。
+
+### E. 无头 QEMU USB/IP 端到端回归
 
 改动 `ptp_debug` / `observer` / `tools/ptp/` 后必跑：
 

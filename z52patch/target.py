@@ -115,7 +115,6 @@ class TargetBudgets:
     stock_vbar_va: int = 0
     face2_va: int = 0
     face2_size: int = 0
-    panel_guard_va: int = 0
     view_stack_max_depth: int = 8
     ui_pool_size: int = 65536
     ui_pool_page_arena_size: int = 32768

@@ -49,6 +49,10 @@ static void ptp_refresh_gate(z52_ptp_debug_ram_t *st) {
     if (active == 0u) {
         __atomic_store_n(&st->write_unlocked, 0u, __ATOMIC_RELEASE);
         __atomic_store_n(&st->write_unlock_session, 0u, __ATOMIC_RELEASE);
+        if (was_active != 0u ||
+            __atomic_load_n(&st->req_state, __ATOMIC_ACQUIRE) != Z52_PTP_REQ_IDLE) {
+            z52_ptp_cancel_mailbox_safe(st);
+        }
         if (st->fs_fd >= 0) {
             __atomic_store_n(&st->fs_close_pending, 1u, __ATOMIC_RELEASE);
         }
@@ -350,10 +354,12 @@ void z52_ptp_poll(void) {
 }
 
 static int z52_ptp_has_immediate_work(const z52_ptp_debug_ram_t *st) {
-    if (__atomic_load_n(&st->req_state, __ATOMIC_ACQUIRE) == Z52_PTP_REQ_PENDING) return 1;
+    uint32_t rq = __atomic_load_n(&st->req_state, __ATOMIC_ACQUIRE);
+    if (rq == Z52_PTP_REQ_PENDING) return 1;
     if (__atomic_load_n(&st->wp_disarm_pending, __ATOMIC_ACQUIRE) != 0u) return 1;
     if (__atomic_load_n(&st->fs_close_pending, __ATOMIC_ACQUIRE) != 0u) return 1;
-    if (__atomic_load_n(&st->snap_release_pending, __ATOMIC_ACQUIRE) != 0u) return 1;
+    if (__atomic_load_n(&st->snap_release_pending, __ATOMIC_ACQUIRE) != 0u &&
+        rq != Z52_PTP_REQ_READY) return 1;
     if (z52_ptp_fs_pipe_has_work(st)) return 1;
     if (z52_ptp_fs_can_prefetch(st)) return 1;
     return 0;

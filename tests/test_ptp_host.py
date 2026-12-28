@@ -9,7 +9,6 @@ import zlib
 from pathlib import Path
 
 from tools.ptp import (
-    DEFAULT_SD_STAGING_VA,
     FXP2_CAP_FS_LIST,
     FXP2_CAP_FS_PIPELINE,
     FXP2_CAP_FS_STREAM,
@@ -430,7 +429,7 @@ class TestSdCardToolchain(unittest.TestCase):
         si = sd.slots()
         self.assertEqual(si.active_drive, "A")
         self.assertEqual(si.mounted_drives(), ("A",))
-        self.assertEqual(fake.translated_vas, [DEFAULT_SD_STAGING_VA])
+        self.assertEqual(fake.translated_vas, [sd.staging_va])
 
         # Non-8-byte-aligned multi-chunk payload (10,003 bytes) + atomic staging + in-camera CRC32
         payload = bytes((i * 37 + 11) & 0xFF for i in range(10003))
@@ -735,8 +734,15 @@ class TestStage1ScreenshotAndDiagHost(unittest.TestCase):
         )
 
         class _FakeSnapClient:
-            def __init__(self, *, fail_first: bool = False, end_cons: int = full_cons) -> None:
+            def __init__(
+                self,
+                *,
+                fail_first: bool = False,
+                corrupt_read_crc: bool = False,
+                end_cons: int = full_cons,
+            ) -> None:
                 self.fail_first = fail_first
+                self.corrupt_read_crc = corrupt_read_crc
                 self.end_cons = end_cons
                 self.begins = 0
                 self.aborts = 0
@@ -757,7 +763,8 @@ class TestStage1ScreenshotAndDiagHost(unittest.TestCase):
                     off = int(kw["offset"])
                     mlen = int(kw["max_len"])
                     piece = raw[off : off + mlen]
-                    return self._mk(op, active=True, chunk_off=off, chunk_len=len(piece), chunk_crc=zlib.crc32(piece) & 0xFFFFFFFF, cons=0), piece
+                    ccrc = (zlib.crc32(piece) ^ (0xFF if self.corrupt_read_crc else 0)) & 0xFFFFFFFF
+                    return self._mk(op, active=True, chunk_off=off, chunk_len=len(piece), chunk_crc=ccrc, cons=0), piece
                 if op == FXP2_SNAP_OP_END:
                     return self._mk(op, active=False, chunk_off=len(raw), chunk_len=0, chunk_crc=0, cons=self.end_cons), b""
                 if op == FXP2_SNAP_OP_ABORT:
@@ -779,12 +786,15 @@ class TestStage1ScreenshotAndDiagHost(unittest.TestCase):
         with tempfile.TemporaryDirectory() as td:
             out_png = Path(td) / "menu.png"
             out_meta = Path(td) / "menu.json"
-            cli = _FakeSnapClient(fail_first=True)
+            # Verify P-DBG-04: real EXPEED 7 steady l0_layer_req=3 (LAYER_REQ_ZERO=0) still passes consistency
+            hw_cons = full_cons & ~FXP2_SNAP_CONS_LAYER_REQ_ZERO
+            cli = _FakeSnapClient(fail_first=True, end_cons=hw_cons)
             res = capture_screenshot(cli, retries=2, chunk_size=10, out_png=out_png, out_meta=out_meta)  # type: ignore[arg-type]
             self.assertEqual(cli.begins, 2)
             self.assertEqual(res.meta["retries"], 1)
             self.assertEqual(res.meta["consistency"], "verified_static_menu")
             self.assertTrue(res.meta["baseline_eligible"])
+            self.assertFalse(res.meta["consistency_flags"]["layer_req_zero"])
             self.assertEqual(res.meta["target"], "z52_c120")
             self.assertEqual(res.meta["profile"], "debug")
             self.assertTrue(out_png.is_file() and out_meta.is_file())
@@ -795,6 +805,27 @@ class TestStage1ScreenshotAndDiagHost(unittest.TestCase):
             with self.assertRaises(ScreenshotError):
                 capture_screenshot(bad_cli, retries=1, out_png=bad_png)  # type: ignore[arg-type]
             self.assertFalse(bad_png.exists())
+
+            # Mid-READ CRC corruption MUST send ABORT to release staging slot and MUST NOT write output PNG
+            abort_png = Path(td) / "aborted.png"
+            mid_cli = _FakeSnapClient(corrupt_read_crc=True)
+            with self.assertRaises(ScreenshotError):
+                capture_screenshot(mid_cli, retries=1, out_png=abort_png)  # type: ignore[arg-type]
+            self.assertEqual(mid_cli.aborts, 1)
+            self.assertFalse(abort_png.exists())
+
+            # P-DBG-04 DispUnitInfo semantics: DISP0 off, DISP1 LCD vs EVF (out_mode=1, control=0x12), direct_fmt=0 inactive
+            from tools.ptp.proto import DispUnitInfo
+
+            u0 = DispUnitInfo(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (0, 0, 0), 0x100, 0x100, 0, 0)
+            u_lcd_menu = DispUnitInfo(1, 0x13, 0, 1024, 682, 0x101, 3, 0, 1024, 682, 6, 1, 3, 0, 1024, 682, 0, 0, 2048, 1024, (0, 0, 0), 0x44, 0x44, 0xA1, 0xA2)
+            u_evf_menu = DispUnitInfo(1, 0x12, 1, 1280, 960, 0x101, 3, 0, 1280, 960, 6, 1, 3, 0, 1280, 960, 0, 0, 2560, 1280, (0, 0, 0), 0x44, 0x44, 0xA1, 0xA2)
+            u_lv = DispUnitInfo(1, 0x13, 0, 1024, 682, 0x101, 3, 4, 1024, 682, 6, 1, 3, 0, 1024, 682, 0, 0, 2048, 1024, (0, 0, 0), 0x44, 0x44, 0xA1, 0xA2)
+            self.assertEqual(u0.name, "DISP0")
+            self.assertFalse(u0.running)
+            self.assertTrue(u_lcd_menu.name == "LCD" and u_lcd_menu.running and not u_lcd_menu.direct_active)
+            self.assertTrue(u_evf_menu.name == "EVF" and u_evf_menu.running and not u_evf_menu.direct_active)
+            self.assertTrue(u_lv.direct_active)
 
             # Translucent non-menu with --allow-non-menu -> static_reference_only (baseline_eligible=False)
             ref_cons = full_cons & ~(FXP2_SNAP_CONS_STATIC_MENU | FXP2_SNAP_CONS_DIRECT_INACTIVE | FXP2_SNAP_CONS_ALPHA_OPAQUE)

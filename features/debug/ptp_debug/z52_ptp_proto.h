@@ -486,7 +486,7 @@ _Static_assert(sizeof(fxp2_dbg_snap_hdr_t) == 16u, "fxp2_dbg_snap_hdr_t must be 
 #define FXP2_DISP_ATTR_FLASH            (1u << 10)
 
 typedef struct fxp2_disp_unit_info {
-    uint32_t unit_id;       /* +0x00: 0=EVF (DISP0), 1=LCD (DISP1) */
+    uint32_t unit_id;       /* +0x00: 0=DISP0 (unused on Z5 II), 1=DISP1 (LCD out_mode=0 / EVF out_mode=1) */
     uint32_t control;       /* +0x04: +0x1200 */
     uint32_t out_mode;      /* +0x08: +0x15CC & 1 */
     uint32_t out_w;         /* +0x0C */
@@ -519,7 +519,7 @@ _Static_assert(sizeof(fxp2_disp_unit_info_t) == 120u, "fxp2_disp_unit_info_t mus
 typedef struct fxp2_disp_info_resp {
     uint64_t cntpct_el0;       /* +0x00 */
     uint64_t cntfrq_el0;       /* +0x08 */
-    uint32_t disp_va_state;    /* +0x10: 0/1=LV, 2=Menu, 3=Playback */
+    uint32_t disp_va_state;    /* +0x10: 0/1=LV, 2=LCD Menu, 3=EVF Menu (playback via state_flags) */
     uint32_t va_variant;       /* +0x14: 0=LCD, 1=EVF */
     uint32_t shoot_mode;       /* +0x18: 0=Photo, 1=Video */
     uint32_t language_id;      /* +0x1C: 0=JP, 1=EN, 8=ZH, ... */

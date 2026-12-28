@@ -47,11 +47,18 @@ static int ptp_stage_try_acquire_snap(z52_ptp_debug_ram_t *st) {
         __atomic_load_n(&st->fs_rd_pre_busy, __ATOMIC_ACQUIRE) != 0u) {
         return 0;
     }
-    uint32_t none = Z52_PTP_STAGE_OWNER_NONE;
-    if (!__atomic_compare_exchange_n(
-            &st->stage_owner, &none, Z52_PTP_STAGE_OWNER_SNAP,
-            0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        return 0;
+    /* Reclaim an orphaned SNAP from an interrupted persistent-session client (e.g. --wpd)
+     * since ptp_snap_begin runs exclusively on the worker task (req_state == RUNNING). */
+    uint32_t cur = __atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE);
+    if (cur == Z52_PTP_STAGE_OWNER_SNAP) {
+        z52_mem_zero(&st->snap, sizeof(st->snap));
+    } else {
+        uint32_t none = Z52_PTP_STAGE_OWNER_NONE;
+        if (!__atomic_compare_exchange_n(
+                &st->stage_owner, &none, Z52_PTP_STAGE_OWNER_SNAP,
+                0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            return 0;
+        }
     }
     /* Re-verify no FS stream raced before claim */
     if (st->fs_fd >= 0 ||
@@ -138,7 +145,8 @@ static int ptp_validate_dram_pages(uint64_t pa, uint32_t len, uint32_t *out_attr
             first_attr = packed;
             have_first = 1;
         }
-        if (tr.fault != 0u || tr.is_device != 0u || tr.is_flash != 0u) {
+        if (tr.fault != 0u || tr.is_device != 0u || tr.is_flash != 0u ||
+            (tr.attr & 0xFFu) != FW_DISP_VERIFIED_NC_MAIR_ATTR || packed != first_attr) {
             if (out_attr) *out_attr = packed;
             return 0;
         }
@@ -253,8 +261,9 @@ static void ptp_read_disp_info(const z52_ptp_debug_ram_t *st, fxp2_disp_info_res
     if (z52_cam_is_playback_active()) out->state_flags |= FXP2_DISP_STATE_FLAG_PLAYBACK;
     if (z52_cam_is_hdr_disp())        out->state_flags |= FXP2_DISP_STATE_FLAG_HDR;
 
-    /* Safe walk of stock UI window stack matching tools/qemu_harness.py::menu_state() */
-    if (out->disp_va_state == 2u) {
+    /* Safe walk of stock UI window stack matching tools/qemu_harness.py::menu_state()
+     * (disp_va_state == 2 is LCD Menu; disp_va_state == 3 is EVF Menu on Z5 II C1.20). */
+    if (out->disp_va_state == 2u || out->disp_va_state == 3u) {
         uint64_t stack_va = *(const volatile uint64_t *)(uintptr_t)FW_UI_STACK_PTR_VA;
         if (ptp_sys_ram_ok(stack_va, 24u)) {
             const volatile uint32_t *hdr = (const volatile uint32_t *)(uintptr_t)stack_va;
@@ -354,10 +363,11 @@ static void ptp_fill_snap_resp(
 
 static int ptp_snap_desc_matches(const z52_ptp_snap_state_t *sn, const fxp2_disp_unit_info_t *u) {
     return ((u->control & 3u) == 3u &&
+            u->out_mode == sn->out_mode &&
             u->l0_format == sn->format &&
             u->l0_roien == 1u &&
             u->l1_roien == 0u &&
-            u->l0_layer_req == 0u &&
+            u->l0_layer_req == sn->l0_layer_req &&
             u->roi_w == sn->width &&
             u->roi_h == sn->height &&
             u->stride == sn->stride &&
@@ -439,7 +449,13 @@ static uint32_t ptp_snap_begin(
     }
 
     const fxp2_disp_unit_info_t *u = &info.units[unit];
+    /* On Z5 II C1.20 (P-DBG-04), LCD and EVF share DISP1 (unit 1):
+     *   LCD: out_mode=0, control=0x13 (bits[1:0]==3), 1024x682, disp_va_state=2
+     *   EVF: out_mode=1, control=0x12 (bits[1:0]==2), 1280x960, disp_va_state=3
+     * Also real EXPEED 7 steadily reads l0_layer_req==3 (never clears to 0 as in QEMU),
+     * so stability is verified via pre/mid/read/post descriptor match + triple-CRC32. */
     if ((u->control & 3u) != 3u ||
+        u->out_mode != 0u ||
         u->l0_format != 6u ||
         u->l0_roien != 1u ||
         u->l1_roien != 0u ||
@@ -448,10 +464,6 @@ static uint32_t ptp_snap_begin(
         (u->csc[0] | u->csc[1] | u->csc[2]) == 0u) {
         z52_ptp_snap_abort_active(st);
         return FXP2_ST_ERR_UNSUPPORTED;
-    }
-    if (u->l0_layer_req != 0u) {
-        z52_ptp_snap_abort_active(st);
-        return FXP2_ST_ERR_CHANGED;
     }
     if ((req->flags & FXP2_SNAP_FLAG_ALLOW_NON_MENU) == 0u) {
         if (info.disp_va_state != 2u || (info.state_flags & FXP2_DISP_STATE_FLAG_MENU_VALID) == 0u) {
@@ -529,8 +541,11 @@ static uint32_t ptp_snap_begin(
     sn->language_id      = info.language_id;
     sn->color_attr       = cattr;
     sn->alpha_attr       = aattr;
+    sn->out_mode         = u->out_mode;
     sn->out_lut          = u->out_lut;
     sn->direct_ctrl      = u->direct_ctrl;
+    sn->direct_fmt       = u->direct_fmt;
+    sn->l0_layer_req     = u->l0_layer_req;
     sn->state_flags      = info.state_flags;
     sn->req_flags        = req->flags;
     sn->color_pa         = u->color_pa;
@@ -549,11 +564,14 @@ static uint32_t ptp_snap_begin(
         return FXP2_ST_ERR_CHANGED;
     }
 
-    uint32_t cons = FXP2_SNAP_CONS_DESC_STABLE | FXP2_SNAP_CONS_MENU_STABLE | FXP2_SNAP_CONS_LAYER_REQ_ZERO;
+    uint32_t cons = FXP2_SNAP_CONS_DESC_STABLE | FXP2_SNAP_CONS_MENU_STABLE;
+    if (sn->l0_layer_req == 0u) {
+        cons |= FXP2_SNAP_CONS_LAYER_REQ_ZERO;
+    }
     if (sn->disp_va_state == 2u && (sn->state_flags & FXP2_DISP_STATE_FLAG_MENU_VALID) != 0u) {
         cons |= FXP2_SNAP_CONS_STATIC_MENU;
     }
-    if ((sn->direct_ctrl & 3u) != 3u) {
+    if ((sn->direct_ctrl & 3u) != 3u || sn->direct_fmt == 0u) {
         cons |= FXP2_SNAP_CONS_DIRECT_INACTIVE;
     }
     if (sn->alpha_min == 0xFFu) {
@@ -658,7 +676,10 @@ static uint32_t ptp_snap_end(
     uint32_t cons = 0u;
     if (ptp_snap_desc_matches(sn, &after1.units[sn->unit]) &&
         ptp_snap_desc_matches(sn, &after2.units[sn->unit])) {
-        cons |= FXP2_SNAP_CONS_DESC_STABLE | FXP2_SNAP_CONS_LAYER_REQ_ZERO;
+        cons |= FXP2_SNAP_CONS_DESC_STABLE;
+        if (sn->l0_layer_req == 0u) {
+            cons |= FXP2_SNAP_CONS_LAYER_REQ_ZERO;
+        }
     }
     if (ptp_snap_menu_matches(sn, &after1) && ptp_snap_menu_matches(sn, &after2)) {
         cons |= FXP2_SNAP_CONS_MENU_STABLE;
@@ -672,7 +693,8 @@ static uint32_t ptp_snap_end(
     if (sn->disp_va_state == 2u && (sn->state_flags & FXP2_DISP_STATE_FLAG_MENU_VALID) != 0u) {
         cons |= FXP2_SNAP_CONS_STATIC_MENU;
     }
-    if ((sn->direct_ctrl & 3u) != 3u && (after2.units[sn->unit].direct_ctrl & 3u) != 3u) {
+    if (((sn->direct_ctrl & 3u) != 3u || sn->direct_fmt == 0u) &&
+        ((after2.units[sn->unit].direct_ctrl & 3u) != 3u || after2.units[sn->unit].direct_fmt == 0u)) {
         cons |= FXP2_SNAP_CONS_DIRECT_INACTIVE;
     }
     if (sn->alpha_min == 0xFFu) {

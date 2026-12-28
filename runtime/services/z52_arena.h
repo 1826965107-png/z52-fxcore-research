@@ -19,7 +19,8 @@
 #include "z52_mem.h"
 
 #define Z52_ARENA_MAGIC      0x41524E31u /* "ARN1" */
-#define Z52_ARENA_MARK_MAGIC 0x4D524B31u /* "MRK1" */
+#define Z52_ARENA_MARK_TAG   0x4D524B00u /* "MRK\0" | depth */
+#define Z52_ARENA_MAX_SCOPES 16u         /* >= view_stack_max_depth (8) + nested scratch marks */
 
 enum z52_arena_err {
     Z52_ARENA_OK        =  0,
@@ -27,6 +28,7 @@ enum z52_arena_err {
     Z52_ARENA_ERR_OOM   = -2,
     Z52_ARENA_ERR_OWNER = -3,
     Z52_ARENA_ERR_STALE = -4,
+    Z52_ARENA_ERR_DEPTH = -5,
 };
 
 typedef struct z52_arena {
@@ -34,23 +36,29 @@ typedef struct z52_arena {
     uint32_t capacity;
     uint32_t used;
     uint32_t peak;
-    uint32_t epoch;
+    uint32_t scope_depth;
     uint32_t fail_count;
     uint32_t alloc_count;
     uint32_t magic;
     uint32_t _pad;
+    uint64_t next_scope;
+    uint64_t active_scopes[Z52_ARENA_MAX_SCOPES];
 } z52_arena_t;
 
 typedef struct z52_arena_mark {
+    uint64_t scope_id;
     const z52_arena_t *owner;
     uint32_t offset;
-    uint32_t epoch;
-    uint32_t magic;
-    uint32_t _pad;
+    uint32_t depth_magic;
 } z52_arena_mark_t;
 
-_Static_assert(sizeof(z52_arena_t) == 40u, "z52_arena_t layout size");
-_Static_assert(sizeof(z52_arena_mark_t) == 24u, "z52_arena_mark_t layout size");
+#if UINTPTR_MAX == UINT64_MAX
+_Static_assert(sizeof(z52_arena_t) == 176u, "z52_arena_t LP64 layout size");
+_Static_assert(sizeof(z52_arena_mark_t) == 24u, "z52_arena_mark_t LP64 layout size");
+#else
+_Static_assert(sizeof(z52_arena_t) <= 176u, "z52_arena_t ILP32 layout bound");
+_Static_assert(sizeof(z52_arena_mark_t) <= 24u, "z52_arena_mark_t ILP32 layout bound");
+#endif
 
 static inline int z52_arena_is_valid(const z52_arena_t *arena) {
     return (arena != NULL &&
@@ -58,7 +66,8 @@ static inline int z52_arena_is_valid(const z52_arena_t *arena) {
             arena->base != NULL &&
             arena->capacity > 0u &&
             arena->used <= arena->capacity &&
-            arena->epoch != 0u);
+            arena->scope_depth <= Z52_ARENA_MAX_SCOPES &&
+            arena->next_scope != 0ULL);
 }
 
 static inline int z52_arena_init(z52_arena_t *arena, void *buf, uint32_t capacity) {
@@ -68,14 +77,11 @@ static inline int z52_arena_init(z52_arena_t *arena, void *buf, uint32_t capacit
         }
         return Z52_ARENA_ERR_ARG;
     }
-    arena->base        = (uint8_t *)buf;
-    arena->capacity    = capacity;
-    arena->used        = 0u;
-    arena->peak        = 0u;
-    arena->epoch       = 1u;
-    arena->fail_count  = 0u;
-    arena->alloc_count = 0u;
-    arena->magic       = Z52_ARENA_MAGIC;
+    z52_mem_zero(arena, sizeof(*arena));
+    arena->base       = (uint8_t *)buf;
+    arena->capacity   = capacity;
+    arena->next_scope = 1ULL;
+    arena->magic      = Z52_ARENA_MAGIC;
     return Z52_ARENA_OK;
 }
 
@@ -113,7 +119,7 @@ static inline void *z52_arena_alloc_zero(z52_arena_t *arena, uint32_t size, uint
     return p;
 }
 
-static inline int z52_arena_mark(const z52_arena_t *arena, z52_arena_mark_t *out_mark) {
+static inline int z52_arena_mark(z52_arena_t *arena, z52_arena_mark_t *out_mark) {
     if (!out_mark) {
         return Z52_ARENA_ERR_ARG;
     }
@@ -121,11 +127,19 @@ static inline int z52_arena_mark(const z52_arena_t *arena, z52_arena_mark_t *out
         z52_mem_zero(out_mark, sizeof(*out_mark));
         return Z52_ARENA_ERR_STALE;
     }
-    out_mark->owner  = arena;
-    out_mark->offset = arena->used;
-    out_mark->epoch  = arena->epoch;
-    out_mark->magic  = Z52_ARENA_MARK_MAGIC;
-    out_mark->_pad   = 0u;
+    if (arena->scope_depth >= Z52_ARENA_MAX_SCOPES || arena->next_scope == UINT64_MAX) {
+        z52_mem_zero(out_mark, sizeof(*out_mark));
+        arena->fail_count++;
+        return Z52_ARENA_ERR_DEPTH;
+    }
+    uint32_t d = arena->scope_depth;
+    uint64_t sid = arena->next_scope++;
+    arena->active_scopes[d] = sid;
+    arena->scope_depth = d + 1u;
+    out_mark->scope_id    = sid;
+    out_mark->owner       = arena;
+    out_mark->offset      = arena->used;
+    out_mark->depth_magic = Z52_ARENA_MARK_TAG | d;
     return Z52_ARENA_OK;
 }
 
@@ -133,17 +147,25 @@ static inline int z52_arena_rewind(z52_arena_t *arena, z52_arena_mark_t *mark) {
     if (!z52_arena_is_valid(arena) || !mark) {
         return Z52_ARENA_ERR_ARG;
     }
-    if (mark->magic != Z52_ARENA_MARK_MAGIC) {
+    if ((mark->depth_magic & 0xFFFFFF00u) != Z52_ARENA_MARK_TAG || mark->scope_id == 0ULL) {
         return Z52_ARENA_ERR_STALE;
     }
     if (mark->owner != arena) {
         return Z52_ARENA_ERR_OWNER;
     }
-    if (mark->epoch != arena->epoch || mark->offset > arena->used) {
+    uint32_t d = mark->depth_magic & 0xFFu;
+    if (d >= arena->scope_depth ||
+        arena->active_scopes[d] != mark->scope_id ||
+        mark->offset > arena->used) {
         return Z52_ARENA_ERR_STALE;
     }
     arena->used = mark->offset;
-    mark->magic = 0u;
+    for (uint32_t i = d; i < arena->scope_depth; i++) {
+        arena->active_scopes[i] = 0ULL;
+    }
+    arena->scope_depth = d;
+    mark->depth_magic = 0u;
+    mark->scope_id = 0ULL;
     return Z52_ARENA_OK;
 }
 
@@ -152,9 +174,12 @@ static inline int z52_arena_reset(z52_arena_t *arena) {
         return Z52_ARENA_ERR_ARG;
     }
     arena->used = 0u;
-    arena->epoch++;
-    if (arena->epoch == 0u) {
-        arena->epoch = 1u;
+    for (uint32_t i = 0u; i < arena->scope_depth; i++) {
+        arena->active_scopes[i] = 0ULL;
+    }
+    arena->scope_depth = 0u;
+    if (arena->next_scope != UINT64_MAX) {
+        arena->next_scope++;
     }
     return Z52_ARENA_OK;
 }

@@ -83,20 +83,8 @@ def encode_png_rgb24(width: int, height: int, rgb: bytes, *, level: int = 6) -> 
     )
 
 
-def _paeth(a: int, b: int, c: int) -> int:
-    p = a + b - c
-    pa = abs(p - a)
-    pb = abs(p - b)
-    pc = abs(p - c)
-    if pa <= pb and pa <= pc:
-        return a
-    if pb <= pc:
-        return b
-    return c
-
-
 def decode_png_rgb24(png_bytes: bytes) -> tuple[int, int, bytes]:
-    """Decode an 8-bit non-interlaced RGB24 PNG into `(width, height, rgb)` (pure stdlib)."""
+    """Decode an 8-bit non-interlaced filter-0 RGB24 PNG into `(width, height, rgb)` (pure stdlib)."""
     if len(png_bytes) < 8 or png_bytes[:8] != b"\x89PNG\r\n\x1a\n":
         raise ValueError("Invalid PNG signature")
     pos = 8
@@ -129,37 +117,12 @@ def decode_png_rgb24(png_bytes: bytes) -> tuple[int, int, bytes]:
     if len(raw) != height * (stride + 1):
         raise ValueError(f"Unexpected decompressed PNG size: {len(raw)} != {height * (stride + 1)}")
     out = bytearray(height * stride)
-    bpp = 3
-    prev_row = bytes(stride)
     for y in range(height):
         src_off = y * (stride + 1)
         ftype = raw[src_off]
-        row_in = raw[src_off + 1 : src_off + 1 + stride]
-        if ftype == 0:
-            cur = bytearray(row_in)
-        elif ftype == 1:
-            cur = bytearray(stride)
-            for i in range(stride):
-                left = cur[i - bpp] if i >= bpp else 0
-                cur[i] = (row_in[i] + left) & 0xFF
-        elif ftype == 2:
-            cur = bytearray((row_in[i] + prev_row[i]) & 0xFF for i in range(stride))
-        elif ftype == 3:
-            cur = bytearray(stride)
-            for i in range(stride):
-                left = cur[i - bpp] if i >= bpp else 0
-                cur[i] = (row_in[i] + ((left + prev_row[i]) >> 1)) & 0xFF
-        elif ftype == 4:
-            cur = bytearray(stride)
-            for i in range(stride):
-                left = cur[i - bpp] if i >= bpp else 0
-                up = prev_row[i]
-                up_left = prev_row[i - bpp] if i >= bpp else 0
-                cur[i] = (row_in[i] + _paeth(left, up, up_left)) & 0xFF
-        else:
+        if ftype != 0:
             raise ValueError(f"Unsupported PNG filter type: {ftype}")
-        out[y * stride : (y + 1) * stride] = cur
-        prev_row = bytes(cur)
+        out[y * stride : (y + 1) * stride] = raw[src_off + 1 : src_off + 1 + stride]
     return width, height, bytes(out)
 
 

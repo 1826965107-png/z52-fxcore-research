@@ -1313,7 +1313,17 @@
   const WL_HEADER_SIZE = 64;
   const WL_ABI_VERSION = 3;
   const WL_MAX_FILE_BYTES = 0x280000;
-  const WL_EFFECTIVE_MAX_BYTES = 0x180000;
+  const WL_DEFAULT_EFFECTIVE_MAX_BYTES = 0x180000;
+  const TARGET_WL_EFFECTIVE_MAX_BYTES = Object.freeze({
+    z52_c120: 0x180000,
+  });
+
+  function resolveWlEffectiveMaxBytes(targetId) {
+    if (typeof targetId === "string" && Object.prototype.hasOwnProperty.call(TARGET_WL_EFFECTIVE_MAX_BYTES, targetId)) {
+      return TARGET_WL_EFFECTIVE_MAX_BYTES[targetId];
+    }
+    return WL_DEFAULT_EFFECTIVE_MAX_BYTES;
+  }
 
   const HEX64_RE = /^[0-9a-f]{64}$/;
   const LOADER_ID_RE = /^0x[0-9a-f]{8}$/;
@@ -2051,7 +2061,7 @@
   }
 
   // ---------- Optional WL.PATCH (WL52 / ABI v3) Verifier ----------
-  function inspectWlPatchBytes(bytes) {
+  function inspectWlPatchBytes(bytes, targetId) {
     if (!(bytes instanceof Uint8Array)) throw new Error("Expected Uint8Array for WL.PATCH");
     if (bytes.length < WL_HEADER_SIZE) {
       throw new Error(`WL.PATCH too small: ${bytes.length} bytes (minimum ${WL_HEADER_SIZE})`);
@@ -2094,8 +2104,9 @@
     if (bytes.length !== expectedLen) {
       throw new Error(`WL.PATCH size mismatch: file=${bytes.length}B, header declares ${expectedLen}B`);
     }
-    if (bytes.length > WL_EFFECTIVE_MAX_BYTES) {
-      throw new Error(`WL.PATCH exceeds effective 1.5 MiB window: ${bytes.length} > ${WL_EFFECTIVE_MAX_BYTES}`);
+    const effectiveMaxBytes = resolveWlEffectiveMaxBytes(targetId);
+    if (bytes.length > effectiveMaxBytes) {
+      throw new Error(`WL.PATCH exceeds effective target window: ${bytes.length} > ${effectiveMaxBytes}`);
     }
     if (entryVa < loadVa || entryVa >= loadVa + codeSize || (entryVa & 3) !== 0) {
       throw new Error(`Invalid WL.PATCH entry_va: 0x${entryVa.toString(16)}`);
@@ -2609,6 +2620,15 @@
       const buf = new Uint8Array(await file.arrayBuffer());
       state.patchInfo = E.inspectPatchBytes(buf);
       state.patchBytes = buf;
+      if (state.wlBytes) {
+        try {
+          state.wlInfo = E.inspectWlPatchBytes(state.wlBytes, state.patchInfo.target);
+          state.wlError = null;
+        } catch (wlErr) {
+          state.wlInfo = null;
+          state.wlError = wlErr && wlErr.message ? wlErr.message : String(wlErr);
+        }
+      }
     } catch (err) {
       state.patchError = err && err.message ? err.message : String(err);
     }
@@ -2618,11 +2638,14 @@
   async function handleWlFile(file) {
     if (state.busy) return;
     state.wlFile = file;
+    state.wlBytes = null;
     state.wlInfo = null;
     state.wlError = null;
     $("wlDrawer").open = true;
     try {
-      state.wlInfo = E.inspectWlPatchBytes(new Uint8Array(await file.arrayBuffer()));
+      const buf = new Uint8Array(await file.arrayBuffer());
+      state.wlBytes = buf;
+      state.wlInfo = E.inspectWlPatchBytes(buf, state.patchInfo && state.patchInfo.target);
     } catch (err) {
       state.wlError = err && err.message ? err.message : String(err);
     }

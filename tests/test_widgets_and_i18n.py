@@ -20,7 +20,8 @@ from z52patch.ui_schema import (
     PanelWidget,
     Text,
     ToggleWidget,
-    c120_face2_glyphs,
+    analyze_page_tree,
+    target_face2_glyphs,
 )
 
 
@@ -59,12 +60,41 @@ class TestUiSchemaAndBilingualValidation(unittest.TestCase):
             Text("A" * 25, "OK")
         with self.assertRaises(ValueError):
             Text("OK", "B" * 25)
-        # Characters missing from C1.20 face[2] rejected when ROM is present
-        if c120_face2_glyphs() is not None:
+        # Characters missing from target face[2] rejected by target-aware analyze_page_tree (without import-time lock-in)
+        import dataclasses
+        from z52patch.target import Z52_C120_PROFILE
+
+        if target_face2_glyphs(Z52_C120_PROFILE) is not None:
+            bad_zh_spec = PageSpec(
+                id="bad_zh",
+                title=Text("伪色", "False color"),  # '伪' is missing from C1.20 face[2]
+                widget=ToggleWidget((Text("关闭", "OFF"), Text("开启", "ON")), "g", "p"),
+            )
             with self.assertRaises(ValueError):
-                Text("伪色", "False color")  # '伪' is missing from C1.20 face[2]
+                analyze_page_tree(bad_zh_spec, target=Z52_C120_PROFILE)
+            bad_ascii_in_zh_spec = PageSpec(
+                id="bad_ascii_zh",
+                title=Text("类型 < 关 >", "Type < OFF >"),  # '<' is missing from C1.20 face[2]
+                widget=ToggleWidget((Text("关闭", "OFF"), Text("开启", "ON")), "g", "p"),
+            )
             with self.assertRaises(ValueError):
-                Text("类型 < 关 >", "Type < OFF >")  # '<' is missing from C1.20 face[2]
+                analyze_page_tree(bad_ascii_in_zh_spec, target=Z52_C120_PROFILE)
+
+        # Non-C1.20 simulated target without face[2] restriction accepts valid BMP Hanzi and custom menu domain
+        sim_target = dataclasses.replace(
+            Z52_C120_PROFILE,
+            id="sim_wide_font",
+            flashable=False,
+            budgets=dataclasses.replace(Z52_C120_PROFILE.budgets, face2_va=0, face2_size=0),
+        )
+        analyze_page_tree(
+            PageSpec(
+                id="sim_zh",
+                title=Text("伪色", "False color"),
+                widget=ToggleWidget((Text("关闭", "OFF"), Text("开启", "ON")), "g", "p"),
+            ),
+            target=sim_target,
+        )
         # Duplicate panel row IDs rejected
         v2 = (Text("关", "OFF"), Text("开", "ON"))
         with self.assertRaises(ValueError):
@@ -564,7 +594,7 @@ int main(void) {
                 exe_name="test_widgets",
             )
             self.assertIn("WIDGETS_I18N_ALL_OK", run.stdout)
-            glyphs = c120_face2_glyphs()
+            glyphs = target_face2_glyphs()
             if glyphs is not None:
                 line = next(ln for ln in run.stdout.splitlines() if ln.startswith("SANITIZED_ASCII="))
                 sanitized = line[len("SANITIZED_ASCII="):]

@@ -22,6 +22,7 @@ from .ui_bar_pngs import UI_BAR_ICON_IDS, UI_BAR_ICON_SLOTS, generate_ui_bar_png
 from .ui_schema import (
     AssetManagerWidget,
     ChoiceWidget,
+    FilePickerWidget,
     ListWidget,
     PageSpec,
     PageTreeAnalysis,
@@ -42,8 +43,8 @@ MENU_VALID_TARGETS = _DEFAULT_TARGET.menu_valid_targets
 FW_DATA = _DEFAULT_TARGET.fw_data
 FW_FUNCS = _DEFAULT_TARGET.fw_funcs
 
-# Nikon EXPEED 7 dynamic text slot pool (0..299 total; stock uses 0..24;
-# 268..269 reserved for z52_fwver.c; 105..267 reserved for patch menu UI)
+# Nikon EXPEED 7 dynamic text slot pool (0..299 total; stock uses 0..25 per G1 P-UI-06;
+# 268..269 reserved for z52_fwver.c; 105..267 reserved for patch menu UI; 274..299 free for leaf value column)
 MENU_SLOT_SUB_TITLE = 170
 MENU_SLOT_SUB_OPT_BASE = 171   # 171..179: shared across leaf sub-pages (max 9 options)
 MENU_MAX_OPTIONS = 9
@@ -189,9 +190,7 @@ def allocate_menu_items(
 
         if target is not None:
             target.require_capability("native_menu", feature=owner or spec.id)
-            meta = target.require_menu_target(spec.target, feature=owner or spec.id)
-        else:
-            meta = target_meta_map[spec.target]
+        meta = tp.require_menu_target(spec.target, feature=owner or spec.id)
 
         target_stock_count = (
             stock_count
@@ -395,6 +394,11 @@ def _emit_callback_declarations(page_specs: Sequence[PageSpec], allocated: Seque
                 _decl(w.get_short_label_fn, f"extern const char *{w.get_short_label_fn}(uint32_t val);")
             for row in w.rows:
                 if row.kind == "subpage":
+                    if row.sub_page is not None:
+                        raise NotImplementedError(
+                            f"Declarative PanelRowSpec.sub_page C descriptor emission for "
+                            f"'{pspec.id}.{row.id}' lands in C3 (PageBinding)"
+                        )
                     _decl(row.sub_page_sym, f"extern const z52_widget_page_t {row.sub_page_sym};")
                     if row.value_label_fn:
                         _decl(
@@ -414,6 +418,12 @@ def _emit_callback_declarations(page_specs: Sequence[PageSpec], allocated: Seque
             _decl(w.get_short_label_fn, f"extern const char *{w.get_short_label_fn}(uint32_t val);")
         elif isinstance(w, AssetManagerWidget):
             _decl(w.desc_sym, f"extern const z52_asset_mgr_desc_t {w.desc_sym};")
+        elif isinstance(w, FilePickerWidget):
+            raise NotImplementedError(
+                f"FilePickerWidget C descriptor emission for '{pspec.id}' lands in C3/C5"
+            )
+        else:
+            raise TypeError(f"Unsupported widget type on '{pspec.id}': {type(w)!r}")
         _decl(
             pspec.on_parent_refresh_fn,
             f"extern void        {pspec.on_parent_refresh_fn}(void *window);" if pspec.on_parent_refresh_fn else "",
@@ -542,7 +552,6 @@ def _emit_sub_transitions_and_elements(
     canonical_sub_tr: list[tuple[int, int, int, int]],
     canonical_ok_fn: int,
     guard_2ae: int,
-    panel_guard_va: int,
     list_capacity: int,
     elements: list[tuple[int, ...]],
     slot_sub_title: int,
@@ -668,8 +677,6 @@ def _emit_widget_descriptors(
     allocated: Sequence[dict],
     page_specs: Sequence[PageSpec],
     sub_item0: tuple[int, ...],
-    list_base: int,
-    slot_sub_opt_base: int,
     out_dir: Path,
 ) -> tuple[list[str], list[tuple[str, str, str, int, int]]]:
     bar_counts: set[int] = set()
@@ -693,7 +700,7 @@ def _emit_widget_descriptors(
 
     lines: list[str] = []
     entry_bindings: list[tuple[str, str, str, int, int]] = []
-    for item, pspec in zip(allocated, page_specs):
+    for item, pspec in zip(allocated, page_specs, strict=True):
         idx = item["index"]
         n_opt = item["capacity"]
         w = pspec.widget
@@ -801,6 +808,11 @@ def _emit_widget_descriptors(
                 g_fn = "NULL" if row.kind == "subpage" else row.get_fn
                 s_fn = "NULL" if row.kind == "subpage" else row.set_fn
                 vl_fn = row.value_label_fn or "NULL"
+                if row.kind == "subpage" and row.sub_page is not None:
+                    raise NotImplementedError(
+                        f"Declarative PanelRowSpec.sub_page C descriptor emission for "
+                        f"'{pspec.id}.{row.id}' lands in C3 (PageBinding)"
+                    )
                 sp_ref = f"&{row.sub_page_sym}.base" if row.kind == "subpage" else "NULL"
                 lines.append(
                     f"    {{{_c_bilingual(row.label)}, {v_sym}, {kind_macro}, {v_cnt}u, "
@@ -855,6 +867,12 @@ def _emit_widget_descriptors(
                 "};",
             ])
             entry_bindings.append(("&k_z52_widget_am_home_page", f"&z52_w_ctx_{idx}", "z52_widget_am_parent_value", base, 1))
+        elif isinstance(w, FilePickerWidget):
+            raise NotImplementedError(
+                f"FilePickerWidget C descriptor emission for '{pspec.id}' lands in C3/C5"
+            )
+        else:
+            raise TypeError(f"Unsupported widget type on '{pspec.id}': {type(w)!r}")
     return lines, entry_bindings
 
 
@@ -875,7 +893,9 @@ def _emit_master_entries_and_trampolines(
         "/* Master uniform entry table for all registered custom menu items (ZERO kind= branches) */",
         f"static const z52_menu_entry_t k_z52_menu_entries[{len(allocated)}] = {{",
     ]
-    for item, pspec, (root_pg, ctx_sym, pval_fn, rbase, has_sub) in zip(allocated, page_specs, entry_bindings):
+    for item, pspec, (root_pg, ctx_sym, pval_fn, rbase, has_sub) in zip(
+        allocated, page_specs, entry_bindings, strict=True
+    ):
         idx = item["index"]
         lines.extend([
             "    {",
@@ -1034,20 +1054,15 @@ def generate_menu_tables_header(
 
     guard_2ae = fw_funcs["fw_event_guard_2ae"]
     parent_guard = fw_funcs["fw_parent_guard"]
-    leaf_slots = TextSlotAllocator(slot_sub_title - list_capacity - 1, slot_sub_title - 1)
-    subtitle = leaf_slots.reserve("menu:subtitle", 1)
-    list_base = leaf_slots.reserve("menu:scroll", list_capacity)
+    subtitle = slot_sub_title - list_capacity - 1
+    list_base = slot_sub_title - list_capacity
 
     spec_by_id = {s.id: s for s in specs}
     page_specs: list[PageSpec] = []
     for item in allocated:
-        pspec = item.get("page_spec")
-        if isinstance(pspec, PageSpec):
-            page_specs.append(pspec)
-        else:
-            item_id = item["id"]
-            require(item_id in spec_by_id, f"Allocated menu item '{item_id}' not found in menu_specs")
-            page_specs.append(spec_by_id[item_id])
+        item_id = item["id"]
+        require(item_id in spec_by_id, f"Allocated menu item '{item_id}' not found in menu_specs")
+        page_specs.append(spec_by_id[item_id])
 
     lines: list[str] = [
         f"#define Z52_LIST_BASE {list_base}u",
@@ -1089,7 +1104,6 @@ def generate_menu_tables_header(
             canonical_sub_tr=canonical_sub_tr,
             canonical_ok_fn=canonical_ok_fn,
             guard_2ae=guard_2ae,
-            panel_guard_va=tp.budgets.panel_guard_va,
             list_capacity=list_capacity,
             elements=elements,
             slot_sub_title=slot_sub_title,
@@ -1100,8 +1114,6 @@ def generate_menu_tables_header(
         allocated=allocated,
         page_specs=page_specs,
         sub_item0=sub_item0,
-        list_base=list_base,
-        slot_sub_opt_base=slot_sub_opt_base,
         out_dir=out_path.parent,
     )
     lines.extend(widget_lines)

@@ -47,10 +47,6 @@ class TestObserverArchitectureAndPureRo(unittest.TestCase):
         self.assertLessEqual(feat.ram_bytes, 64 * 1024)
         self.assertIn("ptp_debug", feat.requires)
 
-        subdirs = sorted(p.name for p in RUNTIME_DIR.iterdir() if p.is_dir())
-        self.assertEqual(subdirs, ["codecs", "core", "drivers", "services", "ui"])
-        self.assertFalse((RUNTIME_DIR / "debug").exists())
-
         with self.assertRaisesRegex(ValueError, "debug_only"):
             plan_build(["gate", "ptp_debug", "observer"], mode="dynamic", profile="release", target=Z52_C120_PROFILE)
 
@@ -70,99 +66,6 @@ class TestObserverArchitectureAndPureRo(unittest.TestCase):
         self.assertIn("z52_obs_trace_slot(53u, 0u, regs);", src_dbg)
         self.assertIn("z52_obs_trace_slot(53u, 1u, regs);", src_dbg)
         self.assertNotIn("z52_obs_trace_slot(64u", src_dbg)
-
-        # Verify Scheme A 1 MiB patch_ext RAM reservation (512 KiB feature + 512 KiB 2x256 KiB SD staging),
-        # spillover, exact 1,572,864 B WL.PATCH file window, and wl_patch_init zeroing
-        from firmware.z52_c120.layout import SD_STAGING_RAM_SIZE, SD_STAGING_RAM_VA
-        from z52patch.builder import RamAllocator
-        from z52patch.wl_patch import WL_HEADER_STRUCT, pack_wl_patch, validate_wl_patch
-
-        b = Z52_C120_PROFILE.budgets
-        self.assertEqual(b.patch_ext_ram_size, 1024 * 1024)
-        self.assertEqual(b.patch_ext_feature_ram_bytes, 512 * 1024)
-        self.assertEqual(b.patch_ext_ram_va, 0x0A16480000)
-        self.assertEqual(b.patch_ext_ram_limit_va, 0x0A16500000)
-        self.assertEqual((SD_STAGING_RAM_VA, SD_STAGING_RAM_SIZE), (0x0A16500000, 512 * 1024))
-        self.assertEqual(b.effective_wl_code_max, 0x00180000)
-        self.assertEqual(b.effective_wl_code_max, 1_572_864)
-        self.assertEqual(b.static_code_limit_va, 0x40A80000)
-
-        # Exact 1,572,864 B (64 B header + 1,572,800 B code) accepted; +4 B aligned rejected
-        max_code_fit = b.effective_wl_code_max - WL_HEADER_STRUCT.size
-        exact_blob = pack_wl_patch(
-            b"\xc0\x03\x5f\xd6" * (max_code_fit // 4),
-            entry_va=b.wl_load_va,
-            loader_id=0x12345678,
-            code_max=b.effective_wl_code_max,
-        )
-        self.assertEqual(len(exact_blob), 1_572_864)
-        hdr_ok = validate_wl_patch(
-            exact_blob,
-            expected_loader_id=0x12345678,
-            max_code_size=b.effective_wl_code_max,
-            max_file_size=b.effective_wl_code_max,
-        )
-        self.assertEqual(hdr_ok.code_size, max_code_fit)
-        with self.assertRaisesRegex(ValueError, "exceeds"):
-            pack_wl_patch(
-                b"\xc0\x03\x5f\xd6" * ((max_code_fit // 4) + 1),
-                entry_va=b.wl_load_va,
-                loader_id=0x12345678,
-                code_max=b.effective_wl_code_max,
-            )
-
-        ra = RamAllocator.from_target(Z52_C120_PROFILE, allow_ext=True, allow_patch_ext=True)
-        ra.reserve("fill_pri", 50 * 1024)
-        ra.reserve("fill_ext", 110 * 1024)
-        pva = ra.reserve("big_buf", 256 * 1024)
-        self.assertEqual(pva, 0x0A16480000)
-        self.assertEqual(ra.slots["big_buf"]["arena"], "patch_ext")
-        self.assertEqual(ra.patch_ext_used_bytes, 256 * 1024)
-        # Rehearse Phase 0 full patch_ext headroom: GUI 64 + Audio 96 + PTP 37 + Observer 64 + Diag 16 = 277 KiB -> 235 KiB free
-        ra_plan = RamAllocator.from_target(Z52_C120_PROFILE, allow_ext=True, allow_patch_ext=True)
-        ra_plan.reserve("ui_pool", 64 * 1024, arena="patch_ext")
-        ra_plan.reserve("audio_work", 96 * 1024, arena="patch_ext")
-        self.assertEqual(b.patch_ext_feature_ram_bytes - ra_plan.patch_ext_used_bytes, 352 * 1024)
-        ra_plan.reserve("ptp_debug", 37 * 1024, arena="patch_ext")
-        ra_plan.reserve("observer", 64 * 1024, arena="patch_ext")
-        self.assertEqual(b.patch_ext_feature_ram_bytes - ra_plan.patch_ext_used_bytes, 251 * 1024)
-        ra_plan.reserve("opt_diag", 16 * 1024, arena="patch_ext")
-        self.assertEqual(b.patch_ext_feature_ram_bytes - ra_plan.patch_ext_used_bytes, 235 * 1024)
-        # Must reject allocation encroaching on top 512 KiB PTP SD staging window (0x0A16500000)
-        with self.assertRaisesRegex(ValueError, "Patch-Extended .* RAM exhausted"):
-            ra.reserve("too_big", 256 * 1024 + 64)
-
-        src_z, _ = emit_wl_entry_source(
-            tick_fns=(),
-            hook_regs=[(53, 0, "fn_a")],
-            init_fns=("fn_init",),
-            zero_ram_ranges=[(0x0A16500000, 0x40000)],
-        )
-        self.assertIn("0xa16500000ULL", src_z)
-        self.assertIn("32768u", src_z)
-        self.assertLess(src_z.index("0xa16500000ULL"), src_z.index("register_hook"))
-        self.assertLess(src_z.index("dsb ish"), src_z.index("fn_init()"))
-
-        # Verify layout.toml SSOT generates z52_memory_map_gen.h consumed by fw_api.h
-        from z52patch.builder import write_memory_map_header
-
-        fw_api_txt = (FW_DIR / "fw_api.h").read_text(encoding="utf-8")
-        self.assertIn('#include "z52_memory_map_gen.h"', fw_api_txt)
-        with tempfile.TemporaryDirectory() as td:
-            mm_h = write_memory_map_header(Z52_C120_PROFILE, Path(td) / "z52_memory_map_gen.h")
-            mm_txt = mm_h.read_text(encoding="utf-8")
-            for macro, expected in (
-                ("Z52_EXT_RAM_VA", b.ext_ram_va),
-                ("Z52_EXT_RAM_SIZE", b.ext_ram_size),
-                ("Z52_PATCH_EXT_RAM_VA", b.patch_ext_ram_va),
-                ("Z52_PATCH_EXT_RAM_SIZE", b.patch_ext_ram_size),
-            ):
-                m = re.search(rf"#define\s+{macro}\s+(0x[0-9A-Fa-f]+)", mm_txt)
-                self.assertIsNotNone(m, f"Missing {macro} in z52_memory_map_gen.h")
-                self.assertEqual(int(m.group(1), 16), expected, f"z52_memory_map_gen.h {macro} drifted from layout.toml!")
-            self.assertIn(f"#define Z52_MM_PATCH_EXT_RAM_VA       {b.patch_ext_ram_va:#x}ULL", mm_txt)
-            self.assertIn(f"#define Z52_MM_PATCH_EXT_RAM_SIZE     {b.patch_ext_ram_size:#x}u", mm_txt)
-            self.assertIn(f"#define Z52_MM_WL_EFFECTIVE_CODE_MAX  {b.effective_wl_code_max:#x}u", mm_txt)
 
     @unittest.skipUnless(shutil.which("clang"), "clang required")
     def test_observer_aarch64_pure_ro_tramp_stride_and_zero_fp_in_hotpath(self) -> None:

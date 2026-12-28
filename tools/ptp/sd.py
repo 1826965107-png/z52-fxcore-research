@@ -43,7 +43,6 @@ from .proto import (
 # Reserved 512 KiB (2x256 KiB ping-pong) staging window from TargetProfile
 # (camera bulk I/O uses two 256 KiB slots; host metadata IPC uses the first 4 KiB).
 SD_CHUNK_SIZE = 256 * 1024
-DEFAULT_SD_STAGING_VA = load_target().budgets.sd_staging_ram_va
 
 _OFF_PATH1 = 0x0000      # 256 B
 _OFF_PATH2 = 0x0100      # 256 B
@@ -354,7 +353,7 @@ class SdCardFs:
         if not (hello.caps & FXP2_CAP_FS_LIST):
             raise SdCardError(
                 "Running camera WL.PATCH does not advertise FXP2_CAP_FS_LIST (0x000D). "
-                "Push the latest WL.PATCH with `sd push-patch --confirm-write` and reboot the camera."
+                "Push the latest WL.PATCH with `push-patch` and reboot the camera."
             )
         if not path or path in ("/", "\\"):
             explicit, rel = (drive.strip().rstrip(":").upper() if drive else None), ""

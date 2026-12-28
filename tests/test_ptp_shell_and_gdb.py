@@ -766,52 +766,156 @@ class TestSymbolShellAndGdbStub(unittest.TestCase):
         self.assertNotIn("[mod ts=", out)
 
     def test_shell_disp_screenshot_and_rtos_diag_commands(self) -> None:
+        import struct
+        import zlib
+        from tools.ptp.fxp2 import Fxp2Client
         from tools.ptp.proto import (
-            DiagPropItem,
-            DispInfo,
-            DispUnitInfo,
-            ImbPoolInfo,
-            RtosRefTaskInfo,
-            SdSlotsDiagInfo,
+            FXP2_CMD_DISP_INFO,
+            FXP2_CMD_DISP_SNAP,
+            FXP2_CMD_RTOS_DIAG,
+            FXP2_DIAG_OP_DISP_SUMMARY,
+            FXP2_DIAG_OP_IMB_POOLS,
+            FXP2_DIAG_OP_LIST,
+            FXP2_DIAG_OP_PROP_WHITELIST,
+            FXP2_DIAG_OP_REF_TSK,
+            FXP2_DIAG_OP_SD_SLOTS,
+            FXP2_SNAP_CONS_ALPHA_OPAQUE,
+            FXP2_SNAP_CONS_DESC_STABLE,
+            FXP2_SNAP_CONS_DIRECT_INACTIVE,
+            FXP2_SNAP_CONS_MENU_STABLE,
+            FXP2_SNAP_CONS_POST_EQ_PRE,
+            FXP2_SNAP_CONS_PRE_EQ_STREAM,
+            FXP2_SNAP_CONS_STATIC_MENU,
+            FXP2_SNAP_OP_BEGIN,
+            FXP2_SNAP_OP_END,
+            FXP2_SNAP_OP_READ,
+            Fxp2Hello,
+            Fxp2Identity,
+            _DIAG_IMB_POOL_STRUCT,
+            _DIAG_LIST_RESP_STRUCT,
+            _DIAG_PROP_ITEM_STRUCT,
+            _DIAG_REF_TSK_STRUCT,
+            _DIAG_SD_SLOTS_STRUCT,
+            _DISP_INFO_HDR_STRUCT,
+            _DISP_SNAP_REQ_STRUCT,
+            _DISP_SNAP_RESP_STRUCT,
+            _DISP_UNIT_INFO_STRUCT,
+            _RTOS_DIAG_REQ_STRUCT,
+            _RTOS_DIAG_RESP_HDR_STRUCT,
         )
 
-        class _DiagMockClient(_MockFxp2ForShellGdb):
-            def disp_info(self) -> DispInfo:
-                u0 = DispUnitInfo(0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, (0, 0, 0), 0x100, 0x100, 0, 0)
-                u1 = DispUnitInfo(
-                    1, 3, 0, 1024, 682, 0x101, 0, 4, 0, 0, 6, 1, 0, 0, 1024, 682, 0, 0,
-                    2048, 1024, (0x005A0040, 0x00D2EA40, 0x00007140), 0x44, 0x44, 0x0A1E8FE400, 0x0A1EA53400,
-                )
-                return DispInfo(100, 24000000, 2, 0, 0, 8, 8, 0, 0x01A, 2, 48, 2, 0x43C87158, 0x43C87998, (u0, u1))
+        w, h = 4, 2
+        color = bytes([200, 100, 128, 128] * 4)
+        alpha = bytes([255] * 8)
+        raw_surface = color + alpha
+        surf_crc = zlib.crc32(raw_surface) & 0xFFFFFFFF
+        cons_hw = (
+            FXP2_SNAP_CONS_DESC_STABLE
+            | FXP2_SNAP_CONS_MENU_STABLE
+            | FXP2_SNAP_CONS_PRE_EQ_STREAM
+            | FXP2_SNAP_CONS_POST_EQ_PRE
+            | FXP2_SNAP_CONS_STATIC_MENU
+            | FXP2_SNAP_CONS_DIRECT_INACTIVE
+            | FXP2_SNAP_CONS_ALPHA_OPAQUE
+        )
 
-            def rtos_diag_list(self) -> tuple[int, int, int]:
-                return (1, 0x3F, 0x3C)
+        def _pack_disp_wire() -> bytes:
+            hdr = _DISP_INFO_HDR_STRUCT.pack(
+                100, 24000000, 2, 0, 0, 8, 8, 0, 0x01A, 2, 48, 2, 0x43C87158, 0x43C87998
+            )
+            u0 = _DISP_UNIT_INFO_STRUCT.pack(
+                0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x100, 0x100, 0, 0, 0
+            )
+            u1 = _DISP_UNIT_INFO_STRUCT.pack(
+                1, 0x13, 0, 1024, 682, 0x101, 3, 0, 1024, 682, 6, 1, 3, 0, 1024, 682, 0, 0,
+                2048, 1024, 0x005A0040, 0x00D2EA40, 0x00007140, 0x44, 0x44, 0, 0x0A1E8FE400, 0x0A1EA53400,
+            )
+            return hdr + u0 + u1
 
-            def rtos_diag_disp(self) -> DispInfo:
-                return self.disp_info()
+        class _WireDiagShellClient(Fxp2Client):
+            def __init__(self) -> None:
+                self.unlocked = False
+                self.rpcs: list[tuple[int, int]] = []
 
-            def rtos_diag_ref_tsk(self, tid: int) -> RtosRefTaskInfo:
-                assert self.unlocked, "ref-tsk must unlock write before native call"
-                return RtosRefTaskInfo(tid, 0, 4, 180, 180, 1, 0, -1, 0, 0, 1, 1, 0xF, 8192, 0x0A16480000, 0)
+            def hello(self) -> Fxp2Hello:
+                return Fxp2Hello(1, 6, 1, 1, 2048, 4096, 0x610D9399, 50, 0xFFFFF)
 
-            def rtos_diag_imb_pools(self, start: int = 0, count: int = 64) -> tuple[tuple[ImbPoolInfo, ...], bool]:
-                assert self.unlocked, "imb must unlock write before native call"
-                return ((ImbPoolInfo(0x29, True, 0x100000, 0x400000),), False)
+            def identity(self) -> Fxp2Identity:
+                return Fxp2Identity(3, 0x610D9399, 1, 0xFF, 42, 50, 513, 0xA04C31110, 0xA165F0000, "z52_c120")
 
-            def rtos_diag_sd_slots(self) -> SdSlotsDiagInfo:
-                assert self.unlocked, "sd must unlock write before native call"
-                return SdSlotsDiagInfo(0, 0x04320080, True, 1, 0x04320080, False, 0, 0, False, False)
+            def unlock_write(self) -> tuple[int, int]:
+                self.unlocked = True
+                return (1, 1)
 
-            def rtos_diag_props(self) -> tuple[tuple[DiagPropItem, ...], bool]:
-                assert self.unlocked, "props must unlock write before native call"
-                return ((DiagPropItem(0x040018C6, 1),), False)
+            def lock_write(self) -> tuple[int, int]:
+                self.unlocked = False
+                return (1, 1)
 
-        cli = _DiagMockClient()
+            def execute(self, cmd: int, payload: bytes = b"", **_kw: object) -> bytes:
+                if cmd == FXP2_CMD_DISP_INFO:
+                    self.rpcs.append((cmd, 0))
+                    return _pack_disp_wire()
+                if cmd == FXP2_CMD_DISP_SNAP:
+                    op, unit, cap_id, off, mlen, _fl = _DISP_SNAP_REQ_STRUCT.unpack(payload)
+                    self.rpcs.append((cmd, op))
+                    if op == FXP2_SNAP_OP_BEGIN:
+                        return _DISP_SNAP_RESP_STRUCT.pack(
+                            op, 1, 7, 1, unit, 6, w, h, w * 2, w, len(color), len(alpha), len(raw_surface),
+                            0, 0, 0, surf_crc, 0, 0, cons_hw, 0x005A0040, 0x00D2EA40, 0x00007140,
+                            2, 0x01A, 2, 8, 0x44, 0x44, 0x101, 0x0A1E8FE400, 0x0A1EA53400, 1200,
+                        )
+                    if op == FXP2_SNAP_OP_READ:
+                        piece = raw_surface[off : off + mlen]
+                        ccrc = zlib.crc32(piece) & 0xFFFFFFFF
+                        return _DISP_SNAP_RESP_STRUCT.pack(
+                            op, 1, cap_id, 1, 1, 6, w, h, w * 2, w, len(color), len(alpha), len(raw_surface),
+                            off, len(piece), ccrc, surf_crc, ccrc, 0, 0, 0x005A0040, 0x00D2EA40, 0x00007140,
+                            2, 0x01A, 2, 8, 0x44, 0x44, 0x101, 0x0A1E8FE400, 0x0A1EA53400, 900,
+                        ) + piece
+                    if op == FXP2_SNAP_OP_END:
+                        return _DISP_SNAP_RESP_STRUCT.pack(
+                            op, 0, cap_id, 1, 1, 6, w, h, w * 2, w, len(color), len(alpha), len(raw_surface),
+                            len(raw_surface), 0, 0, surf_crc, surf_crc, surf_crc, cons_hw,
+                            0x005A0040, 0x00D2EA40, 0x00007140,
+                            2, 0x01A, 2, 8, 0x44, 0x44, 0x101, 0x0A1E8FE400, 0x0A1EA53400, 1500,
+                        )
+                if cmd == FXP2_CMD_RTOS_DIAG:
+                    op_id, arg0, _arg1, _fl, _mo, _r = _RTOS_DIAG_REQ_STRUCT.unpack(payload)
+                    self.rpcs.append((cmd, op_id))
+                    if op_id == FXP2_DIAG_OP_LIST:
+                        body = _DIAG_LIST_RESP_STRUCT.pack(1, 0x3F, 0x3C, 0)
+                        return _RTOS_DIAG_RESP_HDR_STRUCT.pack(op_id, 0, len(body), 0, 6, 6, 15) + body
+                    if op_id == FXP2_DIAG_OP_DISP_SUMMARY:
+                        body = _pack_disp_wire()
+                        return _RTOS_DIAG_RESP_HDR_STRUCT.pack(op_id, 0, len(body), 0, 1, 1, 20) + body
+                    assert self.unlocked, f"RTOS_DIAG op {op_id} must unlock write first"
+                    if op_id == FXP2_DIAG_OP_REF_TSK:
+                        rtsk = struct.pack("<5Ii6I3Q", 4, 180, 180, 1, 0, -1, 0, 0, 1, 1, 0xF, 0, 8192, 0x0A16480000, 0).ljust(128, b"\x00")
+                        body = _DIAG_REF_TSK_STRUCT.pack(arg0, 0, rtsk)
+                        return _RTOS_DIAG_RESP_HDR_STRUCT.pack(op_id, 0, len(body), 0, 1, 1, 25) + body
+                    if op_id == FXP2_DIAG_OP_IMB_POOLS:
+                        body = _DIAG_IMB_POOL_STRUCT.pack(0x29, 1, 0x100000, 0x400000)
+                        return _RTOS_DIAG_RESP_HDR_STRUCT.pack(op_id, 0, len(body), 0, 1, 1, 30) + body
+                    if op_id == FXP2_DIAG_OP_SD_SLOTS:
+                        body = _DIAG_SD_SLOTS_STRUCT.pack(0, 0x04320080, 1, 1, 0x04320080, 0, 0, 0, 0, 0)
+                        return _RTOS_DIAG_RESP_HDR_STRUCT.pack(op_id, 0, len(body), 0, 1, 1, 18) + body
+                    if op_id == FXP2_DIAG_OP_PROP_WHITELIST:
+                        body = _DIAG_PROP_ITEM_STRUCT.pack(0x040018C6, 1)
+                        return _RTOS_DIAG_RESP_HDR_STRUCT.pack(op_id, 0, len(body), 0, 1, 1, 12) + body
+                raise AssertionError(f"Unexpected cmd {cmd:#x}")
+
+        cli = _WireDiagShellClient()
         sh = Z52PtpShell(cli, color=False)
         buf = io.StringIO()
-        with redirect_stdout(buf):
+        with tempfile.TemporaryDirectory() as td, redirect_stdout(buf):
+            png_p = Path(td) / "snap.png"
+            meta_p = Path(td) / "snap.json"
             sh.onecmd("disp")
             self.assertFalse(cli.unlocked)
+            before_rtos_disp = len(cli.rpcs)
+            sh.onecmd("rtos disp")
+            # Must send ONLY ONE FXP2_CMD_RTOS_DIAG (no redundant second FXP2_CMD_DISP_INFO RPC!)
+            self.assertEqual(cli.rpcs[before_rtos_disp:], [(FXP2_CMD_RTOS_DIAG, FXP2_DIAG_OP_DISP_SUMMARY)])
             sh.onecmd("rtos list")
             self.assertFalse(cli.unlocked)
             sh.onecmd("rtos ref-tsk 42")
@@ -822,12 +926,16 @@ class TestSymbolShellAndGdbStub(unittest.TestCase):
             self.assertFalse(cli.unlocked)
             sh.onecmd("rtos props")
             self.assertFalse(cli.unlocked)
+            sh.onecmd(f"screenshot {png_p} --meta {meta_p}")
+            self.assertTrue(png_p.is_file() and meta_p.is_file())
         out = buf.getvalue()
         self.assertIn("page=0x01a", out)
+        self.assertIn("direct=OFF(1024x682 f=0)", out)
         self.assertIn("ref_tsk(42)", out)
         self.assertIn("PID 0x29", out)
         self.assertIn("SD Slots:", out)
         self.assertIn("0x040018c6", out)
+        self.assertIn("Saved 4x2 PNG", out)
 
 
 if __name__ == "__main__":

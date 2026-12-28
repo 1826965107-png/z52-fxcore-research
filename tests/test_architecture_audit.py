@@ -485,9 +485,11 @@ class TestModuleIsolationAndPresets(unittest.TestCase):
                     )
 
     def test_ram_allocator_bounds_for_all_presets(self) -> None:
+        from z52patch.target import Z52_C120_PROFILE
+
         for pname, feats in PRESETS.items():
             resolved = resolve_features(list(feats))
-            ram = RamAllocator(allow_ext=True)
+            ram = RamAllocator.from_target(Z52_C120_PROFILE, allow_ext=True)
             for feat in resolved:
                 if feat.ram_bytes > 0:
                     ram.reserve(feat.name, feat.ram_bytes, align=feat.ram_align)

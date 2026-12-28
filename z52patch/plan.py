@@ -8,7 +8,6 @@ directly from the frozen ``BuildPlan`` without re-allocating or reordering.
 """
 from __future__ import annotations
 
-import inspect
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -70,18 +69,6 @@ def _rel_path_str(p: Path) -> str:
         return str(p.resolve().relative_to(ROOT.resolve()))
     except ValueError:
         return str(p)
-
-
-def _call_with_optional_target(fn: object, target: TargetProfile) -> object:
-    sig = inspect.signature(fn)  # type: ignore[arg-type]
-    pos_params = [
-        p
-        for p in sig.parameters.values()
-        if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-    ]
-    if len(pos_params) >= 1:
-        return fn(target)  # type: ignore[operator]
-    return fn()  # type: ignore[operator]
 
 
 @dataclass(frozen=True)
@@ -691,7 +678,7 @@ def _stage_collect_bindings(
 
     planned_hooks: list[PlannedHook] = []
     for feat in active_for_hooks_png:
-        feat_hooks = list(_call_with_optional_target(feat.hooks, target))  # type: ignore[arg-type]
+        feat_hooks = list(feat.hooks(target))
         assert_no_direct_png_hooks(feat_hooks, target=target)
         for hs in feat_hooks:
             planned_hooks.append(PlannedHook(feature=feat.name, spec=hs))
@@ -780,7 +767,7 @@ def _stage_allocate_resources(
     # 3a. Collect & recursively analyze all root PageSpecs before allocating any RAM or text slots
     menu_pairs: list[tuple[str, PageSpec]] = []
     for feat in active_instances:
-        for spec in _call_with_optional_target(feat.menu_items, target):  # type: ignore[arg-type]
+        for spec in feat.menu_items():
             menu_pairs.append((feat.name, spec))
 
     analyses: list[PageTreeAnalysis] = [
@@ -793,7 +780,7 @@ def _stage_allocate_resources(
     b = target.budgets
     pool_consumers = tuple(
         f"{owner}:{spec.id}"
-        for (owner, spec), ana in zip(menu_pairs, analyses)
+        for (owner, spec), ana in zip(menu_pairs, analyses, strict=True)
         if ana.uses_ui_pool
     )
     uses_ui_pool = bool(pool_consumers)
@@ -902,7 +889,7 @@ def _stage_allocate_resources(
             analyses=analyses,
             available_caps=available_caps,
         )
-        for (owner, spec), alloc, ana in zip(menu_pairs, allocated_menus, analyses):
+        for (owner, spec), alloc, ana in zip(menu_pairs, allocated_menus, analyses, strict=True):
             planned_menus.append(
                 PlannedMenuItem(
                     feature=owner,

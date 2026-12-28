@@ -29,7 +29,6 @@ LOADER_BOUNDARY_ORIG_INSN: tuple[int, ...] = tuple(int(x) for x in _TARGET["load
 STOCK_VBAR_VA: int = int(_TARGET["stock_vbar_va"])
 FACE2_VA: int = int(_TARGET["face2_va"])
 FACE2_SIZE: int = int(_TARGET["face2_size"])
-PANEL_GUARD_VA: int = int(_TARGET["panel_guard_va"])
 
 ROM_TEXT_BASE: int = int(_BOUNDS["rom_text_base"])
 ROM_TEXT_LIMIT: int = int(_BOUNDS["rom_text_limit"])
@@ -187,7 +186,6 @@ BUDGETS_SPEC: dict[str, int] = {
     "stock_vbar_va": STOCK_VBAR_VA,
     "face2_va": FACE2_VA,
     "face2_size": FACE2_SIZE,
-    "panel_guard_va": PANEL_GUARD_VA,
     "ui_shared_ram_va": UI_SHARED_RAM_VA,
     "ui_shared_ram_size": UI_SHARED_RAM_SIZE,
     "isp_mipu_ram_va": ISP_MIPU_RAM_VA,

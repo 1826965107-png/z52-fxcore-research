@@ -329,7 +329,8 @@ class TestMenuGen(unittest.TestCase):
         for bad in (
             lambda: ToggleWidget((*ab, Text("C", "C")), "g", "p"),  # type: ignore[arg-type]
             lambda: ChoiceWidget(tuple(Text(str(i), str(i)) for i in range(10)), "g", "p"),
-            lambda: PageSpec("bad", Text("T", "T"), ToggleWidget(ab, get_fn="g", pick_fn="p"), target="invalid"),
+            lambda: PageSpec("bad", Text("T", "T"), ToggleWidget(ab, get_fn="g", pick_fn="p"), target=""),
+            lambda: allocate_menu_items([PageSpec("bad", Text("T", "T"), ToggleWidget(ab, get_fn="g", pick_fn="p"), target="invalid")]),
             lambda: ListWidget(ab, "g", "p", "bad-ident", "ok_cb"),
             lambda: ListWidget(ab, "g", "p", "ok_open", "1bad"),
             lambda: ChoiceWidget(ab, "g", "p", get_short_label_fn="a b"),

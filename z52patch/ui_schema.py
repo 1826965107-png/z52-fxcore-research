@@ -28,11 +28,6 @@ from .target import load_target
 if TYPE_CHECKING:
     from .target import TargetProfile
 
-_DEFAULT_TARGET = load_target()
-MENU_VALID_TARGETS = _DEFAULT_TARGET.menu_valid_targets
-STOCK_EG_PATH = ROOT / "local" / "unpacked_z52" / _DEFAULT_TARGET.stock_eg_filename
-FACE2_VA = _DEFAULT_TARGET.budgets.face2_va
-FACE2_SIZE = _DEFAULT_TARGET.budgets.face2_size
 UTF16_MAX_CODE_UNITS = 24
 DYNAMIC_VALUE_MAX_CHARS = 40
 
@@ -46,14 +41,13 @@ VALID_WIDGET_KINDS: tuple[str, ...] = (
 )
 
 
-@functools.lru_cache(maxsize=4)
-def c120_face2_glyphs(
-    eg_path: Path = STOCK_EG_PATH,
-    *,
-    face2_va: int = FACE2_VA,
-    face2_size: int = FACE2_SIZE,
+@functools.lru_cache(maxsize=8)
+def _decode_face2_glyphs(
+    eg_path: Path,
+    face2_va: int,
+    face2_size: int,
 ) -> frozenset[str] | None:
-    """Decode target Simplified Chinese face[2] exact BMP glyph set."""
+    """Decode a target's Simplified Chinese face[2] exact BMP glyph set."""
     if not eg_path.is_file() or face2_va == 0 or face2_size <= 0:
         return None
     raw = eg_path.read_bytes()[:-2]
@@ -73,21 +67,39 @@ def c120_face2_glyphs(
     return frozenset(chars)
 
 
-def validate_bilingual_string(s: str, *, field_name: str, check_face2: bool = False) -> None:
+def target_face2_glyphs(target: TargetProfile | None = None) -> frozenset[str] | None:
+    """Return the Simplified Chinese face[2] BMP glyph set for ``target`` (or ``None`` if unavailable)."""
+    tp = target or load_target()
+    if not tp.stock_eg_filename or tp.budgets.face2_va == 0 or tp.budgets.face2_size <= 0:
+        return None
+    eg_path = ROOT / "local" / "unpacked_z52" / tp.stock_eg_filename
+    return _decode_face2_glyphs(eg_path, tp.budgets.face2_va, tp.budgets.face2_size)
+
+
+def validate_bilingual_string(s: str, *, field_name: str) -> None:
     require(isinstance(s, str) and len(s) > 0, f"{field_name} must be a non-empty string")
     u16_len = len(s.encode("utf-16-le")) // 2
     require(
         u16_len <= UTF16_MAX_CODE_UNITS,
         f"{field_name}={s!r} exceeds {UTF16_MAX_CODE_UNITS} UTF-16 code units ({u16_len})",
     )
-    if check_face2 and any(ord(ch) >= 0x80 for ch in s):
-        glyphs = c120_face2_glyphs()
-        if glyphs is not None:
-            missing = [ch for ch in s if ch not in glyphs]
-            require(
-                not missing,
-                f"{field_name}={s!r} contains characters missing from C1.20 face[2]: {''.join(missing)!r}",
-            )
+
+
+def validate_text_for_target(
+    text: Text,
+    target: TargetProfile,
+    *,
+    field_name: str = "Text.zh",
+    glyphs: frozenset[str] | None = None,
+) -> None:
+    """Validate target-specific Simplified Chinese face[2] glyph coverage for ``text``."""
+    g = glyphs if glyphs is not None else target_face2_glyphs(target)
+    if g is not None and any(ord(ch) >= 0x80 for ch in text.zh):
+        missing = [ch for ch in text.zh if ch not in g]
+        require(
+            not missing,
+            f"{field_name}={text.zh!r} contains characters missing from {target.id} face[2]: {''.join(missing)!r}",
+        )
 
 
 @dataclass(frozen=True)
@@ -98,8 +110,8 @@ class Text:
     en: str
 
     def __post_init__(self) -> None:
-        validate_bilingual_string(self.en, field_name="Text.en", check_face2=False)
-        validate_bilingual_string(self.zh, field_name="Text.zh", check_face2=True)
+        validate_bilingual_string(self.en, field_name="Text.en")
+        validate_bilingual_string(self.zh, field_name="Text.zh")
 
 
 @dataclass(frozen=True)
@@ -413,7 +425,7 @@ class PageSpec:
 
     def __post_init__(self) -> None:
         require(bool(self.id), "PageSpec.id must not be empty")
-        require(self.target in MENU_VALID_TARGETS, f"PageSpec '{self.id}' invalid target: {self.target!r}")
+        require(bool(self.target and self.target.strip()), f"PageSpec '{self.id}' target must not be empty")
         require(
             0 <= self.max_value_width <= DYNAMIC_VALUE_MAX_CHARS,
             f"PageSpec '{self.id}' max_value_width must be 0..{DYNAMIC_VALUE_MAX_CHARS} (got {self.max_value_width})",
@@ -555,13 +567,50 @@ def analyze_page_tree(
     feature: str | None = None,
 ) -> PageTreeAnalysis:
     """Recursively resolve all reachable pages, dependencies, stack depth, capacity, and RAM bounds."""
-    tp = target or _DEFAULT_TARGET
+    tp = target or load_target()
+    tp.require_menu_target(root.target, feature=feature or root.id)
+    face2 = target_face2_glyphs(tp)
     list_capacity = tp.budgets.menu_list_capacity
     max_options = tp.budgets.menu_max_options
     max_stack_depth = tp.budgets.view_stack_max_depth
     slot_sub_title = tp.budgets.text_slot_sub_title
     slot_sub_opt_base = tp.budgets.text_slot_sub_opt_base
     list_base = slot_sub_title - list_capacity
+
+    def _validate_text(t: Text | None, label: str) -> None:
+        if t is not None and face2 is not None:
+            validate_text_for_target(t, tp, field_name=label, glyphs=face2)
+
+    def _validate_widget_texts(w: WidgetSpec, prefix: str) -> None:
+        if isinstance(w, ChoiceWidget):
+            for i, opt in enumerate(w.options):
+                _validate_text(opt, f"{prefix}.options[{i}]")
+            for i, opt in enumerate(w.short_options):
+                _validate_text(opt, f"{prefix}.short_options[{i}]")
+            _validate_text(w.confirm_prompt, f"{prefix}.confirm_prompt")
+        elif isinstance(w, ToggleWidget):
+            for i, opt in enumerate(w.options):
+                _validate_text(opt, f"{prefix}.options[{i}]")
+            for i, opt in enumerate(w.short_options):
+                _validate_text(opt, f"{prefix}.short_options[{i}]")
+        elif isinstance(w, PanelWidget):
+            for i, opt in enumerate(w.short_options):
+                _validate_text(opt, f"{prefix}.short_options[{i}]")
+            for row in w.rows:
+                _validate_text(row.label, f"{prefix}.row[{row.id}].label")
+                for i, vt in enumerate(row.values):
+                    _validate_text(vt, f"{prefix}.row[{row.id}].values[{i}]")
+        elif isinstance(w, ListWidget):
+            for i, opt in enumerate(w.options):
+                _validate_text(opt, f"{prefix}.options[{i}]")
+            for i, opt in enumerate(w.short_options):
+                _validate_text(opt, f"{prefix}.short_options[{i}]")
+        elif isinstance(w, FilePickerWidget):
+            _validate_text(w.fixed_first_item, f"{prefix}.fixed_first_item")
+
+    _validate_text(root.title, f"PageSpec({root.id}).title")
+    for sp in root.subpages:
+        _validate_text(sp.title, f"SubPageSpec({sp.id}).title")
 
     subpage_by_id: dict[str, SubPageSpec] = {sp.id: sp for sp in root.subpages}
     reachable_kinds_list: list[str] = []
@@ -633,6 +682,7 @@ def analyze_page_tree(
         nonlocal max_capacity, uses_scroll_pool, uses_bars, uses_ui_pool
 
         kind = widget_kind_of(widget)
+        _validate_widget_texts(widget, f"Page({node_id})")
         meta = WIDGET_METADATA[kind]
         _add_kind(kind)
         _check_caps(meta.required_capabilities + req_caps, path)
@@ -666,6 +716,7 @@ def analyze_page_tree(
                     raise ValueError(
                         f"{ctx}cyclic subpage reference detected: {' -> '.join((*path, child.id))}"
                     )
+                _validate_text(child.title, f"SubPageSpec({child.id}).title")
                 _visit(
                     child.id,
                     child.widget,
@@ -712,6 +763,7 @@ def analyze_page_tree(
                         raise ValueError(
                             f"{ctx}cyclic subpage reference detected: {' -> '.join((*path, child.id))}"
                         )
+                    _validate_text(child.title, f"SubPageSpec({child.id}).title")
                     _visit(
                         child.id,
                         child.widget,

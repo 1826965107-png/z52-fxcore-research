@@ -31,7 +31,6 @@ class PcnnpAfFeature(Feature):
         ROOT / "runtime" / "services" / "z52_crc32.c",
     )
     include_dirs = (FEAT_DIR,)
-    init_fn = "z52_pcnnp_init"
     tick_fn = "z52_pcnnp_tick"
     ram_bytes = 5696  # state + aligned I/O + 4 KiB worker stack + 64 B selected model name
     ram_align = 64

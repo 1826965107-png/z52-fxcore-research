@@ -21,7 +21,6 @@ class H265OpengateFeature(Feature):
     requires = ("gate",)
     c_sources = (FEAT_DIR / "h265_opengate.c", FEAT_DIR / "h265_hooks.c")
     include_dirs = (FEAT_DIR,)
-    init_fn = "z52_hv_init"
     tick_fn = "z52_hv_tick"
     uses_w5_dec_cb = True
     ram_bytes = 512  # z52_h265_og_state_t (checked by _Static_assert)

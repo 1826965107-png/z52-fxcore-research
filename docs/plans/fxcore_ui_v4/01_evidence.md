@@ -72,9 +72,9 @@
 - 同一菜单有可复核的中英文图、显示模式与采样信息，诊断改动对 release 补丁和双档常驻零影响。
 - 各项原型结论交给对应阶段。无缺口时沿用冻结基线。有获批改动时先完成双档配对和透传回归，再重新冻结。未验证的路径保持不可用。
 
-## 阶段 1 落盘与 C2 交接信息（宿主 / QEMU 已验，待 `G1` 实机确认）
+## 阶段 1 落盘与 C2 / `G1` 交接基线（宿主 / QEMU / `G1` 实机已闭环）
 
-> 以下为 `feat/ui-v4` 分支 **C2（阶段 1 截图与只读诊断）** 的已落盘基线，供 `G1` 实机集中取证与后续 `C3`～`C7` 阶段衔接使用。未实机验证项均显式标明待 `G1` 确认。
+> 以下为 `feat/ui-v4` 分支 **C2（阶段 1 截图与只读诊断）** 及 **`G1` 实机取证修正**后的基线，供后续 `C3`～`C7` 阶段直接消费。
 
 ### 1. 构建基线与 `release` 零漂移
 
@@ -86,21 +86,52 @@
 | 能力 | 机身侧 / 宿主入口 | 已验证边界与安全红线 |
 | --- | --- | --- |
 | 只读显示诊断 | `FXP2_CMD_DISP_INFO (0x001E)` · [z52_ptp_diag.c](../../../features/debug/ptp_debug/z52_ptp_diag.c) · `z52_ptp.py disp` | 无需写解锁；原子读取 `DISP0/DISP1` MMIO、`FW_UI_LANG_VA (0x0A03058E28)`、菜单栈及 `stage_owner` 归属 |
-| 静态菜单 `screenshot` V1 | `FXP2_CMD_DISP_SNAP (0x001F)` · [screenshot.py](../../../tools/ptp/screenshot.py) · `z52_ptp.py screenshot <png> --meta <json>` | 仅开放已验证 LCD（unit 1）Format 6 `YYUV+A8` 单槽静态菜单；显式拒 EVF/未知格式/Layer 1/多槽/翻页中 `layer_req!=0`/非菜单；逐页 `AT S1E1R` 验 NC DRAM（`0x44`）且不对普通内存盲目失效缓存；前后描述符 + 菜单状态 + `pre_crc32 == stream_crc32 == post_crc32` 防 ABA，坏帧绝不写盘 |
-| 暂存槽独占互斥 | `z52_ptp_debug_ram_t.stage_owner`（原子 CAS `NONE/FS/SNAP`） | 无活跃 SD 流时独占借用单槽 0（`256 KiB` 沿用 `FXP2_OP_FETCH`），期间拒 `FS_OPEN`/`FS_CRC32`/`FS_WRITE (ERR_BUSY)`，零侵入 `z52_ptp_fs` 4 态异步流水线；`END`/`ABORT`/`CANCEL`/断线/`WL.DBG` 撤销自动释放 |
+| 静态菜单 `screenshot` V1 | `FXP2_CMD_DISP_SNAP (0x001F)` · [screenshot.py](../../../tools/ptp/screenshot.py) · `z52_ptp.py screenshot <png> --meta <json>` | 仅开放已验证 LCD（`DISP1 out_mode=0`）Format 6 `YYUV+A8` 单槽静态菜单；显式拒 EVF（`out_mode=1`）/未知格式/Layer 1/多槽/非菜单；逐页 `AT S1E1R` 强制核验统一 Normal NC DRAM（`0x44`）且不对普通内存盲目失效缓存；前后描述符稳态（含 `l0_layer_req` 不变，兼容真机 `P-DBG-04`）+ 菜单状态 + `pre_crc32 == stream_crc32 == post_crc32` 防 ABA，坏帧绝不写盘 |
+| 暂存槽独占互斥 | `z52_ptp_debug_ram_t.stage_owner`（原子 CAS `NONE/FS/SNAP`） | 无活跃 SD 流时独占借用单槽 0（`256 KiB` 沿用 `FXP2_OP_FETCH`），期间拒 `FS_OPEN`/`FS_CRC32`/`FS_WRITE (ERR_BUSY)`，零侵入 `z52_ptp_fs` 4 态异步流水线；`END`/`ABORT`/`CANCEL`/断线/`WL.DBG` 撤销自动取消信箱并释放，持久 `--wpd` 会话下次 `BEGIN` 自动回收中断孤儿 `SNAP` |
 | 审计 `rtos` 白名单 | `FXP2_CMD_RTOS_DIAG (0x0020)` · `z52_ptp.py rtos <list\|disp\|ref-tsk\|imb\|sd\|props>` | 机身端数字操作码白名单（无字符串透传），未知码拒 `ERR_BAD_CMD`；`ref-tsk`/`imb`/`sd`/`props` 强制写解锁与宿主 `_with_write` 自动复锁；原子 `diag_busy` 拒重入，输出有界并带 `truncated` 标志 |
 
 ### 3. 宿主与无头 QEMU 验证证据
 
-- **宿主**：`PYTHONDONTWRITEBYTECODE=1 python3 tools/selftest.py` 235/235（29 模块）+ `check_docs.py`（25 篇 0 问题）全绿；双档全量 `verify_package_pair` 与 `.fxpatch` 通过。
+- **宿主**：`PYTHONDONTWRITEBYTECODE=1 python3 tools/selftest.py` 236/236（29 模块）+ `check_docs.py`（25 篇 0 问题）全绿；双档全量 `verify_package_pair` 与 `.fxpatch` 通过。
 - **无头 QEMU `--usbip`**：[qemu_ptp_e2e.py](../../../tools/qemu_ptp_e2e.py) 与 [qemu_observer_e2e.py](../../../tools/qemu_observer_e2e.py) 全通；同菜单（`0x001` 照片拍摄菜单 `1024×682` Format 6，`alpha_all_opaque=true`）英文（`lang=1`）与简体中文（`lang=8`）经 `--usbip` 抓图均与 QMP `screendump` **100% 像素零差一致**（单帧 `~336–346 ms`，其中传输 `~174–186 ms`、解码 `~146–149 ms`、PNG 编码 `~13 ms`）。
 
-### 4. 移交 `G1` 实机与后续阶段的待核验项
+### 4. 移交 `G1` 实机与后续阶段的待核验项（已于下方 G1 实机闭环）
 
-1. **待 `G1` 实机核验**（经 `python3 tools/z52_ptp.py --wpd push-patch` 推送 `build/sd_card_debug/Z52/WL.PATCH` 并按 5–10 秒断电重载）：
-   - 真机 `--wpd` 连续多次 `screenshot` 成功率、重试次数、传输与 PNG 编码耗时分布及 LCD 拍屏比对；
-   - 真机核实菜单态 `DISP1` 平面 `AT S1E1R` 属性（确认是否同为 `0x44` NC DRAM）；
-   - 真机 `disp` 与 `rtos list/disp/ref-tsk/imb/sd/props` 无副作用核验及断线自动复锁/释放暂存槽；
-   - 无 `Z52/WL.DBG` 时 130 原厂 PTP 操作码 100% 透传复核。
+1. **待 `G1` 实机核验**（已完成并记入下方「实机卡点 G1 结论」）：
+   - 真机 `--wpd` `screenshot` V1 抓图与 `DISP1` 寄存器核实：实机初测发现 [P-DBG-04](../../PITFALLS.md#p-dbg-04-真机-expeed-7-disp1-0x2684-稳态读-0x3-且-lcdevf-共用-disp1) 后已同步修正 `z52_ptp_diag.c` 与 `proto.py`（零新增 RAM、`release` 与双档常驻零漂移），并完成真机 5 连拍基准（5/5 成功、0 重试、像素 SHA-256 100% 复现、肉眼成图校验无误）；
+   - 真机 `disp` 与 `rtos list/disp/ref-tsk/imb/sd/props` 无副作用核验及自动复锁/暂存槽释放（已通过）；
+   - 无 `Z52/WL.DBG` 时 130 原厂 PTP 操作码 100% 透传复核（未在本次在线会话移除 `WL.DBG`，留归 `G2` 离线拔卡/去标复核）。
 2. **范围外保留**：外部 `z52-qemu` 主副拨轮 4 根 GPIO 引脚（C2 可选项）未改动；EVF 截图与 LiveView+HUD 合成留归后续 V2/V3 独立增强。
+
+---
+
+## 阶段 1.5 实机卡点 `G1` 取证记录与阶段 2 决策（`z52_c120` · `--profile debug`）
+
+> 实机环境：Nikon Z5 II C1.20（`debug` 档冻结常驻与同版 `loader_manifest.json` 一致、`abi=v3`，经 `z52_ptp.py --wpd push-patch` 推送修正后的 `build/sd_card_debug/Z52/WL.PATCH` `608,984 B` / `file_crc32=0x7f022da4` / `patch_crc32=0xef277f3e` 并 5–10 秒断电冷重载，A 卡 exFAT 256 GB 含 `Z52/WL.DBG`，B 槽空）。全程不改业务代码、不刷 `.bi`、末态已卸载全部热探针（`active=0/16`）并复锁只读（`write_unlocked=false`、`probe_faults=0`、`Blackbox valid=False`）。
+
+### 1. 阶段 1（C2 截图与只读诊断）实机核验结果
+
+| 验证项 | 宿主 / QEMU | 实机（Z5 II C1.20 `--wpd`） | 结论与后续动作 |
+| --- | --- | --- | --- |
+| `disp` / `rtos` 全部 6 项白名单与自动复锁 | `selftest` 235/235 + `--usbip` 全通 | `disp --json`、`rtos list/disp/ref-tsk 310/imb 0 8/sd/props` 全通无副作用；调用后 `status` 确认 `write_unlocked=false`、`stage_owner=NONE` | **通过** |
+| `DISP1` 平面 `AT S1E1R` 属性 | QEMU 验证 `0x44` | LiveView、LCD 菜单（`0x01A`/`0x0BC`）与 EVF 菜单均确认 `color_attr=0x44, alpha_attr=0x44`（Normal NC DRAM） | **通过** |
+| `screenshot` V1 非菜单 / EVF 拒绝 | 宿主 + QEMU 均拒绝 | LiveView 与 EVF 菜单（`DISP1 out_mode=1` `1280×960`）均返回 `ERR_UNSUPPORTED`，未落盘且自动释放 `stage_owner=NONE` | **通过** |
+| `screenshot` V1 静态菜单实机 5 连拍 | `selftest` 235/235 + `qemu_ptp_e2e.py`（中英 100% 像素一致）+ `qemu_observer_e2e.py` 全通 | 修正 [P-DBG-04](../../PITFALLS.md#p-dbg-04-真机-expeed-7-disp1-0x2684-稳态读-0x3-且-lcdevf-共用-disp1)（以描述符+菜单+三重 CRC32 稳态判定替代 `l0_layer_req==0`，按 `out_mode==0` 严控 LCD，并兼容 `disp_va_state==3` 读栈）后，在 `0x01A`（照片拍摄菜单 `lang=8` `1024×682` Format 6）连续抓图 **5/5 成功、0 重试、`verified_static_menu`、`unique_sha=1`（`pre==stream==post==0xa28fbd1f`）**；耗时均值：传输 `2,022.9 ms`（机内 6 MiB NC DRAM 三次读 `2,015.3 ms`）、解码 `135.2 ms`、PNG 编码 `11.4 ms`、总计 **`2,169.8 ms`**（PNG `115,160 B`，人工视觉核验清晰无偏色/撕裂） | **通过**（仅无 `WL.DBG` 透传留 `G2` 离线复核） |
+
+### 2. 阶段 1.5 六大专题三端证据与「补丁可行 / 需常驻评审 / 证据不足」结论
+
+| 专题 | 静态 ROM / 宿主证据 | 无头 QEMU 证据 | 实机（`G1`）证据 | 结论 |
+| --- | --- | --- | --- | --- |
+| **1. RAM 扩容**（1 MiB `patch_ext`） | `layout.toml`/`wl_patch.py`/`z52_patcher.html` 统一 `1,572,864 B`（1.5 MiB）整文件上限；动态由 `wl_patch_init()` 在 `loaded=0` 时清零 `patch_ext`，静态由 `z52_static_early_reset_trampoline` 在 `0x40D6C3A0` 先清零 `patch_ext`；`release full` 代码余 `1,055.6 KiB` / `patch_ext` 余 `512 KiB`，`debug full` 代码余 `941.3 KiB` / `patch_ext` 余 `411 KiB` | 动态与静态 `full` 冷启进取景正常；`--usbip` 验 `ptp_debug`/`observer` 运行于 `patch_ext` | `AT S1E1W` 验证 `0x0A16480000..0x0A1657FFF0` 全段 `PA==VA`、`attr=0xff`（可写 WB DRAM），`AT S1E1R` 验证 RX `0x40A80000..0x40B7FFF0` 1:1 映射同物理地址；`tid=310` 栈位于 `0x0A16480000`，`0x0A16489400` Observer `ZOBS` 活跃；冷重载后零故障（静态单包实机暖唤醒待后续需要发布静态包时另验） | **补丁可行**（免改常驻） |
+| **2. 对象与资源**（强制离页 + OpenVG + LCD/EVF） | `MenuApp`（`.data` `0x0A028496E0`）单线程运行；退出链 `0x405143B4` 严格按序调 `0x403E6A44`（`handler[1]` @ `+0x08`）→ `0x403BC768`（`win_teardown`）→ `MenuApp->on_stop`（`.data` `0x0A02849758`）。`list_clear` 不调非池对象 `+0x58` 析构，须挂 `.data` `handler[1]` + `on_stop`（零常驻挂点）。Khronos OpenVG 由独立 **`GRAPHIC` 任务（`0x402EE700`）** 独占，原厂提供线程安全同步封装（`0x402F1360`/`0x402F1524`/`0x402F1820`/`0x402F190C`/`0x402F1248`），单次调用内自建/自毁 VG 句柄并恢复状态，返回即完成 GPU 同步。暖唤醒 CPU0 单线程先经 `0x40D6C3A0` 重置 `.data`/RTOS 再加载补丁 | `0x15540000` OpenVG 路径光栅化与菜单导航已验证 | ① 实机读出 `MenuApp`、`GRAPHIC` 任务（`tid=207`、`0x0A02FB9D38=0xCF` 确证 IPC 模式启用）与 `0x0BC` 窗口（`+0x18/+0x20` 容器、`.data` `handler[1]=0x4060A570`）；② 8 路只读 `--count-only` 热探针在 `0x0BC` 实测：**半按快门**命中 `0x40514484 (handler[1]) +1` / `0x4051448C (win_teardown) +1` / `0x4051283C (on_stop) +1`；**照片/视频拨杆**同样精确命中 `+1 / +1 / +1`；页内切页命中 `0x403B819C (handler[1]) +2`；GUI 绘制 `0x40403194` 命中 `1,194` 次、`GRAPHIC` IPC `0x402EEFF8` 命中 `32,420` 次、VG 填充 `0x402EE848` 命中 `190` 次；③ **LCD↔EVF 切换**实测 `DISP1` 在 `1024×682` 与 `1280×960` 间切换且 `0x0BC` 窗口栈（`depth=3`）保持不销毁；④ USB 连接下物理 `PLAY` 键被原厂屏蔽（ROM 静态确证与半按共用 `MenuApp` bit 0 退出链，待 `G2` 离线复核；待机暖唤醒硬件归零与对象挂载绘制留 `C4`/`G2` 闭环） | **补丁可行**（免改常驻；同步修订 [03a2_graphics.md](03a2_graphics.md) 与 [P-UI-06](../../PITFALLS.md#p-ui-06-menuapp-不可直调-vgwin_teardown-不调非池析构及动态文本槽-25-冲突)） |
+| **3. 叶页与分类**（右值列 + `custom 0x18A`） | 行模板 `tpl 0x04/0x07/0x08/0x0F` + `row[4] |= 0x0D` 原生支持叶页独立 `0x4B19` 右值文本控件，可用 `0x403FE498` 调整矩形并 `fw_widget_set_align(..., 2)` 右对齐；动态文本表 `0x0A03423738` 共 300 槽。`custom 0x18A` 原厂已有 4 个已注册隐藏行（`0x3449` a / `0x340D` b / `0x32DD` d / `0x344E` g），且 `0x405240AC` 全部 4 处 ROM 调用者均可经可写 `.data`（`entry`/`on_exit` + `z52_menu_custom_events`）接管，支持任意多行扩容且零常驻挂点 | 宿主与 QEMU 已验单隐藏行 `0x344E` 与叶页 `0x4B19` 绑定 | 实机核查动态文本表发现 **槽 `25` 已被原厂占用**（`len=2, style=0x0220`），而高段 **`274..299` 全部 26 槽实机确认为空（`used=[]`）**，叶页右对齐数值槽应限定从 `274..299` 按面板可见行有界分配 | **补丁可行**（免改常驻） |
+| **4. 双卡身份** | 动态双档链接强实现 `z52_loader.c`（`mount_gen[2]` @ `0x0A165FF990`，经 6 处 `sd_mount_state` 挂点递增）；静态仅链接 `z52_fs.c` 弱实现（0/1 就绪，存在同卡快速拔插 ABA 盲区）。ROM 反汇编确认 Z5 II 实际 `CARDPS0`/`CARDPS1` 驱动在固定静态 RAM 保存两槽 **128-bit 硬件 SD CID**（卸载即清零）：Slot A `0x0A02E5E918 + dev0*0x10`（`dev0=1 → 0x0A02E5E928`），Slot B `0x0A02E5EF48 + dev1*0x108 + 0x1C`（absent 时 `0x0A0280EF88=-1`）；另在 `mount_obj`（`*(u64*)0x0A04A7FEC0 + 0x1B77E0`）缓存卷标与挂载态（注：`0x0A02FA86E0`/`0x0A02E5F368` 为未使用 CFexpress 路径） | QEMU `QSD2` 模拟卷代次验证通过 | 实机确认 `0x0A02FA86E0`/`0x0A02E5F368` 为全零；从 **`0x0A02E5E928`（及原始大端 `0x0A02E5EE44`）直接读出 A 卡真实 128-bit SD CID**（`MID=0x27 Phison`, `OID="PH"`, `PNM="TOPSD"`, `PSN=0xDA44FCF1`, `MDT=0x018C`），B 槽 `0x0A02E5EF64` 为零且 `0x0A0280EF88=-1`；`0x0E1B1BE5A0` 读出卷标 `"NIKON Z5_2 "` 与 `mount_state=4`；VCB `0x0A04C59740` 读出 `fs_type=4`（exFAT）。（两卡物理互换与快速热拔插留 `G2` 双测试卡验收） | **补丁可行**（免改常驻；同步修订 [03a3_assets.md](03a3_assets.md)） |
+| **5. 文件**（原厂 `fw_fs` 子目录、长名与替换） | `fw_fs_enum_dir (0x402E44E4)` 串行运行在 FS RPC 互斥锁下，补丁侧可自带私有 RAM 回调上下文、**完全无需复用 `0x0A165DFFC0`**；`attr_mask=0x37` 返回文件+子目录（`+0x20E & 0x10`）。**发现三项硬约束**：① `fw_fs_rename (0x402E41A0 → 0x408CC7E8)` 同卷覆盖目标时先显式调 `unlink(new_path, 0)` 再改名，**不具备断电原子性**（跨卷拒 `0x80002010`）；② `0x408C0B20` 仅在 **exFAT (`fs_type=4`)** 填充 `+0x0E` UTF-16LE LFN，**FAT32/FAT16 跳过 `0x0F` 仅返 8.3 SFN** 且路径校验强约束 8.3；③ 盘符后路径上限 **127 B**、仅认 `\`，打开句柄 `fd=(drive<<16)\|slot` 与路径 API 均不绑挂载代次。另发现只读 `fw_fs_get_free_space (0x402E43D4)` | `QSD2` 仅模拟只读目录 | 在授权受管目录 `A:\Z52\_G1TEST\` 实测闭环并彻底清理：`fw_fs_mkdir` 建嵌套长名子目录成功；`fw_fs_enum_dir`（经 `ptp_debug` 私有 RAM）返回 `attr=0x10` 子目录且无 `.`/`..`（新建 ASCII 名在 exFAT 上转大写，卡上既有混合大小写 LFN 完整保留）；`fw_fs_rmdir` 对非空目录安全拒 `0x80000020`；**`fw_fs_rename` 同目录覆盖已存在文件直接返回 `rc=0` 并替换内容**，且支持同卷跨子目录移动；清理后 `A:\Z52` 无残留（FAT32 卡片实测与故障中断恢复留 `C5`/`G2`） | **补丁可行**（免改常驻；同步修订 [03a3_assets.md](03a3_assets.md) 与 [P-FS-01](../../PITFALLS.md#p-fs-01-fw_fs_rename-不具断电原子性fat32-仅-83-sfn-与句柄无代次)） |
+| **6. 取景**（`0x0BC` 遮挡与静照隔离） | `0x001` 下全部菜单（含 `0x01A`/`0x0BC` 乃至原厂优化校准调整页 `0x054`/`0x055`）`PageDesc+0x00` bit 31=1（不透明背景），清 `0x0A0338AC10` bit 31。`photo_lut` 全部 MIPU 读写均经已有槽（LV: 12/49..52；Still: 3/4/7/9/13），可零常驻挂点物理隔离已提交参数与预览参数；**另查出 `z52_isp_mipu.c` 隐患**：LV 槽 12 与 Still FE 槽 13 目前用独立锁原地暂改 `lv_meta+0x3D0`，C6 须合并单锁并在 Still S0/S1 `before` 原子清 `preview_active=0` | QEMU 确认 `0x001` 菜单下 `alpha_min==0xFF` 且不透明 | 在 `0x01A` 与 `0x0BC`（`照片 LUT` 叶页）实测：`disp_va_state=2`、`0x0A0338AC10=0x20`（bit 31=0）、`DISP1 direct_fmt=0`（LiveView 为 `4`）、当前 `alpha_pa=0x0a1e653400` 顶/中/底采样全为 `0xFF`（100% 不透明）、`MIPU_LV`（`0x0A165FD020`）计数恒为 `0` 不推进。**确证 `0x0BC` 菜单下 LiveView 完全遮挡且停止** | **补丁可行**（免改常驻；`0x0BC` 内照片 LUT 强度定案为**暂存编辑 + OK/BACK**，同步修订 [03b_photo_lut.md](03b_photo_lut.md)） |
+
+### 3. 阶段 2 常驻决策结论
+
+**六大专题全部为「补丁可行」、零常驻缺口——正式跳过阶段 2（不立项 `C2b` 常驻提交）。**
+- `release` 与 `debug` 冻结常驻 Loader（身份查[变更记录「当前版本」](../../CHANGELOG.md#当前版本)及同版 `loader_manifest.json`）保持**逐字节零漂移、免重刷 `.bi`**，后续 `C3`～`C7` 全部在动态 `WL.PATCH` 内推进（静态单包按已有 `0x40A80000` 上限与 `z52_static_early_reset_trampoline` 同步演进，其同卡快速热拔插无常驻代次的限制明示于方案）。
+- `P-DBG-04` 实机小修已在同分支落地并通过 `selftest.py`（235/235）、`qemu_ptp_e2e.py`、`qemu_observer_e2e.py` 及 Z5 II 实机 5 连拍闭环，`release` 补丁与双档常驻保持逐字节零漂移。
 

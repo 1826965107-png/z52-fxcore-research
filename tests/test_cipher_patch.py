@@ -961,9 +961,9 @@ assert.strictEqual(E.canUseWebCrypto(), false);
   assert.throws(() => E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlBadCrcPath))), /CRC32 mismatch/);
   assert.throws(() => E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlBadRoPath))), /Pure-RO violation/);
   assert.throws(() => E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlBadAbiPath))), /Unsupported WL\.PATCH ABI/);
-  const wlMax = E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlMaxOkPath)));
+  const wlMax = E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlMaxOkPath)), "z52_c120");
   assert.strictEqual(wlMax.file_bytes, 1572864);
-  assert.throws(() => E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlOver4bPath))), /effective 1\.5 MiB window/);
+  assert.throws(() => E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlOver4bPath)), "z52_c120"), /exceeds effective target window/);
 
   // 7. Smart drop file classification
   assert.strictEqual(E.classifyDroppedFile("Z5_2_0120_loader.fxpatch", null), "patch");

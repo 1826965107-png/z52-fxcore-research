@@ -1049,14 +1049,7 @@ class DebugCommandsMixin:
         return []
 
     # ---- Stage 1: Display Diagnostics, Screenshot V1 & Audited RTOS Whitelist ----
-    def do_disp(self, arg: str) -> None:
-        """Read-only display units (EVF/LCD) & UI menu state: disp [--json]"""
-        toks = self._split(arg)
-        as_json = "--json" in toks
-        info = self.client.disp_info()
-        if as_json:
-            print(json.dumps(info.to_dict(), indent=2))
-            return
+    def _print_disp_info(self, info: Any) -> None:
         mode_s = "VIDEO" if info.shoot_mode == 1 else "PHOTO"
         var_s = "EVF" if info.va_variant == 1 else "LCD"
         menu_s = (
@@ -1082,6 +1075,16 @@ class DebugCommandsMixin:
                 f"alpha={self.st.cyan(f'{u.alpha_pa:#012x}')} (s={u.astride} attr={u.alpha_attr:#06x})  "
                 f"csc=[{u.csc[0]:#010x}, {u.csc[1]:#010x}, {u.csc[2]:#010x}]"
             )
+
+    def do_disp(self, arg: str) -> None:
+        """Read-only display units (DISP0/DISP1 LCD & EVF) & UI menu state: disp [--json]"""
+        toks = self._split(arg)
+        as_json = "--json" in toks
+        info = self.client.disp_info()
+        if as_json:
+            print(json.dumps(info.to_dict(), indent=2))
+            return
+        self._print_disp_info(info)
 
     def do_screenshot(self, arg: str) -> None:
         """Capture verified static-menu PNG: screenshot <out.png> [--meta out.json] [--display lcd|evf|auto] [--retries 3] [--allow-non-menu] [--json]"""
@@ -1196,7 +1199,7 @@ class DebugCommandsMixin:
             if as_json:
                 print(json.dumps(info.to_dict(), indent=2))
             else:
-                self.do_disp("")
+                self._print_disp_info(info)
             return
 
         if sub in ("ref-tsk", "ref_tsk"):
@@ -1239,7 +1242,8 @@ class DebugCommandsMixin:
             if as_json:
                 print(json.dumps(sd.__dict__, indent=2))
                 return
-            owner = {0: "NONE", 1: "FS", 2: "SNAP"}.get(sd.stage_owner, str(sd.stage_owner))
+            from .proto import format_stage_owner
+            owner = format_stage_owner(sd.stage_owner)
             print(
                 f"{self.st.bold_cyan('SD Slots:')} active={sd.active_slot}  "
                 f"A:(mounted={sd.slot0_mounted} mgen={sd.slot0_mount_gen} rc={sd.slot0_rc:#x})  "

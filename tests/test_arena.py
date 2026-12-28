@@ -109,14 +109,35 @@ int main(void) {
     assert(z52_arena_contains_live(&a, inner, 128u) == 0);
     assert(z52_arena_rewind(&a, &m1) == Z52_ARENA_ERR_STALE);
 
-    /* Outer rewind after nested re-allocation invalidates deeper mark */
+    /* Outer rewind after nested re-allocation invalidates deeper mark (ABA truncation regression) */
     z52_arena_mark_t m2;
     assert(z52_arena_alloc(&a, 32u, 16u) != NULL);
-    assert(z52_arena_mark(&a, &m2) == Z52_ARENA_OK);
+    assert(z52_arena_mark(&a, &m2) == Z52_ARENA_OK); /* m2.offset == 96, depth == 1 */
     assert(z52_arena_alloc(&a, 32u, 16u) != NULL);
     assert(z52_arena_rewind(&a, &m0) == Z52_ARENA_OK);
     assert(z52_arena_used(&a) == 0u);
+    uint8_t *live_after_outer = (uint8_t *)z52_arena_alloc(&a, 160u, 16u);
+    assert(live_after_outer != NULL && z52_arena_used(&a) == 160u);
+    memset(live_after_outer, 0xCC, 160u);
+    /* Even though used (160) >= m2.offset (96), stale inner m2 MUST fail and leave 160 B untouched */
     assert(z52_arena_rewind(&a, &m2) == Z52_ARENA_ERR_STALE);
+    assert(z52_arena_used(&a) == 160u);
+    for (uint32_t i = 0u; i < 160u; i++) assert(live_after_outer[i] == 0xCCu);
+    /* Pushing new scopes up to depth 1 still rejects stale m2 due to monotonic 64-bit scope_id */
+    z52_arena_mark_t n0, n1;
+    assert(z52_arena_mark(&a, &n0) == Z52_ARENA_OK);
+    assert(z52_arena_mark(&a, &n1) == Z52_ARENA_OK);
+    assert(z52_arena_rewind(&a, &m2) == Z52_ARENA_ERR_STALE);
+    assert(z52_arena_rewind(&a, &n0) == Z52_ARENA_OK);
+
+    /* Bounded scope depth (Z52_ARENA_MAX_SCOPES == 16) enforced cleanly */
+    assert(z52_arena_reset(&a) == Z52_ARENA_OK);
+    z52_arena_mark_t stack_marks[Z52_ARENA_MAX_SCOPES + 1u];
+    for (uint32_t d = 0u; d < Z52_ARENA_MAX_SCOPES; d++) {
+        assert(z52_arena_mark(&a, &stack_marks[d]) == Z52_ARENA_OK);
+    }
+    assert(z52_arena_mark(&a, &stack_marks[Z52_ARENA_MAX_SCOPES]) == Z52_ARENA_ERR_DEPTH);
+    assert(z52_arena_rewind(&a, &stack_marks[0]) == Z52_ARENA_OK);
 
     /* Reset invalidates live mark (even at offset 0!) and reset_zero clears backing memory */
     z52_arena_mark_t m_pre_reset;

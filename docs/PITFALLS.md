@@ -17,6 +17,8 @@
 | 版本页底部状态不显示 | [P-UI-03](#p-ui-03-版本页的-16-位-ui-标志) |
 | 首次进菜单左侧标题空白 | [P-UI-04](#p-ui-04-首次进入菜单时标题空白) |
 | 文件列表出现可聚焦空行或切换长短列表叠字 | [P-UI-05](#p-ui-05-文件列表空行和叠字) |
+| `MenuApp` 调裸 `vg*` 异常、非池对象退出漏析构、动态文本槽 25 冲突 | [P-UI-06](#p-ui-06-menuapp-不可直调-vgwin_teardown-不调非池析构及动态文本槽-25-冲突) |
+| 同卷 `fw_fs_rename` 断电丢目标、FAT32 列表无 LFN、换卡后旧句柄串写 | [P-FS-01](#p-fs-01-fw_fs_rename-不具断电原子性fat32-仅-83-sfn-与句柄无代次) |
 | 实机取景掉到约 3 FPS，QEMU 正常 | [P-LV-01](#p-lv-01-非缓存-dram-导致实机掉帧) |
 | 伪色花屏、底部越界、红灰或绿粉闪烁 | [P-LV-02](#p-lv-02-disp-格式裁剪与重复帧) |
 | JPEG 预编码连拍漏处理 / QEMU 读不回 JPEG 寄存器 | [P-LV-04](#p-lv-04-jpeg-同地址去重与-qemu-只写寄存器) |
@@ -38,6 +40,7 @@
 | 实况照片机内回放右/底花屏拉丝、报 1s 错、退播死锁重启或删片复用编号无实况 | [P-PB-01](#p-pb-01-实况照片-movieplay-几何裁剪trakmebx-与退播死锁) |
 | 实况照片机内回放播完定格在结尾永久卡死（须拔电池） | [P-PB-02](#p-pb-02-cfr-总帧数-vf--3--1-触发原厂-movieplay-eof-死锁) |
 | PTP 批量传输 8 字节拷贝崩溃或未走快路径 | [P-DBG-03](#p-dbg-03-原厂-fw_ptp_payload-返回-4-mod-8-与严格别名优化) |
+| 真机 `screenshot` V1 必报 `ERR_CHANGED`，或 EVF 下 `DISP0` 全零且 `disp` 显示菜单未激活 | [P-DBG-04](#p-dbg-04-真机-expeed-7-disp1-0x2684-稳态读-0x3-且-lcdevf-共用-disp1) |
 
 ## 构建与 ROM
 
@@ -110,6 +113,16 @@
 
 - **根因**：固定 9 行面板用空格填尾行时原厂仍绘灰底并允许聚焦；从短列表切长列表只重绑文字会叠字，单调 `fw_set_cursor` 不迁移黄色高亮。
 - **修法**：按真实条数更新描述符、隐藏尾行并同步高亮与原厂列表布局，详见[文件浏览与槽位选择](reference/UI_MENU.md#文件浏览与槽位选择)。
+
+### P-UI-06 `MenuApp` 不可直调 `vg*`、`win_teardown` 不调非池析构及动态文本槽 25 冲突
+
+- **根因（C1.20 ROM + 真机 G1 实证）**：1）Khronos OpenVG 1.1（`0x4025xxxx`）上下文由独立 **`GRAPHIC` RTOS 任务（`tid=207`，`0x402EE700`，`0x0A02FB9D38=0xCF`）** 独占，`MenuApp`（`0x0A028496E0`）直接调裸 `vg*` 会跨任务无上下文访问；2）`win_teardown (0x403B8868)` 经 `list_clear (0x403A7284)` 仅解链 `[win+0x20]` 节点而**不调** `obj->dtor (+0x58)`，只有分配在原厂 `window->pool (+0x48)` 内的对象才会被 `pool_free (0x403A28C0)` 析构；3）动态文本表（`0x0A03423738`，300 槽）中**槽 `25` 已被原厂使用**（实机 `len=2, style=0x0220`）。
+- **修法**：1）UI 矢量绘制统一走原厂线程安全同步 IPC 封装（`0x402F1360` 裁剪、`0x402F1524` 填圆角矩形、`0x402F1820` 描边、`0x402F190C` 清除、`0x402F1248` `vgFinish`），调用内自建/自毁 VG 句柄并恢复状态；2）挂载于 `patch_ext` 的 FXCore 绘制对象通过挂接可写 `.data` 叶页 `handler[1]`（`+0x08`）与 `MenuApp->on_stop`（`0x0A02849758`）在 `win_teardown` 前 100% 摘除；3）叶页右对齐数值动态槽限定从实机确认空闲的 **`274..299`（26 槽）** 有界分配。
+
+### P-FS-01 `fw_fs_rename` 不具断电原子性、FAT32 仅 8.3 SFN 与句柄无代次
+
+- **根因（C1.20 ROM + 真机 G1 实证）**：1）`fw_fs_rename (0x402E41A0 → 0x408CC7E8)` 虽在同卷目标已存在时返回 `0` 并完成覆盖（跨卷拒 `0x80002010`），但内部先显式调用 `unlink(new_path, 0)` 再改名，若两步间掉电会导致正式文件缺失而候选残留；2）`fw_fs_enum_dir (0x402E44E4)` 的 `0x220` 结构体中 `+0x0E` UTF-16LE LFN 仅在 **exFAT（`VCB+0x72 == 4`）** 填充，**FAT32/FAT16（`0x408C0B20`）跳过 `0x0F` 长名项仅返 8.3 SFN** 且路径校验 `0x408D1738` 强制 8.3 语法；3）盘符后路径上限 **127 B** 且仅认 `\`；打开句柄 `fd = (drive<<16)|slot_idx` 与路径 API 均不绑挂载代次，热换卡后可能静音命中新卡或复用同槽 `fd`。
+- **修法**：受管文件替换采用同卷保留旧副本（或可恢复候选）的两阶段恢复协议，禁止假定 `fw_fs_rename` 断电原子；枚举与打开显式兼容 exFAT LFN 与 FAT32 8.3 SFN 回退并校验 `<= 127 B` 相对路径；所有有副作用阶段前后复核 `(mount_gen, 128-bit SD CID)`（Slot A `0x0A02E5E918 + dev0*0x10` / Slot B `0x0A02E5EF48 + dev1*0x108 + 0x1C`）并在代次变化时立即停止并关闭句柄。
 
 ## 取景与 DMA
 
@@ -229,6 +242,12 @@
 
 - **根因**：`fw_ptp_payload()`（`0x4080414C`）执行 `add x0, x8, #0xc`，对 8 字节对齐对象返回 `4 mod 8` 偏移；强转 `uint64_t*` 在 `-O2` 下违反严格别名。
 - **修法**：[z52_ptp_internal.h](../features/debug/ptp_debug/z52_ptp_internal.h) 用 `__attribute__((__may_alias__))` 定义 `ptp_u64_alias_t` / `ptp_u32_alias_t` 提供双快路径。
+
+### P-DBG-04 真机 EXPEED 7 `DISP1 +0x2684` 稳态读 `0x3` 且 LCD/EVF 共用 `DISP1`
+
+- **现象**：QEMU `--usbip` 全通的 `screenshot` V1 在真机静态菜单（`0x01A`/`0x0BC`）恒报 `ERR_CHANGED`；切到 EVF 菜单时 `DISP0 (0x15480000)` 全零、`DISP1 (0x15484000)` 变为 `1280×960` 且 `disp` 显示 `menu=(inactive)`。
+- **根因（Z5 II C1.20 G1 实机实证）**：1）`z63-qemu` 仿真模型在每次 scanout 锁存后将 `+0x2684 (L0_LAYERREQ)` 清零，而真机 EXPEED 7 硬件在 LiveView 与静态菜单下均稳态读出 **`0x3`**（从不清零），导致 `z52_ptp_diag.c` 的 `l0_layer_req != 0` 检查恒拒真机帧；2）Z5 II 的 LCD 与 EVF 共用 **`DISP1 (0x15484000)`**（LCD：`out_mode=0, control=0x13, 1024×682, disp_va_state=2`；EVF：`out_mode=1, control=0x12, 1280×960, disp_va_state=3`，`DISP0` 全程 OFF），且菜单态 `DIRECT_CTRL` 仍读 `0x3` 仅 `DIRECT_FMT` 由 `4` 变为 `0`；`z52_ptp_diag.c` 仅在 `disp_va_state == 2` 遍历 UI 栈导致 EVF 菜单（`disp_va_state == 3`）报未激活。
+- **修法**：`z52_ptp_diag.c` 不得以 `l0_layer_req == 0` 作为真机稳态判据，改用前后描述符不变（含 `l0_layer_req`、`color_pa`、`alpha_pa`）+ 菜单不变 + 三重 CRC32 一致判帧；同时对 `disp_va_state == 2 || disp_va_state == 3` 遍历 `FW_UI_STACK_PTR_VA`，并以 `(unit == 1 && out_mode == 0 && (control & 3) == 3)` 精确识别 LCD 面板。
 
 ## 回放与实况照片
 

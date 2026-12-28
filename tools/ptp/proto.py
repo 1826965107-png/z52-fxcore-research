@@ -699,6 +699,10 @@ class SdDirPage:
     entries: tuple[SdDirEntry, ...]
 
 
+def format_stage_owner(stage_owner: int) -> str:
+    return {0: "NONE", 1: "FS", 2: "SNAP"}.get(stage_owner, f"UNKNOWN({stage_owner})")
+
+
 @dataclass(frozen=True)
 class DispUnitInfo:
     unit_id: int
@@ -729,15 +733,21 @@ class DispUnitInfo:
 
     @property
     def name(self) -> str:
-        return "EVF" if self.unit_id == 0 else ("LCD" if self.unit_id == 1 else f"UNIT{self.unit_id}")
+        if self.unit_id == 0:
+            return "DISP0"
+        if self.unit_id == 1:
+            return "EVF" if self.out_mode == 1 else "LCD"
+        return f"UNIT{self.unit_id}"
 
     @property
     def running(self) -> bool:
+        if self.out_mode == 1:
+            return (self.control & 2) != 0
         return (self.control & 3) == 3
 
     @property
     def direct_active(self) -> bool:
-        return (self.direct_ctrl & 3) == 3
+        return (self.direct_ctrl & 3) == 3 and self.direct_fmt != 0
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -805,7 +815,7 @@ class DispInfo:
 
     @property
     def stage_owner_name(self) -> str:
-        return {0: "NONE", 1: "FS", 2: "SNAP"}.get(self.stage_owner, f"UNKNOWN({self.stage_owner})")
+        return format_stage_owner(self.stage_owner)
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -886,7 +896,6 @@ class DispSnapResp:
             | FXP2_SNAP_CONS_MENU_STABLE
             | FXP2_SNAP_CONS_PRE_EQ_STREAM
             | FXP2_SNAP_CONS_POST_EQ_PRE
-            | FXP2_SNAP_CONS_LAYER_REQ_ZERO
         )
         return (self.consistency_flags & req_mask) == req_mask
 
