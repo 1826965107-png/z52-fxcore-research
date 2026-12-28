@@ -426,8 +426,15 @@ static void sync_leaf_layout_and_vg(
     int mounted = 0;
     if (!fault_stopped && snap->get_row_control) {
         mounted = ensure_gui_overlay_mounted(window, k_sub_page_id[entry->sub_domain]);
-    } else if (z52_ui_mem_is_valid(mem)) {
-        (void)z52_ui_mem_batch_unpublish(mem);
+    } else {
+        int had_vg = (gm->magic == Z52_GUI_MOUNT_MAGIC && gm->state == Z52_GUI_ST_MOUNTED);
+        if (z52_ui_mem_is_valid(mem)) {
+            (void)z52_ui_mem_batch_unpublish(mem);
+        }
+        if (had_vg && gm->native_obj) {
+            fw_be_gui_obj_mark_dirty(gm->native_obj, 0u);
+            mark_list_container_dirty(window);
+        }
     }
 
     const z52_view_stack_t *vs = z52_ui_view_stack();
@@ -846,6 +853,12 @@ static void render_view_snapshot(void *window, const z52_menu_entry_t *entry, co
             (void)fw_set_mark(window, entry->opt_item_base + (uint32_t)snap->checked_row, 1u);
         }
     } else {
+        uint64_t w = (uint64_t)(uintptr_t)window;
+        uint16_t cur_top = *(volatile const uint16_t *)(uintptr_t)(w + 0x58u);
+        if (visible <= 6u || (uint32_t)cur_top >= visible) {
+            *(volatile uint16_t *)(uintptr_t)(w + 0x32u) = 0u;
+            *(volatile uint16_t *)(uintptr_t)(w + 0x58u) = 0u;
+        }
         fw_set_cursor(window, entry->opt_item_base + cursor);
     }
 }
@@ -935,6 +948,14 @@ static uint64_t z52_menu_sub_entry_domain(
         *(volatile uint64_t *)(uintptr_t)(k_sub_page_va[entry->sub_domain] + 0x00ULL) =
             FW_SUB_HDR_CLEAN_LIST | FW_SUB_HDR_SKIP_AUTO_LAYOUT;
         z52_mem_wmb();
+    } else if (entry->val_slot_count > 0u) {
+        uint32_t visible = (snap.row_count <= entry->capacity) ? (uint32_t)snap.row_count : entry->capacity;
+        for (uint32_t i = 0u; i < visible; i++) {
+            void *val_w = fw_row_value(window, entry->opt_item_base + i, FW_MENU_VALUE_WIDGET);
+            if (val_w) {
+                fw_widget_show(val_w, 0u);
+            }
+        }
     }
     return 0ULL;
 }

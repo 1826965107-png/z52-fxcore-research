@@ -31,7 +31,7 @@ class TestInCameraImportRuntime(unittest.TestCase):
 extern uint8_t g_ui_ram[0x4000];
 extern uint8_t g_state_ram[0x100];
 extern uint8_t g_lut_scratch[0x4000];
-extern uint8_t g_photo_pool[21][4096];
+extern uint8_t g_photo_pool[24][4096];
 extern uint8_t g_video_pool[15][512];
 #define Z52_STATE_RAM_VA       ((uint64_t)(uintptr_t)&g_state_ram[0])
 #define Z52_STATE_RAM_SIZE     0x100u
@@ -72,6 +72,14 @@ int32_t fw_fs_close(int32_t);
 #include "z52_fs.h"
 #define Z52_LUT_SLOT_STRIDE 0x4000u
 #define Z52_ZLUT_BASE_NEUTRAL 1u
+#define Z52_LUT_POOL_HOST_DYNAMIC   1
+#define Z52_LUT_PHOTO_SLOTS_SIZE    0x00010000u
+#define Z52_LUT_PHOTO_STAGE_VA      (Z52_LUT_PHOTO_POOL_VA + 0x10000ULL)
+#define Z52_LUT_PHOTO_STAGE_SIZE    0x00001000u
+#define Z52_LUT_PHOTO_FIT_WORK_VA   (Z52_LUT_PHOTO_POOL_VA + 0x11000ULL)
+#define Z52_LUT_PHOTO_FIT_WORK_SIZE 0x00004000u
+#define Z52_LUT_PHOTO_PREVIEW_VA    (Z52_LUT_PHOTO_POOL_VA + 0x15000ULL)
+#define Z52_LUT_PHOTO_PREVIEW_SIZE  0x00000800u
 extern unsigned char g_v3d_stage[24576];
 #define Z52_LUT_VIDEO_3D_STAGE_VA ((uintptr_t)g_v3d_stage)
 #define Z52_V3D_MAGIC           0x31443356u
@@ -151,7 +159,7 @@ uint8_t g_ui_ram[0x4000];
 uint8_t g_ui_pool_buf[65536] __attribute__((aligned(64)));
 uint8_t g_state_ram[0x100];
 uint8_t g_lut_scratch[0x4000];
-uint8_t g_photo_pool[21][4096];
+uint8_t g_photo_pool[24][4096];
 uint8_t g_video_pool[15][512];
 unsigned char g_vfs[2112];
 unsigned char g_v3d_stage[24576];

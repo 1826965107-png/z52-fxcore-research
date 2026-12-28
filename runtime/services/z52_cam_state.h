@@ -94,6 +94,16 @@ static inline int z52_cam_is_recording(void) {
 #endif
 }
 
+static inline int z52_cam_is_still_be_active(void) {
+#ifdef Z52_CAM_STATE_HOST_HOOKS
+    return 0;
+#elif defined(FW_STILL_BE_ACTIVE_CNT_VA)
+    return (*(const volatile uint32_t *)(uintptr_t)FW_STILL_BE_ACTIVE_CNT_VA != 0u) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
 static inline int z52_cam_is_hsfc_active(void) {
 #ifdef Z52_CAM_STATE_HOST_HOOKS
     return z52_cam_host_is_hsfc_active();

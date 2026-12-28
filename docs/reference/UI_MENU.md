@@ -180,11 +180,13 @@ Z5 II C1.20 全机菜单与 LiveView HUD 图标均为标准 PNG（多为 8-bit �
 
 ### 照片调色和效果
 
-在照片拍摄菜单原厂第 16 行（从 0 起）后依次插入五项（`Photo LUT`、`LUT strength`、`Import Photo LUT`、`Mist filter`、`Film grain`）。
+在照片拍摄菜单原厂第 16 行（从 0 起）后依次插入三项（`Photo LUT`、`Mist filter`、`Film grain`）。
 
-- `Photo LUT` 经 `ListWidget` + `z52_ui_kit`（`z52_ui_pager_*`）实现 16 槽滚动选择器，仅列出 `OFF` 与已导入的 `01–16` 号槽（`01: <名称>`），`z52_ui_pager_open()` 自动隐藏空槽；`z52_photo_lut_menu_pick()` 亦对未装入槽位做防御性忽略，不改变当前选择或持久化字。下一项 `LUT strength`（`PanelWidget` 步进器）独立选择 `25%`、`50%`、`75%`、`100%`。
-- `Import Photo LUT`（`AssetManagerWidget` / `z52_photo_lut_mgr_desc`）负责机内扫描 `IMPORT\PHOTO\*.cube` 并拟合导入至 1–16 号槽及删除已占槽位。
-- `Mist filter`、`Film grain` 走 `PanelWidget` 各两行：第一行（`radio`）切关闭和两种类型，第二行（`stepper`）有界步进调节强度。走统一面板事件表（`z52_menu_ev_panel`）：浏览态下 `←` 返回上级（`0x6E3`）、`OK`/右键进入该行编辑态（或直接用前后拨轮快捷调节），编辑态下右侧 `130×36` 进度条保持原宽展开 `◀ … ▶` 箭头、其余行置灰锁定，`←/→`/拨轮调值、`OK` 提交并回浏览态（`0x6E2`）。预览跟随效果，取景与 JPEG 共用强度表，颗粒随新帧更换种子。
+- `Photo LUT` 采用三合一 `PanelWidget` 单一根入口（父页右值优先展示槽号与强度如 `S01 75%`，待恢复时示 `重选`/`Resel`）：
+  - 行 0 `当前 LUT`（`subpage`）压入嵌套 `ListWidget`（`选择照片 LUT`），列出 `关闭` 与已验证导入的 `01–16` 号槽并右对齐标注 `当前`/`Active`；对空槽或已被外部替换（CRC/尺寸变化）的槽位显式返回错误并提示 `槽位不可用`。
+  - 行 1 `强度`（`stepper`，`25%`/`50%`/`75%`/`100%`）走统一暂存编辑协议：主/副拨轮首格即进编辑并步进 1 档（端点限位），`OK` 单次提交写入唯一 2-bit SNOR Word 3 编码，`MENU`/`BACK`/半按离页/换卡零写入撤销草稿；`LUT = 关闭` 或双卡待重选态自动禁用。因 `G1` 实机已确证 `0x0BC` 不透明且停流，菜单内进入编辑态诚实回退「仅调值」提示并保持 `preview_active=0`，同时保留物理隔离的预览控制块供未来取景叠加复用。
+  - 行 2 `管理 LUT`（`subpage`）压入嵌套 `AssetManagerWidget`（`管理照片 LUT`），经四层导航（面板 → 管理 → 子目录 `FilePicker` → 保存槽位）扫描 `IMPORT\PHOTO\*.cube` 导入至 1–16 号槽或二段确认删除已占槽位（在用槽置灰拦截）。
+- `Mist filter`、`Film grain` 走 `PanelWidget` 各两行：第一行（`radio`）切关闭和两种类型，第二行（`stepper`）有界步进调节强度。全站面板统一走 OpenVG 矢量控件与浏览/编辑两态协议：浏览态下 `←` 返回上级（`0x6E3`）、`OK`/右键进入该行编辑态（或直接用前后拨轮首格步进），编辑态下右侧矢量分段条原地展开 `◀ … ▶` 边界感知箭头、其余行置灰锁定，`←/→`/拨轮调草稿、`OK` 提交并回浏览态（`0x6E2`）、`MENU`/`BACK` 取消零写。预览跟随效果，取景与 JPEG 共用强度表，颗粒随新帧更换种子。
 - 照片取景在 Assist 下方的 OSD 空白区（1024×682 下 x=8、y=132，68×30）显示 MIST、GRN 或 M+G。只写透明或自己已占用的区域，遇原厂内容让位。切到视频或退出取景时只在已记录的缓冲再次成为当前面时清理。徽标不进入 JPEG 或取景 Y 平面。
 
 ### LiveView HUD `N·LOG` 与 `(ASSIST)` 图标及显隐控制（C1.20 实证）

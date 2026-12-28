@@ -175,6 +175,7 @@ typedef struct z52_widget_list {
     void                      (*on_open)(void);
     const char               *(*get_option_label)(uint32_t row);
     const char               *(*get_short_label)(uint32_t val);
+    const char               *(*get_subtitle)(uint32_t lang, char *buf, uint32_t cap);
 } z52_widget_list_t;
 
 /* ---- 4. Reusable SD FilePicker Widget (page_arena subdirectory & pagination) ---- */

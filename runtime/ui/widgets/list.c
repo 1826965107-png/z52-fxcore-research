@@ -59,6 +59,22 @@ static int list_on_commit(
     return Z52_COMMIT_OK;
 }
 
+static const z52_bilingual_text_t k_str_list_active = { "当前", "Active" };
+static const z52_bilingual_text_t k_str_list_err    = { "槽位不可用", "Slot unavailable" };
+
+static int32_t list_find_active_row(const z52_widget_list_t *w, uint16_t cnt) {
+    if (!w || cnt == 0u || !w->get_value) return -1;
+    uint32_t active = w->get_value();
+    const z52_ui_shared_ram_t *r = z52_ui_ram();
+    uint32_t limit = (cnt < (uint16_t)sizeof(r->slots)) ? (uint32_t)cnt : (uint32_t)sizeof(r->slots);
+    for (uint32_t i = 0u; i < limit; i++) {
+        if ((uint32_t)r->slots[i] == active) {
+            return (int32_t)i;
+        }
+    }
+    return -1;
+}
+
 static const char *list_format_row(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
     uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
@@ -78,12 +94,27 @@ static const char *list_format_row(
     return "";
 }
 
+static const char *list_format_row_value(
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
+    (void)buf;
+    (void)cap;
+    if (!vs || vs->depth <= 1u || !frame) return "";
+    const z52_widget_list_t *w = (const z52_widget_list_t *)cfg;
+    int32_t active_row = list_find_active_row(w, frame->item_count);
+    if (active_row >= 0 && row == (uint32_t)active_row) {
+        return z52_ui_tr(&k_str_list_active, lang);
+    }
+    return "";
+}
+
 static void list_build_snapshot(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
     uint32_t lang, const void *cfg, z52_ui_view_snapshot_t *out) {
     const z52_widget_list_t *w = (const z52_widget_list_t *)cfg;
     uint16_t cnt = frame ? frame->item_count : 0u;
     uint16_t cur = frame ? frame->row : 0u;
+    int32_t active_row = list_find_active_row(w, cnt);
     uint8_t caps = Z52_UI_CAP_STAY_ON_PICK;
     if (vs && vs->depth > 1u) {
         caps |= Z52_UI_CAP_BACK;
@@ -92,15 +123,23 @@ static void list_build_snapshot(
         caps |= Z52_UI_CAP_READONLY;
     }
     out->title           = w ? z52_ui_tr(&w->title, lang) : "";
-    out->subtitle        = NULL;
+    if (vs && frame && vs->status_page_gen == frame->page_gen && vs->status_severity != Z52_STATUS_NONE) {
+        out->subtitle = z52_ui_tr(&k_str_list_err, lang);
+    } else if (w && w->get_subtitle) {
+        z52_ui_shared_ram_t *r = z52_ui_ram();
+        const char *sub = w->get_subtitle(lang, r->subtitle_buf, sizeof(r->subtitle_buf));
+        out->subtitle = (sub && sub[0] != '\0') ? sub : NULL;
+    } else {
+        out->subtitle = NULL;
+    }
     out->row_count       = cnt;
     out->cursor          = cur;
-    out->checked_row     = (cnt > 0u) ? (int32_t)cur : -1;
+    out->checked_row     = active_row;
     out->input_caps      = caps;
     out->show_chevrons   = 0u;
     out->all_disabled    = (cnt == 0u) ? 1u : 0u;
     out->format_row       = list_format_row;
-    out->format_row_value = NULL;
+    out->format_row_value = (vs && vs->depth > 1u) ? list_format_row_value : NULL;
     out->is_row_disabled  = NULL;
     out->get_row_control  = NULL;
     out->row_cfg          = cfg;

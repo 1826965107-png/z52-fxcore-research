@@ -81,9 +81,31 @@ static inline int mipu_grade_allowed(volatile const z52_isp_mipu_ram_t *st, int 
     return 1;
 }
 
+/* Atomically clear preview_active = 0 and revoke active preview session at Still S0/S1 entry
+ * (slots 3/7/13) so half-press+full-press capture races or late LV frames can NEVER reactivate preview. */
+static inline void z52_isp_mipu_abort_preview_for_still(volatile z52_isp_mipu_ram_t *st) {
+    if (!st || st->magic != Z52_ISP_MIPU_MAGIC) {
+        return;
+    }
+    uint32_t sgen = __atomic_load_n(&st->preview_session_gen, __ATOMIC_ACQUIRE);
+    uint32_t was  = __atomic_exchange_n(&st->preview_active, 0u, __ATOMIC_ACQ_REL);
+    if (sgen != 0u) {
+        uint32_t rev = __atomic_load_n(&st->preview_revoked_gen, __ATOMIC_ACQUIRE);
+        if (sgen > rev) {
+            __atomic_store_n(&st->preview_revoked_gen, sgen, __ATOMIC_RELEASE);
+        }
+    }
+    if (was != 0u) {
+        __atomic_store_n(&st->preview_grade_va, 0ULL, __ATOMIC_RELEASE);
+        st->preview_grade_gen++;
+        st->preview_cancel_count++;
+        z52_mem_wmb();
+    }
+}
+
 void z52_isp_mipu_init_if_needed(volatile z52_isp_mipu_ram_t *st);
 void z52_isp_mipu_compose_m1_cmat(
-    volatile const z52_isp_mipu_ram_t *st, uint64_t out_s1, uint32_t col_off);
+    const volatile z52_mipu_grade_t *grade, uint64_t out_s1, uint32_t col_off);
 int  z52_isp_mipu_native_curve_s2_before(
     uint64_t *regs, int is_still, uint32_t path_bit, int force_bypass);
 void z52_isp_mipu_native_curve_s2_after(uint64_t *regs);

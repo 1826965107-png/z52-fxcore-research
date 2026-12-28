@@ -130,14 +130,14 @@ class TestMultiMenuAndLogLut(unittest.TestCase):
             )
             gen_h = td_path / "z52_menu_gen.h"
             alloc = generate_menu_tables_header(img, specs, gen_h)
-            self.assertEqual(len(alloc), 9)
+            self.assertEqual(len(alloc), 7)
             hdr = gen_h.read_text(encoding="utf-8")
             self.assertIn("#define Z52_MENU_HAS_PHOTO           1u", hdr)
             self.assertIn("#define Z52_MENU_HAS_VIDEO           1u", hdr)
             self.assertIn("#define Z52_MENU_HAS_CUSTOM          0u", hdr)
             self.assertIn("#define Z52_MENU_HAS_CAM_SOUNDS      1u", hdr)
             self.assertIn("#define Z52_MENU_HAS_SETUP           0u", hdr)
-            self.assertIn(f"const uint32_t z52_menu_photo_rows[{FW_DATA.STOCK_PHOTO_COUNT + 3}][11]", hdr)
+            self.assertIn(f"const uint32_t z52_menu_photo_rows[{FW_DATA.STOCK_PHOTO_COUNT + 1}][11]", hdr)
             self.assertIn(f"const uint32_t z52_menu_rows[{FW_DATA.STOCK_VIDEO_COUNT + 4}][11]", hdr)
             self.assertIn(f"const uint32_t z52_menu_cam_sounds_rows[{FW_DATA.STOCK_CAMERA_SOUNDS_COUNT + 2}][11]", hdr)
 

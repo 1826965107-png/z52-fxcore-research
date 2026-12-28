@@ -85,8 +85,8 @@ void z52_isp_mipu_init_if_needed(volatile z52_isp_mipu_ram_t *st) {
     st->still_s0_inject_count = 0u;
     st->s2_curve_inject_count = 0u;
     st->native_pc_bypass_count = 0u;
-    st->lv_s0_in_use         = 0u;
-    st->still_s0_in_use      = 0u;
+    st->lv_meta_s0_in_use    = 0u;
+    st->still_be_s0_in_use   = 0u;
     st->lv_npc_last_gen      = 0u;
     st->still_npc_last_gen   = 0u;
     st->still_pipe.snap_flags  = 0u;
@@ -94,15 +94,49 @@ void z52_isp_mipu_init_if_needed(volatile z52_isp_mipu_ram_t *st) {
     st->still_pipe.was_applied = 0u;
     st->lv_s0_ok             = 0u;
     st->still_s0_ok          = 0u;
+    st->preview_grade_va     = 0ULL;
+    st->preview_active       = 0u;
+    st->preview_session_gen  = 0u;
+    st->preview_revoked_gen  = 0u;
+    st->preview_grade_gen    = 1u;
+    st->preview_shoot_mask   = 0u;
+    st->preview_apply_count  = 0u;
+    st->preview_cancel_count = 0u;
     z52_mem_wmb();
     st->magic = Z52_ISP_MIPU_MAGIC;
 }
 
 /* ---- Control API ---- */
 
+static void mipu_revoke_preview_internal(volatile z52_isp_mipu_ram_t *st, uint32_t session_gen) {
+    uint32_t cur_sgen = __atomic_load_n(&st->preview_session_gen, __ATOMIC_ACQUIRE);
+    uint32_t rev      = __atomic_load_n(&st->preview_revoked_gen, __ATOMIC_ACQUIRE);
+    if (session_gen != 0u) {
+        if (session_gen > rev) {
+            __atomic_store_n(&st->preview_revoked_gen, session_gen, __ATOMIC_RELEASE);
+        }
+        if (cur_sgen != 0u && cur_sgen > session_gen) {
+            /* Newer preview session already active; do not disturb it */
+            return;
+        }
+    } else if (cur_sgen > rev) {
+        __atomic_store_n(&st->preview_revoked_gen, cur_sgen, __ATOMIC_RELEASE);
+    }
+    uint32_t was = __atomic_exchange_n(&st->preview_active, 0u, __ATOMIC_ACQ_REL);
+    __atomic_store_n(&st->preview_grade_va, 0ULL, __ATOMIC_RELEASE);
+    if (was != 0u) {
+        st->preview_grade_gen++;
+        st->preview_cancel_count++;
+    }
+    z52_mem_wmb();
+}
+
 void z52_isp_mipu_set_grade(const z52_mipu_grade_t *grade, uint32_t grade_key, uint32_t shoot_mode_mask) {
     volatile z52_isp_mipu_ram_t *st = z52_isp_mipu_ram();
     z52_isp_mipu_init_if_needed(st);
+
+    /* Publishing or clearing a committed grade always revokes any active temporary preview */
+    mipu_revoke_preview_internal(st, 0u);
 
     if (!grade || (grade->flags & Z52_MIPU_GRADE_VALID) == 0u || shoot_mode_mask == 0u) {
         if (st->active != 0u) {
@@ -132,6 +166,51 @@ void z52_isp_mipu_set_grade(const z52_mipu_grade_t *grade, uint32_t grade_key, u
     st->shoot_mode_mask = shoot_mode_mask;
     z52_mem_wmb();
     st->active = 1u;
+}
+
+int z52_isp_mipu_set_preview_grade(
+    const z52_mipu_grade_t *grade, uint32_t session_gen, uint32_t shoot_mode_mask) {
+    volatile z52_isp_mipu_ram_t *st = z52_isp_mipu_ram();
+    z52_isp_mipu_init_if_needed(st);
+
+    if (!grade || session_gen == 0u || shoot_mode_mask == 0u ||
+        (grade->flags & Z52_MIPU_GRADE_VALID) == 0u) {
+        return -1;
+    }
+    /* Reject stale/revoked session generations (e.g. late request after BACK or Still S0/S1 abort) */
+    uint32_t rev = __atomic_load_n(&st->preview_revoked_gen, __ATOMIC_ACQUIRE);
+    if (session_gen <= rev) {
+        return -1;
+    }
+    /* Reject activating LV preview while in opaque menu, playback, recording, or active still capture */
+    if (z52_cam_is_menu_or_pb() || z52_cam_is_playback_active() ||
+        z52_cam_is_recording() || z52_cam_is_still_be_active()) {
+        return -1;
+    }
+
+    uint64_t pva = (uint64_t)(uintptr_t)grade;
+    if (!mipu_ptr_valid(pva, sizeof(z52_mipu_grade_t))) {
+        return -1;
+    }
+    __atomic_store_n(&st->preview_grade_va, pva, __ATOMIC_RELEASE);
+    st->preview_shoot_mask = shoot_mode_mask;
+    __atomic_store_n(&st->preview_session_gen, session_gen, __ATOMIC_RELEASE);
+    st->preview_grade_gen++;
+    z52_mem_wmb();
+    __atomic_store_n(&st->preview_active, 1u, __ATOMIC_RELEASE);
+    /* Re-check against concurrent Still S0/S1 abort that may have arrived mid-publish */
+    if (__atomic_load_n(&st->preview_revoked_gen, __ATOMIC_ACQUIRE) >= session_gen ||
+        z52_cam_is_still_be_active()) {
+        mipu_revoke_preview_internal(st, session_gen);
+        return -1;
+    }
+    return 0;
+}
+
+void z52_isp_mipu_cancel_preview(uint32_t session_gen) {
+    volatile z52_isp_mipu_ram_t *st = z52_isp_mipu_ram();
+    z52_isp_mipu_init_if_needed(st);
+    mipu_revoke_preview_internal(st, session_gen);
 }
 
 void z52_isp_mipu_set_still_mask(uint32_t still_mask) {
@@ -194,6 +273,7 @@ void z52_isp_mipu_set_native_pc_flags(uint32_t flags) {
 void z52_isp_mipu_clear(void) {
     volatile z52_isp_mipu_ram_t *st = z52_isp_mipu_ram();
     z52_isp_mipu_init_if_needed(st);
+    mipu_revoke_preview_internal(st, 0u);
     if (st->active != 0u || st->native_pc_recipe_va != 0ULL || st->native_pc_curve_va != 0ULL) {
         st->active = 0u;
         st->native_pc_recipe_va = 0ULL;
@@ -222,16 +302,50 @@ uint32_t z52_isp_mipu_still_apply_count(void) {
     return st->still_s2_apply_count;
 }
 
+/* Select LiveView grade: consumes temporary preview ONLY when preview session is active,
+ * unrevoked, and camera is strictly in non-menu / non-playback / non-shooting LiveView. */
+static const volatile z52_mipu_grade_t *mipu_lv_select_grade(
+    volatile const z52_isp_mipu_ram_t *st, uint32_t *out_eff_gen, int *out_is_preview) {
+    if (out_is_preview) *out_is_preview = 0;
+    if (st->magic != Z52_ISP_MIPU_MAGIC) {
+        return NULL;
+    }
+    if (__atomic_load_n(&st->preview_active, __ATOMIC_ACQUIRE) != 0u &&
+        !z52_cam_is_menu_or_pb() && !z52_cam_is_playback_active() &&
+        !z52_cam_is_recording() && !z52_cam_is_still_be_active()) {
+        uint32_t sgen = __atomic_load_n(&st->preview_session_gen, __ATOMIC_ACQUIRE);
+        uint32_t rev  = __atomic_load_n(&st->preview_revoked_gen, __ATOMIC_ACQUIRE);
+        uint64_t pva  = __atomic_load_n(&st->preview_grade_va, __ATOMIC_ACQUIRE);
+        uint32_t sm   = z52_cam_shoot_mode();
+        if (sgen != 0u && sgen > rev && sm < 31u &&
+            ((st->preview_shoot_mask & (1u << sm)) != 0u) &&
+            mipu_ptr_valid(pva, sizeof(z52_mipu_grade_t))) {
+            const volatile z52_mipu_grade_t *pg = (const volatile z52_mipu_grade_t *)(uintptr_t)pva;
+            if ((pg->flags & Z52_MIPU_GRADE_VALID) != 0u) {
+                if (out_eff_gen) *out_eff_gen = (st->preview_grade_gen << 1) | 1u;
+                if (out_is_preview) *out_is_preview = 1;
+                return pg;
+            }
+        }
+    }
+    if (mipu_is_active_now(st)) {
+        if (out_eff_gen) *out_eff_gen = (st->grade_gen << 1);
+        return &st->grade;
+    }
+    return NULL;
+}
+
 /* ---- Hardware Stage 1 & Stage 2 Composition Helpers ---- */
 
 void z52_isp_mipu_compose_m1_cmat(
-    volatile const z52_isp_mipu_ram_t *st, uint64_t out_s1, uint32_t col_off) {
+    const volatile z52_mipu_grade_t *grade, uint64_t out_s1, uint32_t col_off) {
+    if (!grade) return;
     volatile int16_t *m1 = (volatile int16_t *)(uintptr_t)(out_s1 + (uint64_t)col_off + FW_MIPU_S1_M1_OFF);
     int32_t s[9];
     int32_t l[9];
     for (uint32_t i = 0u; i < 9u; i++) {
         s[i] = (int32_t)m1[i];
-        l[i] = (int32_t)st->grade.cmat[i];
+        l[i] = (int32_t)grade->cmat[i];
     }
 
     /* Compose M_out = round(M_lut * M_stock / 1024), preserving exact Q10 row-sum = 1024 */
@@ -266,10 +380,11 @@ static void mipu_apply_s1_pipe(uint64_t out_s1, uint32_t col_off) {
         return;
     }
     volatile z52_isp_mipu_ram_t *st = z52_isp_mipu_ram();
-    if (!mipu_is_active_now(st) || !mipu_grade_allowed(st, 0)) {
+    const volatile z52_mipu_grade_t *grade = mipu_lv_select_grade(st, NULL, NULL);
+    if (!grade || !mipu_grade_allowed(st, 0)) {
         return;
     }
-    z52_isp_mipu_compose_m1_cmat(st, out_s1, col_off);
+    z52_isp_mipu_compose_m1_cmat(grade, out_s1, col_off);
     st->s1_apply_count++;
 }
 
@@ -313,8 +428,10 @@ static void mipu_apply_s2_pipe(
         pipe->snap_flags |= Z52_MIPU_SNAP_CPXS;
     }
 
-    int active = mipu_is_active_now(st) && mipu_grade_allowed(st, 0);
-    uint32_t cur_gen = st->grade_gen;
+    uint32_t cur_gen = 0u;
+    int is_preview = 0;
+    const volatile z52_mipu_grade_t *grade = mipu_lv_select_grade(st, &cur_gen, &is_preview);
+    int active = (grade != NULL) && mipu_grade_allowed(st, 0);
 
     /* 2. Inactive -> restore stock tables once if hardware previously held a custom grade */
     if (!active) {
@@ -349,7 +466,7 @@ static void mipu_apply_s2_pipe(
         return;
     }
 
-    /* 3. Active -> upload whenever Nikon rewrote tables OR grade_gen changed */
+    /* 3. Active -> upload whenever Nikon rewrote tables OR effective grade_gen changed */
     int need_upload = (fw_wrote_rgb65 || fw_wrote_cpxs ||
                        pipe->was_applied == 0u || pipe->applied_gen != cur_gen) ? 1 : 0;
     if (!need_upload) {
@@ -365,14 +482,14 @@ static void mipu_apply_s2_pipe(
             uint16_t base_v = have_rgb_snap
                 ? pipe->stock_rgb65[ch][k]
                 : ((k == 64u) ? FW_MIPU_S2_RGB65_MAX : (uint16_t)(k << 6));
-            dst[k] = eval_rgb65_u12(st->grade.rgb65[ch], base_v);
+            dst[k] = eval_rgb65_u12(grade->rgb65[ch], base_v);
         }
         s2_flg[k_rgb65_flg_idx[ch]] = 1u;
     }
 
     /* 3b. Compose 32-sector CPXS HSL: M_out = M_lut * M_stock (or pure identity for mono/toned-mono
      *     since M1 already collapsed input chroma and RGB65 carries any selenium/sepia split tint). */
-    int is_mono = ((st->grade.flags & Z52_MIPU_GRADE_MONO) != 0u);
+    int is_mono = ((grade->flags & Z52_MIPU_GRADE_MONO) != 0u);
     int have_cpxs_snap = ((pipe->snap_flags & Z52_MIPU_SNAP_CPXS) != 0u);
     volatile int16_t *d0 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_A_OFF);
     volatile int16_t *d1 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_B_OFF);
@@ -393,12 +510,12 @@ static void mipu_apply_s2_pipe(
         int32_t se = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[4][s] : 0;
         int32_t sf = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[5][s] : 0;
 
-        int32_t la = (int32_t)st->grade.cpxs[0][s];
-        int32_t lb = (int32_t)st->grade.cpxs[1][s];
-        int32_t lc = (int32_t)st->grade.cpxs[2][s];
-        int32_t ld = (int32_t)st->grade.cpxs[3][s];
-        int32_t le = (int32_t)st->grade.cpxs[4][s];
-        int32_t lf = (int32_t)st->grade.cpxs[5][s];
+        int32_t la = (int32_t)grade->cpxs[0][s];
+        int32_t lb = (int32_t)grade->cpxs[1][s];
+        int32_t lc = (int32_t)grade->cpxs[2][s];
+        int32_t ld = (int32_t)grade->cpxs[3][s];
+        int32_t le = (int32_t)grade->cpxs[4][s];
+        int32_t lf = (int32_t)grade->cpxs[5][s];
 
         int32_t oa = (la * sa + lb * sc);
         int32_t ob = (la * sb + lb * sd);
@@ -428,6 +545,9 @@ static void mipu_apply_s2_pipe(
     pipe->was_applied = 1u;
     pipe->applied_gen = cur_gen;
     st->s2_apply_count++;
+    if (is_preview) {
+        st->preview_apply_count++;
+    }
 }
 
 /* ---- Native Picture Control Stage-0 & Stage-2 Injection ----
@@ -439,25 +559,27 @@ static void mipu_apply_s2_pipe(
  * NEF MakerNotes completely untouched. */
 
 static inline int mipu_native_pc_env_ok(volatile const z52_isp_mipu_ram_t *st, int is_still) {
-    if (!mipu_is_active_now(st)) {
-        return 0;
-    }
     if (is_still) {
+        if (!mipu_is_active_now(st)) {
+            return 0;
+        }
         if ((st->still_enable & (Z52_MIPU_STILL_EN_FE | Z52_MIPU_STILL_EN_BE)) == 0u) {
             return 0;
         }
         if (z52_cam_is_menu_or_pb()) {
             return 0;
         }
+        return 1;
     }
-    return 1;
+    return (mipu_lv_select_grade(st, NULL, NULL) != NULL) ? 1 : 0;
 }
 
 static inline void mipu_stage0_swap_in(
-    uint64_t *regs, volatile z52_isp_mipu_ram_t *st, uint64_t recipe_va, int is_still) {
-    volatile uint32_t *lock_p = is_still ? &st->still_s0_in_use : &st->lv_s0_in_use;
-    volatile uint32_t *ok_p   = is_still ? &st->still_s0_ok     : &st->lv_s0_ok;
-    volatile uint8_t  *save_p = is_still ? st->still_s0_saved_recipe : st->lv_s0_saved_recipe;
+    uint64_t *regs, volatile z52_isp_mipu_ram_t *st, uint64_t recipe_va, int is_still, int uses_lv_meta) {
+    /* G1 concurrency fix: LV slot 12 and Still FE slot 13 both touch lv_meta+0x3D0 -> share ONE lock! */
+    volatile uint32_t *lock_p = uses_lv_meta ? &st->lv_meta_s0_in_use   : &st->still_be_s0_in_use;
+    volatile uint32_t *ok_p   = is_still     ? &st->still_s0_ok         : &st->lv_s0_ok;
+    volatile uint8_t  *save_p = uses_lv_meta ? st->lv_s0_saved_recipe   : st->still_be_s0_saved_recipe;
 
     if (!mipu_ptr_valid(recipe_va, FW_PC_RECIPE_SIZE)) {
         *ok_p = 0u;
@@ -477,7 +599,7 @@ static inline void mipu_stage0_swap_in(
     *(volatile uint32_t *)(uintptr_t)(recipe_va + FW_PC_RECIPE_CURVE_GEN_OFF) =
         (st->native_pc_curve_va != 0ULL) ? st->native_pc_gen : 0u;
     regs[4] = recipe_va;
-    regs[5] = 1ULL;
+    regs[5] = uses_lv_meta ? 1ULL : 2ULL;
     *ok_p = 1u;
     if (is_still) {
         st->still_s0_inject_count++;
@@ -486,13 +608,14 @@ static inline void mipu_stage0_swap_in(
     }
 }
 
-static inline void mipu_stage0_restore(uint64_t *regs, int is_still) {
+static inline void mipu_stage0_restore(uint64_t *regs) {
     if (regs[4] == 0ULL || regs[5] == 0ULL) {
         return;
     }
+    int uses_lv_meta = (regs[5] == 1ULL) ? 1 : 0;
     volatile z52_isp_mipu_ram_t *st = z52_isp_mipu_ram();
-    volatile uint8_t  *save_p = is_still ? st->still_s0_saved_recipe : st->lv_s0_saved_recipe;
-    volatile uint32_t *lock_p = is_still ? &st->still_s0_in_use : &st->lv_s0_in_use;
+    volatile uint8_t  *save_p = uses_lv_meta ? st->lv_s0_saved_recipe : st->still_be_s0_saved_recipe;
+    volatile uint32_t *lock_p = uses_lv_meta ? &st->lv_meta_s0_in_use : &st->still_be_s0_in_use;
     z52_mem_copy_vol((volatile uint8_t *)(uintptr_t)regs[4], save_p, FW_PC_RECIPE_SIZE);
     __atomic_store_n(lock_p, 0u, __ATOMIC_RELEASE);
     regs[4] = 0ULL;
@@ -534,11 +657,11 @@ void z52_isp_pc_lv_stage0_before(uint64_t *regs) {
         st->native_pc_bypass_count++;
         return;
     }
-    mipu_stage0_swap_in(regs, st, lv_meta + FW_PC_LV_META_RECIPE_OFF, 0);
+    mipu_stage0_swap_in(regs, st, lv_meta + FW_PC_LV_META_RECIPE_OFF, 0, 1);
 }
 
 void z52_isp_pc_lv_stage0_after(uint64_t *regs) {
-    mipu_stage0_restore(regs, 0);
+    mipu_stage0_restore(regs);
 }
 
 void z52_isp_pc_still_stage0_before(uint64_t *regs) {
@@ -546,6 +669,8 @@ void z52_isp_pc_still_stage0_before(uint64_t *regs) {
     regs[5] = 0ULL;
     volatile z52_isp_mipu_ram_t *st = z52_isp_mipu_ram();
     z52_isp_mipu_init_if_needed(st);
+    /* Slot 13 Still S0 entry: unconditionally revoke temporary LV preview atomically! */
+    z52_isp_mipu_abort_preview_for_still(st);
     if (st->base_profile != Z52_MIPU_BASE_NEUTRAL) {
         st->still_s0_ok = 0u;
         return;
@@ -566,6 +691,7 @@ void z52_isp_pc_still_stage0_before(uint64_t *regs) {
     }
     uint64_t still_r = *(volatile const uint64_t *)(uintptr_t)regs[0];
     uint64_t recipe_va = 0ULL;
+    int uses_lv_meta = 0;
     if (still_r != 0ULL) {
         /* Still Backend: R -> M = [R + 0x710], bypass HEIF (M + 0x2FC != 0), recipe @ M + 0x300 */
         if (!mipu_ptr_valid(still_r, FW_MIPU_STILL_R_META_OFF + 8ULL)) {
@@ -586,6 +712,7 @@ void z52_isp_pc_still_stage0_before(uint64_t *regs) {
             return;
         }
         recipe_va = meta_m + FW_PC_STILL_M_RECIPE_OFF;
+        uses_lv_meta = 0;
     } else {
         /* Still Frontend: [x0]==0 -> lv_obj = [x0 + 0x38] -> lv_meta = [lv_obj + 0xA58] -> +0x3D0 */
         uint64_t lv_obj = *(volatile const uint64_t *)(uintptr_t)(regs[0] + FW_PC_STILL_FE_X0_LV_OBJ_OFF);
@@ -601,12 +728,13 @@ void z52_isp_pc_still_stage0_before(uint64_t *regs) {
             return;
         }
         recipe_va = lv_meta + FW_PC_LV_META_RECIPE_OFF;
+        uses_lv_meta = 1;
     }
-    mipu_stage0_swap_in(regs, st, recipe_va, 1);
+    mipu_stage0_swap_in(regs, st, recipe_va, 1, uses_lv_meta);
 }
 
 void z52_isp_pc_still_stage0_after(uint64_t *regs) {
-    mipu_stage0_restore(regs, 1);
+    mipu_stage0_restore(regs);
 }
 
 /* Stage-2 257-point custom curve pointer & cache-invalidation gate injection.

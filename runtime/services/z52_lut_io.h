@@ -11,8 +11,10 @@
  *
  * Fixed 256 KB DRAM Pool (linear RW alias of unused cave_primary 0x40BA0000..0x40BDFFFF):
  *   - 0x0A165A0000..0x0A165AFFFF (64 KB) : Photo LUT Slots 1..16 (4 KB stride, .ZPL 3,264 B)
- *   - 0x0A165B0000..0x0A165B0FFF (4 KB)  : Photo .ZPL import staging buffer
- *   - 0x0A165B1000..0x0A165BFFFF (60 KB) : In-camera cube fitter scratch workspace (z52_cube_fit_internal.h)
+ *   - 0x0A165B0000..0x0A165B0FFF (4 KB)  : Photo .ZPL import/load staging buffer (Z52_LUT_PHOTO_STAGE_VA)
+ *   - 0x0A165B1000..0x0A165B4FFF (16 KB) : In-camera OKLab cube fitter workspace (Z52_LUT_PHOTO_FIT_WORK_VA)
+ *   - 0x0A165B5000..0x0A165B57FF (2 KB)  : Photo LUT double-buffered LV preview grades (Z52_LUT_PHOTO_PREVIEW_VA)
+ *   - 0x0A165B5800..0x0A165BFFFF (42 KB) : Unused upper Photo LUT pool headroom
  *   - 0x0A165C0000..0x0A165C1FFF (8 KB)  : Reserved (former DISP bundle slots)
  *   - 0x0A165C2000..0x0A165C7FFF (24 KB) : Active Video 17^3 YUV 3D LUT (z52_video_3dlut_t, 19,972 B)
  *   - 0x0A165C8000..0x0A165CDFFF (24 KB) : .ZVL v3 import/load staging buffer (under lut_scratch_lock)
@@ -22,7 +24,29 @@
 
 /* ---- Fixed 256 KB DRAM LUT Pool (Z52_LUT_POOL_VA/SIZE from z52_memory_map_gen.h) ---- */
 #define Z52_LUT_PHOTO_POOL_VA       (Z52_LUT_POOL_VA + 0x00000ULL)
+#define Z52_LUT_PHOTO_SLOTS_SIZE    0x00010000u  /* 64 KB: 16 x 4 KB live .ZPL slots */
+#define Z52_LUT_PHOTO_STAGE_VA      (Z52_LUT_PHOTO_POOL_VA + 0x10000ULL)
+#define Z52_LUT_PHOTO_STAGE_SIZE    0x00001000u  /* 4 KB: .ZPL import/load staging buffer */
+#define Z52_LUT_PHOTO_FIT_WORK_VA   (Z52_LUT_PHOTO_POOL_VA + 0x11000ULL)
+#define Z52_LUT_PHOTO_FIT_WORK_SIZE 0x00004000u  /* 16 KB: in-camera OKLab cube fitter workspace */
+#define Z52_LUT_PHOTO_PREVIEW_VA    (Z52_LUT_PHOTO_POOL_VA + 0x15000ULL)
+#define Z52_LUT_PHOTO_PREVIEW_SIZE  0x00000800u  /* 2 KB: 2 x 1 KB double-buffered LV preview grades */
 #define Z52_LUT_VIDEO_POOL_VA       (Z52_LUT_POOL_VA + 0x20000ULL)
+
+#ifndef Z52_LUT_POOL_HOST_DYNAMIC
+_Static_assert(
+    Z52_LUT_PHOTO_STAGE_VA >= Z52_LUT_PHOTO_POOL_VA + Z52_LUT_PHOTO_SLOTS_SIZE,
+    "Z52_LUT_PHOTO_STAGE_VA overlaps live photo LUT slots");
+_Static_assert(
+    Z52_LUT_PHOTO_FIT_WORK_VA >= Z52_LUT_PHOTO_STAGE_VA + Z52_LUT_PHOTO_STAGE_SIZE,
+    "Z52_LUT_PHOTO_FIT_WORK_VA overlaps photo staging buffer");
+_Static_assert(
+    Z52_LUT_PHOTO_PREVIEW_VA >= Z52_LUT_PHOTO_FIT_WORK_VA + Z52_LUT_PHOTO_FIT_WORK_SIZE,
+    "Z52_LUT_PHOTO_PREVIEW_VA overlaps cube fitter workspace");
+_Static_assert(
+    Z52_LUT_PHOTO_PREVIEW_VA + Z52_LUT_PHOTO_PREVIEW_SIZE <= Z52_LUT_VIDEO_POOL_VA,
+    "Z52_LUT_PHOTO_PREVIEW_VA overflows into video LUT pool");
+#endif
 #define Z52_LUT_VIDEO_3D_VA         (Z52_LUT_POOL_VA + 0x22000ULL)
 #define Z52_LUT_VIDEO_3D_SIZE       0x00006000u  /* 24 KB */
 #define Z52_LUT_VIDEO_3D_STAGE_VA   (Z52_LUT_POOL_VA + 0x28000ULL)

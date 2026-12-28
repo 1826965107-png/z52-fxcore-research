@@ -83,6 +83,16 @@ typedef struct z52_photo_lut_state {
     uint8_t  _pad1[3];                                               /* +0x36D..+0x36F */
     uint8_t  active_cid[16];                                         /* +0x370..+0x37F */
     char     active_short[Z52_PHOTO_LUT_SHORT_CAP];                  /* +0x380..+0x387: active slot label isolated from browse scan */
+    /* Phase 3B unified panel, preview isolation & pending/active recovery separation (+0x388..+0x3BF; total 960 B <= 1024 B) */
+    char     active_name[Z52_PHOTO_LUT_NAME_CAP];                    /* +0x388..+0x39F: active slot full name isolated from browse scan */
+    uint32_t biz_ver;                                                /* +0x3A0: monotonic business state version (invalidates stale drafts) */
+    uint32_t preview_active;                                         /* +0x3A4: 1 while physically separate preview draft is active */
+    uint32_t preview_strength;                                       /* +0x3A8: temporary staged preview strength (0..3) */
+    uint32_t preview_edit_gen;                                       /* +0x3AC: preview session generation */
+    uint32_t strength_commits;                                       /* +0x3B0: total committed strength changes */
+    uint32_t strength_cancels;                                       /* +0x3B4: total strength preview cancellations */
+    uint32_t pending_slot;                                           /* +0x3B8: persisted slot awaiting recovery (isolated from active mode) */
+    int32_t  last_select_err;                                        /* +0x3BC: last explicit slot selection error code */
 } z52_photo_lut_state_t;
 
 _Static_assert(sizeof(z52_photo_lut_state_t) <= 1024u, "z52_photo_lut_state_t must fit in 1024 B");
@@ -104,13 +114,21 @@ static inline z52_mipu_grade_t *z52_photo_lut_slot_grades(uint32_t slot) {
 
 void        z52_photo_lut_tick(void);
 uint32_t    z52_photo_lut_menu_get(void);
-void        z52_photo_lut_menu_pick(uint32_t mode);
 void        z52_photo_lut_menu_on_open(void);
 const char *z52_photo_lut_menu_option_label(uint32_t row);
 const char *z52_photo_lut_menu_short_label(uint32_t idx);
-uint32_t    z52_photo_lut_strength_menu_get(void);
-int         z52_photo_lut_strength_menu_pick(uint32_t idx);
+const char *z52_photo_lut_select_subtitle(uint32_t lang, char *buf, uint32_t cap);
+const char *z52_photo_lut_panel_current_label(uint32_t lang, char *buf, uint32_t cap);
+int         z52_photo_lut_pick_slot(uint32_t slot);
 int         z52_photo_lut_select_slot(uint32_t row);
+
+uint32_t    z52_photo_lut_strength_get(void);
+int         z52_photo_lut_strength_commit(uint32_t idx);
+int         z52_photo_lut_strength_retry_save(int32_t val);
+int         z52_photo_lut_strength_preview(int32_t draft_val, uint32_t edit_gen);
+void        z52_photo_lut_strength_cancel(uint32_t edit_gen);
+uint8_t     z52_photo_lut_strength_is_disabled(void);
+uint32_t    z52_photo_lut_state_ver(void);
 
 void        z52_photo_lut_select_png(const z52_png_select_req_t *req, z52_png_select_res_t *res);
 

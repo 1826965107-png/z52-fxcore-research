@@ -1099,6 +1099,62 @@ int main(void) {{
                     )
                     self.assertNotEqual(res.returncode, 0, f"{svc_c.name} MUST fail with #error when RAM slot missing")
 
+    def test_c6_photo_lut_zero_legacy_residuals_and_single_feature_isolation(self) -> None:
+        """C6 (Phase 3B) hard guard: single Photo LUT root panel, zero legacy entries/callbacks, clean solo builds."""
+        from features import PRESETS, REGISTRY
+        from z52patch.plan import plan_build
+        from z52patch.target import Z52_C120_PROFILE
+
+        # 1. Single root PageSpec for photo_lut; legacy root pages physically deleted
+        photo_specs = REGISTRY["photo_lut"]().menu_items()
+        self.assertEqual([s.id for s in photo_specs], ["photo_lut"])
+        self.assertEqual(photo_specs[0].widget_kind, "panel")
+        all_ids = [s.id for cls in REGISTRY.values() for s in cls().menu_items()]
+        self.assertNotIn("photo_lut_strength", all_ids)
+        self.assertNotIn("photo_lut_mgr", all_ids)
+
+        # 2. Setting c_name photo_lut_strength & z52_ctl.py diagnostic field preserved
+        setting_c_names = {s.c_name for s in REGISTRY["photo_lut"]().settings()}
+        self.assertIn("photo_lut_strength", setting_c_names)
+        self.assertIn('"photo_lut_strength"', (ROOT / "tools" / "z52_ctl.py").read_text(encoding="utf-8"))
+
+        # 3. Legacy callback symbols zero residual across entire code tree
+        forbidden_syms = (
+            "z52_photo_lut_strength_menu_get",
+            "z52_photo_lut_strength_menu_pick",
+        )
+        for scan_root in (ROOT / "features", ROOT / "runtime", ROOT / "z52patch"):
+            for p in scan_root.rglob("*"):
+                if p.suffix not in (".c", ".h", ".py"):
+                    continue
+                txt = p.read_text(encoding="utf-8", errors="ignore")
+                for sym in forbidden_syms:
+                    self.assertNotIn(sym, txt, f"Legacy symbol '{sym}' leaked in {p.relative_to(ROOT)}")
+
+        # 4. Solo photo_lut builds in both release & debug have ZERO video LUT / shutter / debug tool deps
+        for prof in ("release", "debug"):
+            p_solo = plan_build(["gate", "photo_lut"], mode="dynamic", profile=prof, target=Z52_C120_PROFILE)
+            self.assertEqual([m.spec.id for m in p_solo.menus], ["photo_lut"])
+            self.assertEqual(p_solo.menus[0].max_depth, 4)
+            self.assertEqual(
+                p_solo.menus[0].deepest_path,
+                ("photo_lut", "photo_lut_manage", "file_picker", "slots"),
+            )
+            solo_srcs = {s.path.name for s in p_solo.sources if s.status == "linked"}
+            for banned in ("z52_log_lut.c", "shutter_sound.c", "z52_cube_fit_video.c", "z52_wav_io.c",
+                           "z52_ptp_debug.c", "z52_observer.c"):
+                self.assertNotIn(banned, solo_srcs, f"Solo photo_lut ({prof}) must not link {banned}")
+            self.assertNotIn("shutter_work", p_solo.ram_slots_dict)
+
+        # 5. Full preset in both release & debug has exactly ONE photo_lut root entry
+        for prof in ("release", "debug"):
+            feats = list(PRESETS["full"])
+            if prof == "debug":
+                feats = [*feats, "pcnnp_af", "h265_opengate", "ptp_debug", "observer"]
+            p_full = plan_build(feats, mode="dynamic", profile=prof, target=Z52_C120_PROFILE)
+            photo_lut_menus = [m for m in p_full.menus if m.feature == "photo_lut"]
+            self.assertEqual([m.spec.id for m in photo_lut_menus], ["photo_lut"])
+
 
 if __name__ == "__main__":
     unittest.main()

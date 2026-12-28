@@ -359,6 +359,7 @@ class ListWidget:
     get_option_label_fn: str
     short_options: tuple[Text, ...] = ()
     get_short_label_fn: str | None = None
+    get_subtitle_fn: str | None = None
     max_value_width: int = 38
 
     def __post_init__(self) -> None:
@@ -380,6 +381,11 @@ class ListWidget:
             require(
                 self.get_short_label_fn.isidentifier(),
                 f"ListWidget invalid get_short_label_fn: {self.get_short_label_fn!r}",
+            )
+        if self.get_subtitle_fn is not None:
+            require(
+                self.get_subtitle_fn.isidentifier(),
+                f"ListWidget invalid get_subtitle_fn: {self.get_subtitle_fn!r}",
             )
 
 

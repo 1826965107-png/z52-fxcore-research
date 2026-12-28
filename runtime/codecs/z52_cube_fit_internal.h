@@ -15,11 +15,18 @@
 
 /* Shared 16 KiB fitting workspace in the unused upper half of the 128 KiB
  * photo LUT pool (0x0A165B1000..0x0A165B4FFF: after 16x4 KiB live photo slots
- * and the 4 KiB .ZPL staging buffer). Always guarded by Z52_LUT_SCRATCH_LOCK_VA. */
+ * and the 4 KiB .ZPL staging buffer, strictly below Z52_LUT_PHOTO_PREVIEW_VA).
+ * Always guarded by Z52_LUT_SCRATCH_LOCK_VA. */
 #ifndef Z52_CUBE_FIT_WORK_VA
-#define Z52_CUBE_FIT_WORK_VA   (Z52_LUT_PHOTO_POOL_VA + 17u * 4096u)
+#define Z52_CUBE_FIT_WORK_VA   Z52_LUT_PHOTO_FIT_WORK_VA
 #endif
-#define Z52_CUBE_FIT_WORK_SIZE 16384u
+#define Z52_CUBE_FIT_WORK_SIZE Z52_LUT_PHOTO_FIT_WORK_SIZE
+
+#ifndef Z52_LUT_POOL_HOST_DYNAMIC
+_Static_assert(
+    Z52_CUBE_FIT_WORK_VA + Z52_CUBE_FIT_WORK_SIZE <= Z52_LUT_PHOTO_PREVIEW_VA,
+    "Z52_CUBE_FIT_WORK_VA must not overlap Z52_LUT_PHOTO_PREVIEW_VA");
+#endif
 
 /* Stock 33-node sRGB EOTF table (0..8192) from EXPEED 7 DISP Curve A */
 extern const uint16_t z52_cf_srgb_eotf33[33];

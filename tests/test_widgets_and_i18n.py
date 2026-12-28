@@ -34,10 +34,12 @@ class TestUiSchemaAndBilingualValidation(unittest.TestCase):
                 all_specs.append(spec)
                 owners.append(name)
 
-        self.assertEqual(len(all_specs), 15)
+        self.assertEqual(len(all_specs), 13)
         alloc = allocate_menu_items(all_specs, feature_owners=owners)
-        self.assertEqual(len(alloc), 15)
-        self.assertEqual(len({a["id"] for a in alloc}), 15)
+        self.assertEqual(len(alloc), 13)
+        self.assertEqual(len({a["id"] for a in alloc}), 13)
+        self.assertNotIn("photo_lut_strength", {a["id"] for a in alloc})
+        self.assertNotIn("photo_lut_mgr", {a["id"] for a in alloc})
 
         for a in alloc:
             self.assertTrue(a["title"])

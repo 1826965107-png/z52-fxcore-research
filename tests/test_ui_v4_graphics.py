@@ -774,6 +774,189 @@ int main(void) {
             for sym in undef_map["z52_ui_draw.c"]:
                 self.assertTrue(sym.startswith("z52_vg_"), f"Unexpected undef in z52_ui_draw.c: {sym}")
 
+    @unittest.skipUnless(shutil.which("clang"), "clang required")
+    def test_menu_kit_vg_to_nested_list_marks_overlay_and_container_dirty(self) -> None:
+        """P1-2 regression: pushing a nested ListWidget (get_row_control==NULL, format_row_value!=NULL)
+        on top of a VG Panel MUST unpublish the batch AND mark both native_obj and list container dirty."""
+        src = (ROOT / "runtime" / "ui" / "z52_menu_kit.c").read_text(encoding="utf-8")
+        # Extract sync_leaf_layout_and_vg + mark_list_container_dirty directly from real source
+        start = src.index("static void mark_list_container_dirty")
+        end = src.index("#else\n\nstatic inline void teardown_gui_overlay")
+        snippet = src[start:end]
+
+        harness = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#include "z52_ui_memory.h"
+#include "z52_view_stack.h"
+#include "z52_widgets.h"
+#include "z52_vg.h"
+#include "z52_gui_object.h"
+#include "z52_ui_draw.h"
+
+#define Z52_SUB_DOMAIN_COUNT 4u
+#define FW_MENU_VALUE_WIDGET 0x4B19u
+#define FW_WIDGET_ALIGN_RIGHT 2u
+
+static uint8_t g_pool_buf[65536] __attribute__((aligned(64)));
+uint8_t g_ui_ram_buf[0x4000] __attribute__((aligned(16)));
+static int g_fake_win = 1, g_fake_cont = 2, g_fake_native_obj = 3, g_fake_row_w = 4, g_fake_val_w = 5;
+
+static uint32_t g_obj_dirty_calls = 0u;
+static uint32_t g_cont_dirty_calls = 0u;
+static uint32_t g_val_show_calls = 0u;
+
+uint32_t z52_ui_effective_lang(void) { return FW_LANG_EN; }
+static z52_gui_mount_t *z52_ui_gui_mount(void) { return (z52_gui_mount_t *)(void *)z52_ui_ram()->gui_mount_storage; }
+
+typedef struct {
+    uint32_t sub_domain;
+    uint32_t opt_item_base;
+    uint32_t capacity;
+    uint16_t val_slot_base;
+    uint16_t val_slot_count;
+} z52_menu_entry_t;
+
+static const uint32_t k_sub_page_id[Z52_SUB_DOMAIN_COUNT] = { 0x0BCu, 0x114u, 0x23Fu, 0x2D7u };
+static void *fw_be_win_list_container(void *w) { (void)w; return &g_fake_cont; }
+int fw_gui_container_mark_dirty(void *c, uint32_t f) { (void)c; (void)f; g_cont_dirty_calls++; return 0; }
+static void fw_be_gui_obj_mark_dirty(void *o, uint32_t f) { (void)o; (void)f; g_obj_dirty_calls++; }
+static void teardown_gui_overlay(int tv) { (void)tv; }
+static int ensure_gui_overlay_mounted(void *w, uint32_t pid) { (void)w; (void)pid; return 1; }
+static void *fw_widget_find(uint32_t id, void *list) { (void)id; (void)list; return &g_fake_row_w; }
+static void *fw_row_value(void *w, uint32_t id, uint32_t wid) { (void)w; (void)id; (void)wid; return &g_fake_val_w; }
+static void fw_be_widget_get_rect(void *w, int16_t r[4]) { (void)w; r[0]=76; r[1]=58; r[2]=708; r[3]=116; }
+static void fw_be_widget_get_text_rect(void *w, int16_t r[4]) { (void)w; r[0]=88; r[1]=66; r[2]=500; r[3]=108; }
+static void fw_be_widget_set_text_rect(void *w, const int16_t r[4]) { (void)w; (void)r; }
+static void fw_be_widget_set_rect_full(void *w, const int16_t r[4]) { (void)w; (void)r; }
+static void fw_widget_set_align(void *w, uint32_t a) { (void)w; (void)a; }
+static void fw_widget_show(void *w, uint32_t v) { (void)w; if (v) g_val_show_calls++; }
+static void z52_menu_set_value(const char *s, uint32_t sl) { (void)s; (void)sl; }
+static void z52_menu_bind_utf8(void *w, uint32_t sl) { (void)w; (void)sl; }
+
+""" + snippet + r"""
+
+static const char *stub_row_val(
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
+    (void)vs; (void)frame; (void)lang; (void)buf; (void)cap; (void)cfg;
+    return (row == 1u) ? "Active" : "";
+}
+
+int main(void) {
+    memset(g_ui_ram_buf, 0, sizeof(g_ui_ram_buf));
+    z52_ui_mem_t *uim = z52_ui_mem();
+    z52_view_stack_t *vs = z52_ui_view_stack();
+    assert(z52_ui_mem_init(uim, g_pool_buf, 32768u, 16384u, 16384u) == Z52_UI_MEM_OK);
+    z52_view_stack_init(vs, 0u, 'A', 1u, 1u);
+
+    /* Simulate a VG Panel having mounted native_obj and published a live VG draw batch */
+    z52_gui_mount_t *gm = z52_ui_gui_mount();
+    z52_gui_mount_init(gm);
+    gm->state = Z52_GUI_ST_MOUNTED;
+    gm->window = &g_fake_win;
+    gm->native_obj = &g_fake_native_obj;
+
+    z52_ui_batch_handle_t bh = {0u, 0u};
+    void *bptr = NULL; uint32_t bcap = 0u;
+    assert(z52_ui_mem_batch_begin_write(uim, &bh, &bptr, &bcap) == Z52_UI_MEM_OK);
+    assert(z52_ui_mem_batch_publish(uim, bh, 64u, 1u) == Z52_UI_MEM_OK);
+    z52_ui_mem_stats_t st;
+    z52_ui_mem_get_stats(uim, &st);
+    assert(st.batch_published_seq == 1u);
+
+    /* Now transition to a nested ListWidget: get_row_control == NULL, format_row_value != NULL */
+    z52_menu_entry_t entry = { .sub_domain = 0u, .opt_item_base = 0x3044u, .capacity = 17u, .val_slot_base = 274u, .val_slot_count = 17u };
+    z52_ui_view_snapshot_t snap;
+    memset(&snap, 0, sizeof(snap));
+    snap.row_count = 2u;
+    snap.cursor = 1u;
+    snap.get_row_control = NULL;
+    snap.format_row_value = stub_row_val;
+
+    sync_leaf_layout_and_vg(&g_fake_win, &entry, &snap, 1u);
+
+    /* Batch MUST be unpublished AND both native_obj & list container MUST be marked dirty! */
+    z52_ui_mem_get_stats(uim, &st);
+    assert(st.batch_published_seq == 0u);
+    assert(g_obj_dirty_calls == 1u);
+    assert(g_cont_dirty_calls == 1u);
+    assert(g_val_show_calls == 1u); /* Row 1 "Active" still rendered in 0x4B19! */
+    printf("MENU_KIT_VG_TO_LIST_DIRTY_OK\n");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            (td_p / "fw_api.h").write_text(
+                "#ifndef FW_API_H\n#define FW_API_H\n#include <stdint.h>\n#include <stddef.h>\n"
+                "#define FW_LANG_EN 1u\n#define FW_LANG_ZH 8u\n"
+                "extern uint8_t g_ui_ram_buf[0x4000];\n"
+                "#define Z52_UI_SHARED_RAM_VA ((uint64_t)(uintptr_t)g_ui_ram_buf)\n"
+                "#define Z52_UI_SHARED_RAM_SIZE 0x4000u\n"
+                "extern uint32_t z52_ui_effective_lang(void);\n"
+                "static inline int fw_vg_get_surface_info(void *out) { (void)out; return 0; }\n"
+                "static inline void fw_vg_set_scissor_tl(const void *r) { (void)r; }\n"
+                "static inline int fw_vg_fill_rect_tl(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rx, uint32_t rgba) { (void)x;(void)y;(void)w;(void)h;(void)rx;(void)rgba; return 0; }\n"
+                "static inline int fw_vg_stroke_rect_tl(int32_t x, int32_t y, int32_t w, int32_t h, uint32_t rx, uint32_t lw, uint32_t rgba) { (void)x;(void)y;(void)w;(void)h;(void)rx;(void)lw;(void)rgba; return 0; }\n"
+                "static inline void fw_vg_finish(void) {}\n"
+                "static inline int fw_gui_container_add(void *c, void *o) { (void)c;(void)o; return 0; }\n"
+                "static inline int fw_gui_container_remove(void *c, void *o) { (void)c;(void)o; return 0; }\n"
+                "static inline void *fw_gui_container_find_node(void *c, void *o) { (void)c;(void)o; return NULL; }\n"
+                "extern int fw_gui_container_mark_dirty(void *c, uint32_t f);\n"
+                "#endif\n",
+                encoding="utf-8",
+            )
+            (td_p / "z52_mem.h").write_text(
+                "#ifndef Z52_MEM_H\n#define Z52_MEM_H\n#include <stddef.h>\n#include <stdint.h>\n"
+                "static inline void z52_mem_wmb(void) {}\n"
+                "static inline void z52_mem_zero(void *d, size_t n) { uint8_t *p=(uint8_t*)d; for(size_t i=0;i<n;i++) p[i]=0; }\n#endif\n",
+                encoding="utf-8",
+            )
+            (td_p / "z52_fs.h").write_text(
+                "#ifndef Z52_FS_H\n#define Z52_FS_H\n#include <stdint.h>\n"
+                "typedef struct z52_fs_dir_item { char name[64]; char short_name[16]; uint32_t size; uint32_t flags; } z52_fs_dir_item_t;\n"
+                "#endif\n",
+                encoding="utf-8",
+            )
+            (td_p / "z52_asset_svc.h").write_text(
+                "#ifndef Z52_ASSET_SVC_H\n#define Z52_ASSET_SVC_H\n#include <stdint.h>\n"
+                "typedef struct z52_file_ref { uint32_t dummy; } z52_file_ref_t;\n"
+                "struct z52_slot_ref { uint32_t dummy; };\n"
+                "typedef struct z52_browse_io { uint32_t dummy; } z52_browse_io_t;\n#endif\n",
+                encoding="utf-8",
+            )
+            h_c = td_p / "test_vg_to_list.c"
+            h_c.write_text(harness, encoding="utf-8")
+            run = compile_and_run_host_c(
+                self,
+                [
+                    h_c,
+                    ROOT / "runtime" / "ui" / "z52_ui_memory.c",
+                    ROOT / "runtime" / "ui" / "z52_view_stack.c",
+                    ROOT / "runtime" / "drivers" / "z52_vg.c",
+                    ROOT / "runtime" / "drivers" / "z52_gui_object.c",
+                    ROOT / "runtime" / "ui" / "z52_ui_draw.c",
+                    ROOT / "runtime" / "services" / "z52_str.c",
+                ],
+                include_dirs=[
+                    td_p,
+                    ROOT / "firmware" / "z52_c120",
+                    ROOT / "runtime" / "drivers",
+                    ROOT / "runtime" / "ui",
+                    ROOT / "runtime" / "services",
+                ],
+                extra_flags=("-std=c11", "-Wall", "-Wextra", "-Werror", "-DZ52_I18N_HOST_TEST"),
+                work_dir=td_p,
+                include_runtime=False,
+                include_fw=False,
+                exe_name="test_vg_to_list",
+            )
+            self.assertIn("MENU_KIT_VG_TO_LIST_DIRTY_OK", run.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -119,23 +119,33 @@ typedef struct z52_isp_mipu_ram {
     uint32_t still_s0_inject_count;/* +0x9E4: Still FE/BE Stage-0 recipe injections */
     uint32_t s2_curve_inject_count;/* +0x9E8: Stage-2 257-pt curve pointer injections */
     uint32_t native_pc_bypass_count;/* +0x9EC: Native PC bypasses (missing data / contention / HEIF) */
-    uint32_t lv_s0_in_use;         /* +0x9F0: Atomic guard for lv_s0_saved_recipe */
-    uint32_t still_s0_in_use;      /* +0x9F4: Atomic guard for still_s0_saved_recipe */
+    uint32_t lv_meta_s0_in_use;    /* +0x9F0: Single atomic lock for lv_meta+0x3D0 (LV slot 12 & Still FE slot 13) */
+    uint32_t still_be_s0_in_use;   /* +0x9F4: Atomic lock for Still BE meta_m+0x300 (Still BE slot 13) */
     uint32_t lv_npc_last_gen;      /* +0x9F8: Last native_pc_gen applied on LV S2 (0 = stock) */
     uint32_t still_npc_last_gen;   /* +0x9FC: Last native_pc_gen applied on Still S2 (0 = stock) */
     z52_mipu_pipe_snap_t still_pipe; /* +0xA00..+0xD17 (792 B, Still MIPU stock snapshot) */
     uint32_t lv_s0_ok;             /* +0xD18: 1 if last LV Stage-0 injected native PC cleanly */
     uint32_t still_s0_ok;          /* +0xD1C: 1 if last Still Stage-0 injected native PC cleanly */
-    uint8_t  lv_s0_saved_recipe[FW_PC_RECIPE_SIZE];    /* +0xD20..+0xE77 (344 B) */
-    uint8_t  still_s0_saved_recipe[FW_PC_RECIPE_SIZE]; /* +0xE78..+0xFCF (344 B) */
-    uint8_t  _tail_pad[48];        /* +0xFD0..+0xFFF -> total 4,096 B */
+    uint8_t  lv_s0_saved_recipe[FW_PC_RECIPE_SIZE];       /* +0xD20..+0xE77 (344 B: lv_meta+0x3D0 save) */
+    uint8_t  still_be_s0_saved_recipe[FW_PC_RECIPE_SIZE]; /* +0xE78..+0xFCF (344 B: Still BE meta_m+0x300 save) */
+    /* Physically isolated temporary LV preview state (+0xFD0..+0xFFF, 48 B; Still NEVER reads preview grade!) */
+    uint64_t preview_grade_va;     /* +0xFD0: VA of physically separate temporary preview z52_mipu_grade_t */
+    uint32_t preview_active;       /* +0xFD8: atomic 1 while LV preview session active; Still S0/S1 zeros to 0 */
+    uint32_t preview_session_gen;  /* +0xFDC: active preview session generation */
+    uint32_t preview_revoked_gen;  /* +0xFE0: highest cancelled/still-aborted session gen (rejects stale) */
+    uint32_t preview_grade_gen;    /* +0xFE4: bumped on every preview grade/active change for LV S2 diff */
+    uint32_t preview_shoot_mask;   /* +0xFE8: Z52_MIPU_SHOOT_* mask for temporary preview */
+    uint32_t preview_apply_count;  /* +0xFEC: LV S2 frames graded with temporary preview */
+    uint32_t preview_cancel_count; /* +0xFF0: total preview revocations (cancel / Still S0/S1 abort) */
+    uint32_t _tail_pad[3];         /* +0xFF4..+0xFFF -> total 4,096 B */
 } z52_isp_mipu_ram_t;
 
 _Static_assert(sizeof(z52_isp_mipu_ram_t) == 4096u, "z52_isp_mipu_ram_t must be 4096 bytes");
 _Static_assert(sizeof(z52_isp_mipu_ram_t) <= Z52_RAM_ISP_MIPU_SIZE,
                "z52_isp_mipu_ram_t exceeds Z52_RAM_ISP_MIPU_SIZE");
-_Static_assert(offsetof(z52_isp_mipu_ram_t, still_enable) == 0x990u, "still_enable offset");
-_Static_assert(offsetof(z52_isp_mipu_ram_t, still_pipe)   == 0xA00u, "still_pipe offset");
+_Static_assert(offsetof(z52_isp_mipu_ram_t, still_enable)     == 0x990u, "still_enable offset");
+_Static_assert(offsetof(z52_isp_mipu_ram_t, still_pipe)       == 0xA00u, "still_pipe offset");
+_Static_assert(offsetof(z52_isp_mipu_ram_t, preview_grade_va) == 0xFD0u, "preview_grade_va offset");
 
 static inline volatile z52_isp_mipu_ram_t *z52_isp_mipu_ram(void) {
     return (volatile z52_isp_mipu_ram_t *)(uintptr_t)Z52_RAM_ISP_MIPU_VA;
@@ -143,8 +153,15 @@ static inline volatile z52_isp_mipu_ram_t *z52_isp_mipu_ram(void) {
 
 /* ---- Control API ---- */
 
-/* Publish a pre-fitted 800 B EXPEED 7 MIPU 2A grade directly (0 on-camera fitting; O(1) no-op if unchanged). */
+/* Publish a pre-fitted 800 B EXPEED 7 MIPU 2A committed grade (0 on-camera fitting; O(1) no-op if unchanged). */
 void z52_isp_mipu_set_grade(const z52_mipu_grade_t *grade, uint32_t grade_key, uint32_t shoot_mode_mask);
+
+/* Stage a physically isolated temporary LiveView preview grade bound to monotonic session_gen.
+ * Still capture NEVER reads preview_grade_va; returns 0 on accept or -1 if rejected/unavailable. */
+int  z52_isp_mipu_set_preview_grade(const z52_mipu_grade_t *grade, uint32_t session_gen, uint32_t shoot_mode_mask);
+
+/* Idempotently revoke temporary LiveView preview (session_gen == 0 revokes unconditionally). */
+void z52_isp_mipu_cancel_preview(uint32_t session_gen);
 
 /* Configure Still MIPU stage/path enable bitmask (Z52_MIPU_STILL_EN_*). */
 void z52_isp_mipu_set_still_mask(uint32_t still_mask);

@@ -481,6 +481,7 @@ def _emit_callback_declarations(page_specs: Sequence[PageSpec], allocated: Seque
                 _decl(w.on_open_fn, f"extern void        {w.on_open_fn}(void);")
                 _decl(w.get_option_label_fn, f"extern const char *{w.get_option_label_fn}(uint32_t row);")
                 _decl(w.get_short_label_fn, f"extern const char *{w.get_short_label_fn}(uint32_t val);")
+                _decl(w.get_subtitle_fn, f"extern const char *{w.get_subtitle_fn}(uint32_t lang, char *buf, uint32_t cap);")
             elif isinstance(w, AssetManagerWidget):
                 _decl(w.desc_sym, f"extern const z52_asset_mgr_desc_t {w.desc_sym};")
             elif isinstance(w, FilePickerWidget):
@@ -999,12 +1000,13 @@ def _emit_widget_descriptors(
                 f"    .on_open          = {w.on_open_fn},",
                 f"    .get_option_label = {w.get_option_label_fn},",
                 f"    .get_short_label  = {w.get_short_label_fn or 'NULL'},",
+                f"    .get_subtitle     = {w.get_subtitle_fn or 'NULL'},",
                 "};",
             ])
             page_sym = "&k_z52_widget_list_page.base"
             pval_fn = "z52_widget_list_parent_value"
             commit_nav = "Z52_NAV_CLOSE" if is_root else "Z52_NAV_POP"
-            has_sub = 0
+            has_sub = 2 if w.get_subtitle_fn else 0
         elif isinstance(w, AssetManagerWidget):
             lines.extend([
                 f"static const z52_widget_asset_mgr_t {ctx_sym} = {{",

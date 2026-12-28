@@ -31,7 +31,7 @@ static void mipu_apply_still_s1(uint64_t out_s1, uint32_t path_bit) {
     if ((st->still_enable & Z52_MIPU_STILL_EN_M1) == 0u) {
         return;
     }
-    z52_isp_mipu_compose_m1_cmat(st, out_s1, FW_MIPU_S1_PRIMARY_COL_OFF);
+    z52_isp_mipu_compose_m1_cmat(&st->grade, out_s1, FW_MIPU_S1_PRIMARY_COL_OFF);
     st->still_s1_apply_count++;
 }
 
@@ -209,6 +209,8 @@ void z52_isp_mipu_still_fe_s1_before(uint64_t *regs) {
     regs[7] = 0ULL;
     volatile z52_isp_mipu_ram_t *st = z52_isp_mipu_ram();
     z52_isp_mipu_init_if_needed(st);
+    /* Slot 3 Still FE S1 entry: unconditionally revoke temporary LV preview atomically! */
+    z52_isp_mipu_abort_preview_for_still(st);
     st->still_fe_s1_hits++;
     if (mipu_ptr_valid(regs[1], 16ULL)) {
         regs[6] = *(volatile const uint64_t *)(uintptr_t)(regs[1] + 8ULL);
@@ -247,6 +249,8 @@ void z52_isp_mipu_still_be_s1_before(uint64_t *regs) {
     regs[7] = 0ULL;
     volatile z52_isp_mipu_ram_t *st = z52_isp_mipu_ram();
     z52_isp_mipu_init_if_needed(st);
+    /* Slot 7 Still BE S1 entry: unconditionally revoke temporary LV preview atomically! */
+    z52_isp_mipu_abort_preview_for_still(st);
     st->still_be_s1_hits++;
     if (mipu_ptr_valid(regs[1], 16ULL)) {
         regs[6] = *(volatile const uint64_t *)(uintptr_t)(regs[1] + 8ULL);

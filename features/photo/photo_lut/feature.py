@@ -14,7 +14,15 @@ from z52patch.builder import Feature, LvPipeRequest, PngOverride, SettingSpec
 from z52patch.hooks import HookSpec
 from z52patch.image import ROOT
 from z52patch.target import TargetProfile, load_target
-from z52patch.ui_schema import AssetManagerWidget, ListWidget, PageSpec, PanelRowSpec, PanelWidget, Text
+from z52patch.ui_schema import (
+    AssetManagerWidget,
+    ListWidget,
+    PageSpec,
+    PanelRowSpec,
+    PanelWidget,
+    SubPageSpec,
+    Text,
+)
 
 FEAT_DIR = Path(__file__).resolve().parent
 
@@ -40,13 +48,10 @@ MIPU_STILL_FE_S2_CALL_VA, MIPU_STILL_S2_CALLEE_VA = _bl_site(_DEFAULT_TARGET, "m
 MIPU_STILL_BE_S1_CALL_VA, _ = _bl_site(_DEFAULT_TARGET, "mipu_still_be_s1")
 MIPU_STILL_BE_S2_CALL_VA, _ = _bl_site(_DEFAULT_TARGET, "mipu_still_be_s2")
 
-PHOTO_LUT_MENU_ITEM_ID = 12184
 PHOTO_LUT_TITLE_EN = "Photo LUT"
 PHOTO_LUT_TITLE_ZH = "照片 LUT"
 PHOTO_LUT_OPTIONS = ("OFF", *(f"S{i:02d}" for i in range(1, 17)))
 PHOTO_LUT_SHORT_OPTIONS = ("OFF", *(f"S{i:02d}" for i in range(1, 17)))
-PHOTO_LUT_MGR_OPTIONS = ("Import from SD", "Delete")
-PHOTO_LUT_MGR_SHORTS = ("0/16",) * 2
 
 
 class PhotoLutFeature(Feature):
@@ -77,52 +82,74 @@ class PhotoLutFeature(Feature):
             PageSpec(
                 id="photo_lut",
                 title=Text("照片 LUT", "Photo LUT"),
-                widget=ListWidget(
-                    options=(
-                        Text("关闭", "OFF"),
-                        *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(1, 17)),
-                    ),
-                    short_options=(
-                        Text("关", "OFF"),
-                        *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(1, 17)),
-                    ),
-                    get_fn="z52_photo_lut_menu_get",
-                    pick_fn="z52_photo_lut_select_slot",
-                    on_open_fn="z52_photo_lut_menu_on_open",
-                    get_option_label_fn="z52_photo_lut_menu_option_label",
-                    get_short_label_fn="z52_photo_lut_menu_short_label",
-                ),
-                after_stock_row=16,
-                category="photo",
-                target="photo",
-            ),
-            PageSpec(
-                id="photo_lut_strength",
-                title=Text("LUT 强度", "LUT strength"),
                 widget=PanelWidget(
                     rows=(
                         PanelRowSpec(
+                            id="current_lut",
+                            label=Text("当前 LUT", "Current LUT"),
+                            kind="subpage",
+                            value_label_fn="z52_photo_lut_panel_current_label",
+                            sub_page="photo_lut_select",
+                        ),
+                        PanelRowSpec(
                             id="strength",
                             label=Text("强度", "Strength"),
-                            values=(Text("25%", "25%"), Text("50%", "50%"), Text("75%", "75%"), Text("100%", "100%")),
-                            get_fn="z52_photo_lut_strength_menu_get",
-                            set_fn="z52_photo_lut_strength_menu_pick",
+                            values=(
+                                Text("25%", "25%"),
+                                Text("50%", "50%"),
+                                Text("75%", "75%"),
+                                Text("100%", "100%"),
+                            ),
+                            get_fn="z52_photo_lut_strength_get",
+                            set_fn="z52_photo_lut_strength_commit",
                             kind="stepper",
+                            previewable=True,
+                            preview_fn="z52_photo_lut_strength_preview",
+                            cancel_fn="z52_photo_lut_strength_cancel",
+                            retry_save_fn="z52_photo_lut_strength_retry_save",
+                            state_ver_fn="z52_photo_lut_state_ver",
+                            is_disabled_fn="z52_photo_lut_strength_is_disabled",
+                            disabled_reason=Text("请先选择有效 LUT", "Select a LUT first"),
+                        ),
+                        PanelRowSpec(
+                            id="manage",
+                            label=Text("管理 LUT", "Manage LUT"),
+                            kind="subpage",
+                            sub_page="photo_lut_manage",
                         ),
                     ),
-                    get_fn="z52_photo_lut_strength_menu_get",
-                    short_options=(Text("25%", "25%"), Text("50%", "50%"), Text("75%", "75%"), Text("100%", "100%")),
+                    get_fn="z52_photo_lut_menu_get",
+                    get_short_label_fn="z52_photo_lut_menu_short_label",
                 ),
-                after_stock_row=16,
-                category="photo",
-                target="photo",
-                uses_ui_pool=True,
-            ),
-            PageSpec(
-                id="photo_lut_mgr",
-                title=Text("导入照片 LUT", "Import Photo LUT"),
-                widget=AssetManagerWidget(
-                    desc_sym="z52_photo_lut_mgr_desc",
+                subpages=(
+                    SubPageSpec(
+                        id="photo_lut_select",
+                        title=Text("选择照片 LUT", "Select Photo LUT"),
+                        widget=ListWidget(
+                            options=(
+                                Text("关闭", "OFF"),
+                                *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(1, 17)),
+                            ),
+                            short_options=(
+                                Text("关", "OFF"),
+                                *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(1, 17)),
+                            ),
+                            get_fn="z52_photo_lut_menu_get",
+                            pick_fn="z52_photo_lut_select_slot",
+                            on_open_fn="z52_photo_lut_menu_on_open",
+                            get_option_label_fn="z52_photo_lut_menu_option_label",
+                            get_short_label_fn="z52_photo_lut_menu_short_label",
+                            get_subtitle_fn="z52_photo_lut_select_subtitle",
+                        ),
+                    ),
+                    SubPageSpec(
+                        id="photo_lut_manage",
+                        title=Text("管理照片 LUT", "Manage Photo LUT"),
+                        widget=AssetManagerWidget(
+                            desc_sym="z52_photo_lut_mgr_desc",
+                        ),
+                        uses_ui_pool=True,
+                    ),
                 ),
                 after_stock_row=16,
                 category="photo",
