@@ -116,6 +116,11 @@ class TargetBudgets:
     face2_va: int = 0
     face2_size: int = 0
     panel_guard_va: int = 0
+    view_stack_max_depth: int = 8
+    ui_pool_size: int = 65536
+    ui_pool_page_arena_size: int = 32768
+    ui_pool_obj_block_size: int = 16384
+    ui_pool_draw_batch_size: int = 16384
 
     def __post_init__(self) -> None:
         if self.cave_code_limit < self.cave_code_start:
@@ -160,6 +165,16 @@ class TargetBudgets:
                 raise ValueError(
                     f"patch_ext_ram_code_va {self.patch_ext_ram_code_va:#x} < wl_load_va {self.wl_load_va:#x}"
                 )
+        if self.view_stack_max_depth <= 0:
+            raise ValueError(f"view_stack_max_depth must be positive: {self.view_stack_max_depth}")
+        if self.ui_pool_size <= 0 or (self.ui_pool_size & 63) != 0:
+            raise ValueError(f"ui_pool_size must be positive and 64 B aligned: {self.ui_pool_size}")
+        part_sum = self.ui_pool_page_arena_size + self.ui_pool_obj_block_size + self.ui_pool_draw_batch_size
+        if part_sum != self.ui_pool_size:
+            raise ValueError(
+                f"UI pool partitions ({self.ui_pool_page_arena_size} + {self.ui_pool_obj_block_size} + "
+                f"{self.ui_pool_draw_batch_size} = {part_sum}) must equal ui_pool_size ({self.ui_pool_size})"
+            )
 
     @property
     def primary_feature_ram_start_va(self) -> int:
@@ -186,6 +201,12 @@ class TargetBudgets:
         return self.wl_code_max
 
     @property
+    def static_code_limit_va(self) -> int:
+        if self.patch_ext_ram_size > 0 and self.patch_ext_ram_code_va > self.cave_code_start:
+            return min(self.cave_code_limit, self.patch_ext_ram_code_va)
+        return self.cave_code_limit
+
+    @property
     def text_slot_item_capacity(self) -> int:
         return max(0, self.text_slot_max - self.text_slot_item_base + 1)
 
@@ -193,6 +214,7 @@ class TargetBudgets:
         return {
             "cave_code_start": hex(self.cave_code_start),
             "cave_code_limit": hex(self.cave_code_limit),
+            "static_code_limit_va": hex(self.static_code_limit_va),
             "state_ram_va": hex(self.state_ram_va),
             "state_ram_size": self.state_ram_size,
             "primary_feature_ram_bytes": self.primary_feature_ram_bytes,
@@ -202,6 +224,13 @@ class TargetBudgets:
             "text_slot_item_base": self.text_slot_item_base,
             "text_slot_max": self.text_slot_max,
             "text_slot_item_capacity": self.text_slot_item_capacity,
+            "view_stack_max_depth": self.view_stack_max_depth,
+            "ui_pool_size": self.ui_pool_size,
+            "ui_pool_partitions": {
+                "page_arena": self.ui_pool_page_arena_size,
+                "obj_block": self.ui_pool_obj_block_size,
+                "draw_batch": self.ui_pool_draw_batch_size,
+            },
             "loader_max_slots": self.loader_max_slots,
             "loader_max_ticks": self.loader_max_ticks,
         }
@@ -424,7 +453,7 @@ class TargetProfile:
         rows = [
             ("Resident Loader Cave", b.cave_code_start, b.wl_load_va, b.wl_load_va - b.cave_code_start, "RX code"),
             ("WL.PATCH Code (capped)", b.wl_load_va, b.wl_load_va + wl_code_sz, wl_code_sz, "RX code (Pure-RO)"),
-            ("Patch-Ext Feature RAM", b.patch_ext_ram_va, b.patch_ext_ram_limit_va, b.patch_ext_feature_ram_bytes, "RW DRAM (wl_patch_init zeroed)"),
+            ("Patch-Ext Feature RAM", b.patch_ext_ram_va, b.patch_ext_ram_limit_va, b.patch_ext_feature_ram_bytes, "RW DRAM (wl_patch_init/static early_reset zeroed)"),
             ("PTP SD Staging RAM", b.sd_staging_ram_va, b.sd_staging_ram_va + b.sd_staging_ram_size, b.sd_staging_ram_size, "RW DRAM (debug SD I/O buffer)"),
             ("Ext Feature RAM", b.ext_ram_va, b.ext_ram_limit_va, b.ext_feature_ram_bytes, "RW DRAM (early_reset zeroed)"),
             ("UI Shared Session RAM", b.ui_shared_ram_va, b.ui_shared_ram_va + b.ui_shared_ram_size, b.ui_shared_ram_size, "RW DRAM (Layer-2 UI)"),

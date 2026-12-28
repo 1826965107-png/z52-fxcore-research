@@ -148,7 +148,7 @@ flowchart LR
 
 **为什么需要 `b_cond_skip`**　RAW 预拍需在 P1（`0x40E765DC`）与 P5（`0x40E719F0`）按条件跳过原指令以阻止提前释放，普通 `call` 跳板必定调原目标且看不到 `x19`/`x23`；`b_cond_skip` 保持零策略，细节见[静照专题](reference/STILL_CAPTURE.md)。
 
-**双视图 W^X 内存布局**　全目标 13 个内存分区由 [layout.toml](../firmware/z52_c120/layout.toml) 统一定义并在构建期执行无重叠校验（`python3 patch.py --show-layout`）。动态补丁 RX 视图 `0x40900000..0x40B7FFFF`、RW 别名 `0x0A16300000..0x0A1657FFFF`（总容量 `2.5 MiB`，尾部静态借出 `768 KiB` `ram.patch_ext`，有效代码上限锁定 `1.75 MiB` `0x40900000..0x40ABFFFF`，格式见 [FIRMWARE_FORMAT](reference/FIRMWARE_FORMAT.md#启动挂点与动态加载)）。常驻代码位于 `0x408D4000..0x408FFFFF`，状态页在 `+0xF000`（`2,480 B / 4,096 B`，见 [z52_loader.h](../runtime/core/z52_loader.h)）。
+**双视图 W^X 内存布局**　全目标 13 个内存分区由 [layout.toml](../firmware/z52_c120/layout.toml) 统一定义并在构建期执行无重叠校验（`python3 patch.py --show-layout`）。动态补丁 RX 视图 `0x40900000..0x40B7FFFF`、RW 别名 `0x0A16300000..0x0A1657FFFF`（总容量 `2.5 MiB`，尾部静态借出 `1 MiB` `ram.patch_ext`，有效代码上限锁定 `1.5 MiB` `0x40900000..0x40A7FFFF`，静态构建代码上限同步收紧至 `0x40A80000` 并由 `z52_static_early_reset_trampoline` 在冷启/暖唤醒清零已分配 `patch_ext` 槽，格式见 [FIRMWARE_FORMAT](reference/FIRMWARE_FORMAT.md#启动挂点与动态加载)）。常驻代码位于 `0x408D4000..0x408FFFFF`，状态页在 `+0xF000`（`2,480 B / 4,096 B`，见 [z52_loader.h](../runtime/core/z52_loader.h)）。
 
 ### 从伪色菜单到第一帧
 
@@ -162,7 +162,7 @@ flowchart LR
 `runtime/` 按职责拆分为五个无反向依赖的子目录，所有代码保持 `data = 0 B, bss = 0 B` 且零 libc/libm：
 
 - `runtime/core/`：开机门控、暖唤醒清零、FXCore 常驻 Loader（ABI v3）、版本页 `0x2ED`、RAM 分区，以及依托 `firmware/<target>/fw_platform_backend.h` 实现的跨 E6/E7 内存/Cache/屏障/计时原语与轻量 RTOS 任务/同步封装（`z52_gate`、`z52_loader`、`z52_fwver`、`z52_ram.h`、`z52_mem.h`、`z52_rtos.h`；严格限定任务上下文，禁在真硬件 ISR 调阻塞/唤醒原语）。
-- `runtime/services/`：持久化、文件系统、机身运行态、类型化设置、卡上双副本配置、统一流式 IEEE CRC32（64 B 4-bit 查表）、LUT 暂存区锁与 UTF-8 字符串工具（`z52_persist`、`z52_fs`、`z52_fs_replace`、`z52_cam_state.h`、`z52_settings`、`z52_card_cfg`、`z52_crc32`、`z52_lut_io.h`、`z52_str`）。
+- `runtime/services/`：持久化、文件系统、机身运行态、类型化设置、卡上双副本配置、统一流式 IEEE CRC32（64 B 4-bit 查表）、局部有界线性 Arena 原语、LUT 暂存区锁与 UTF-8 字符串工具（`z52_persist`、`z52_fs`、`z52_fs_replace`、`z52_cam_state.h`、`z52_settings`、`z52_card_cfg`、`z52_crc32`、`z52_arena.h`、`z52_lut_io.h`、`z52_str`）。
 - `runtime/drivers/`：取景仲裁与视频 3D LUT、DISP VA、MIPU_LV/Still、静照预拍、IMB 缓冲借用/释放（显式分离 `.pa`/`.va`）、Wave5 硬件 HEVC 与 MoviePlay 解码回调多属主仲裁、WM8962 拍照录音、HUD、常驻 OSD 与按需左栏固定槽位 OSD 徽标引擎、槽 43 PNG 服务（`z52_lv_pipe`、`z52_lv_lut3d`、`z52_disp_va`、`z52_isp_mipu`、`z52_isp_mipu_still`、`z52_still`、`z52_imb.h`、`z52_wave5`、`z52_w5_dec_cb`、`z52_audio_rec`、`z52_hud`、`z52_osd`、`z52_osd_badge`、`z52_png_service`）。
 - `runtime/ui/`：原生菜单适配、列表/字体、加强版 8 层 ViewStack、双语字典与声明式控件（`z52_menu_kit`、`z52_ui_kit`、`z52_view_stack`、`z52_widgets`、`z52_i18n.h`）。
 - `runtime/codecs/`：按需链接的 `.cube` 拟合（照片/视频）、`.wav` 重采样转码、AAC-LC 编码与 Live Photo 双格式混流（`z52_cube_fit*`、`z52_wav_io`、`z52_aac_enc`、`z52_live_mux*`），仅依赖 `z52_mem.h` 与底层服务（`z52_str.h`、`z52_crc32.h`、`z52_lut_io.h`），严禁依赖 `runtime/ui/`。
@@ -187,7 +187,7 @@ flowchart LR
 
 | 地址范围（含末字节） | 用途 |
 | --- | --- |
-| 0x0A164C0000–0x0A1657FFFF | 768 KiB 补丁扩容 RAM（`ram.patch_ext`，代码洞物理别名 `0x40AC0000..0x40B7FFFF`）：从 `WL.PATCH` 2.5 MiB 末尾静态划出并锁定 `WL_EFFECTIVE_CODE_MAX = 1.75 MiB`（零常驻 Loader 修改，由补丁入口在 `z52_wl_entry.c` 自动清零）；低 256 KiB（`0x0A164C0000..0x0A164FFFFF`）供 `RamAllocator` 三级溢出（`debug full` 档 `ptp_debug` 占 37 KiB + `observer` 占 64 KiB），顶 512 KiB（`0x0A16500000..0x0A1657FFFF`）预留为 `debug` 档 2×256 KiB 异步乒乓/预读 SD 流式暂存区（`Z52_SD_STAGING_VA`） |
+| 0x0A16480000–0x0A1657FFFF | 1 MiB 补丁扩容 RAM（`ram.patch_ext`，代码洞物理别名 `0x40A80000..0x40B7FFFF`）：从 `WL.PATCH` 2.5 MiB 末尾静态划出并锁定 `WL_EFFECTIVE_CODE_MAX = 1.5 MiB`（`1,572,864 B`；零常驻 Loader 修改，动态模式由 `z52_wl_entry.c` 自动清零，静态模式代码上限收紧至 `0x40A80000` 并由 `z52_static_early_reset_trampoline` 在冷启与暖唤醒自动清零）；低 512 KiB（`0x0A16480000..0x0A164FFFFF`）供 `RamAllocator` 显式预留与三级溢出（`debug full` 档 `ptp_debug` 占 37 KiB + `observer` 占 64 KiB），顶 512 KiB（`0x0A16500000..0x0A1657FFFF`）预留为 `debug` 档 2×256 KiB 异步乒乓/预读 SD 流式暂存区（`Z52_SD_STAGING_VA`） |
 | 0x0A16580000–0x0A1659FFFF | 128 KiB 扩展功能区 RAM：`0x0A16580000..0x0A1659BFFF`（112 KiB）供 `RamAllocator` 溢出分配（含按需 2,048 B `card_cfg` 槽，无卡上设置时不分配）；`0x0A1659C000..0x0A1659FFFF`（16 KiB）为 Layer-2 `z52_ui_shared_ram_t`（内嵌 8 层 `z52_view_stack_t`、75×40 字符 UTF-16LE 槽与双语字库缓存，冷启动与暖唤醒自动清零） |
 | 0x0A165A0000–0x0A165DFFFF | 共享 LUT 池 |
 | 0x0A165E0000–0x0A165EFFFF | QEMU 文件邮箱，QSD1 从区首开始，QSD2 目录在 +0xF000 |

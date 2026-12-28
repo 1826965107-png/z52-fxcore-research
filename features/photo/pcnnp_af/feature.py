@@ -4,17 +4,11 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from z52patch.builder import (
-    Feature,
-    PageSpec,
-    PanelRowSpec,
-    PanelWidget,
-    SettingSpec,
-    Text,
-)
+from z52patch.builder import Feature, SettingSpec
 from z52patch.hooks import HookSpec
 from z52patch.image import ROOT
 from z52patch.target import TargetProfile, load_target
+from z52patch.ui_schema import PageSpec, PanelRowSpec, PanelWidget, Text
 
 FEAT_DIR = Path(__file__).resolve().parent
 

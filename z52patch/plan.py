@@ -17,7 +17,15 @@ from typing import TYPE_CHECKING
 from .hooks import HookSpec
 from .image import Image, ROOT
 from .lv_gen import ResolvedLvRequest, collect_and_validate_lv_pipeline
-from .menu_gen import PageSpec, TextSlotAllocator, allocate_menu_items
+from .menu_gen import TextSlotAllocator, allocate_menu_items
+from .ui_schema import (
+    UI_POOL_DRAW_BATCH_STATIC_BOUND,
+    UI_POOL_OBJ_BLOCK_STATIC_BOUND,
+    WIDGET_METADATA,
+    PageSpec,
+    PageTreeAnalysis,
+    analyze_page_tree,
+)
 from .png_gen import (
     PNG_SERVICE_RAM_ALIGN,
     PNG_SERVICE_RAM_BYTES,
@@ -171,6 +179,16 @@ class PlannedMenuItem:
     label_slot: int
     value_slot: int
     reused_stock_row: int | None
+    row_slot_pool: str = "opt"
+    row_slot_base: int = 171
+    max_depth: int = 1
+    deepest_path: tuple[str, ...] = ()
+    reachable_kinds: tuple[str, ...] = ()
+    reachable_pages: tuple[str, ...] = ()
+    uses_bars: bool = False
+    uses_ui_pool: bool = False
+    page_arena_peak_bytes: int = 0
+    page_arena_peak_path: tuple[str, ...] = ()
 
     def to_allocated_dict(self) -> dict[str, object]:
         pspec = self.spec
@@ -178,6 +196,9 @@ class PlannedMenuItem:
             "index": self.index,
             "feature": self.feature,
             "capacity": self.capacity,
+            "row_slot_pool": self.row_slot_pool,
+            "row_slot_base": self.row_slot_base,
+            "uses_bars": self.uses_bars,
             "id": pspec.id,
             "title": pspec.title.en,
             "title_zh": pspec.title.zh,
@@ -205,11 +226,59 @@ class PlannedMenuItem:
             "kind": pspec.widget_kind,
             "target": self.target,
             "sub_domain": self.sub_domain,
+            "capacity": self.capacity,
+            "row_slot_pool": self.row_slot_pool,
+            "row_slot_base": self.row_slot_base,
+            "max_depth": self.max_depth,
+            "deepest_path": list(self.deepest_path),
+            "reachable_kinds": list(self.reachable_kinds),
+            "reachable_pages": list(self.reachable_pages),
+            "page_arena_peak_bytes": self.page_arena_peak_bytes,
             "parent_item_id": self.parent_item_id,
             "opt_item_base": self.opt_item_base,
             "label_slot": self.label_slot,
             "value_slot": self.value_slot,
             "reused_stock_row": self.reused_stock_row,
+        }
+
+
+@dataclass(frozen=True)
+class PlannedUiPool:
+    consumed: bool
+    va: int | None
+    size: int
+    arena: str | None
+    consumers: tuple[str, ...]
+    page_arena_budget: int
+    page_arena_bound: int
+    page_arena_peak_path: tuple[str, ...]
+    obj_block_budget: int
+    obj_block_bound: int
+    draw_batch_budget: int
+    draw_batch_bound: int
+
+    def to_manifest_dict(self) -> dict[str, object]:
+        return {
+            "consumed": self.consumed,
+            "va": hex(self.va) if self.va is not None else None,
+            "size": self.size,
+            "arena": self.arena,
+            "consumers": list(self.consumers),
+            "partitions": {
+                "page_arena": {
+                    "budget": self.page_arena_budget,
+                    "static_bound": self.page_arena_bound,
+                    "peak_path": list(self.page_arena_peak_path),
+                },
+                "obj_block": {
+                    "budget": self.obj_block_budget,
+                    "static_bound": self.obj_block_bound,
+                },
+                "draw_batch": {
+                    "budget": self.draw_batch_budget,
+                    "static_bound": self.draw_batch_bound,
+                },
+            },
         }
 
 
@@ -299,6 +368,8 @@ class BuildPlan:
     ram_primary_used_bytes: int = 0
     ram_ext_used_bytes: int = 0
     ram_patch_ext_used_bytes: int = 0
+    ui_pool: PlannedUiPool | None = None
+    max_menu_depth: int = 0
 
     @property
     def ram_slots_dict(self) -> dict[str, dict[str, object]]:
@@ -353,6 +424,8 @@ class BuildPlan:
             "ram_primary_used_bytes": self.ram_primary_used_bytes,
             "ram_ext_used_bytes": self.ram_ext_used_bytes,
             "ram_patch_ext_used_bytes": self.ram_patch_ext_used_bytes,
+            "max_menu_depth": self.max_menu_depth,
+            "ui_pool": self.ui_pool.to_manifest_dict() if self.ui_pool is not None else None,
             "text_slots": [ts.to_manifest_dict() for ts in self.text_slots],
             "degradations": [n.to_manifest_dict() for n in self.degradations],
         }
@@ -572,7 +645,7 @@ def _stage_validate_features(
 
     if mode == "dynamic" and not active_instances:
         raise ValueError("No dynamic C features selected for WL.PATCH.")
-    return planned_features, notices, active_for_hooks_png, active_instances, resident_paths
+    return planned_features, notices, active_for_hooks_png, active_instances, resident_paths, frozenset(available_caps)
 
 
 def _stage_collect_bindings(
@@ -688,6 +761,7 @@ def _stage_allocate_resources(
     *,
     mode: str,
     target: TargetProfile,
+    available_caps: frozenset[str],
     allow_ext_ram: bool,
     has_png: bool,
     has_card_settings: bool,
@@ -697,19 +771,73 @@ def _stage_allocate_resources(
     tuple[int, int, int],
     list[PlannedMenuItem],
     list[PlannedTextSlot],
+    PlannedUiPool,
+    int,
 ]:
-    """Stage 3: Deterministically allocate RAM arenas, menus, and text slots ONCE."""
+    """Stage 3: Analyze page trees, validate GUI pool bounds, and deterministically allocate RAM & text slots ONCE."""
     from .builder import RamAllocator
 
+    # 3a. Collect & recursively analyze all root PageSpecs before allocating any RAM or text slots
+    menu_pairs: list[tuple[str, PageSpec]] = []
+    for feat in active_instances:
+        for spec in _call_with_optional_target(feat.menu_items, target):  # type: ignore[arg-type]
+            menu_pairs.append((feat.name, spec))
+
+    analyses: list[PageTreeAnalysis] = [
+        analyze_page_tree(spec, target=target, available_caps=available_caps, feature=owner)
+        for owner, spec in menu_pairs
+    ]
+    max_menu_depth = max((a.max_depth for a in analyses), default=0)
+
+    # Compute static GUI pool bounds across all ui_pool consumers
+    b = target.budgets
+    pool_consumers = tuple(
+        f"{owner}:{spec.id}"
+        for (owner, spec), ana in zip(menu_pairs, analyses)
+        if ana.uses_ui_pool
+    )
+    uses_ui_pool = bool(pool_consumers)
+    page_arena_bound = 0
+    page_arena_peak_path: tuple[str, ...] = ()
+    for ana in analyses:
+        if ana.uses_ui_pool and ana.page_arena_peak_bytes > page_arena_bound:
+            page_arena_bound = ana.page_arena_peak_bytes
+            page_arena_peak_path = ana.page_arena_peak_path
+    obj_block_bound = UI_POOL_OBJ_BLOCK_STATIC_BOUND if uses_ui_pool else 0
+    draw_batch_bound = UI_POOL_DRAW_BATCH_STATIC_BOUND if uses_ui_pool else 0
+
+    if uses_ui_pool:
+        if page_arena_bound > b.ui_pool_page_arena_size:
+            shortfall = page_arena_bound - b.ui_pool_page_arena_size
+            raise ValueError(
+                f"GUI ui_pool page_arena partition exceeded at {' -> '.join(page_arena_peak_path)}: "
+                f"need {page_arena_bound}B, budget {b.ui_pool_page_arena_size}B (shortfall {shortfall}B)"
+            )
+        if obj_block_bound > b.ui_pool_obj_block_size:
+            shortfall = obj_block_bound - b.ui_pool_obj_block_size
+            raise ValueError(
+                f"GUI ui_pool obj_block partition exceeded: "
+                f"need {obj_block_bound}B, budget {b.ui_pool_obj_block_size}B (shortfall {shortfall}B)"
+            )
+        if draw_batch_bound > b.ui_pool_draw_batch_size:
+            shortfall = draw_batch_bound - b.ui_pool_draw_batch_size
+            raise ValueError(
+                f"GUI ui_pool draw_batch partition exceeded: "
+                f"need {draw_batch_bound}B, budget {b.ui_pool_draw_batch_size}B (shortfall {shortfall}B)"
+            )
+
+    # 3b. Allocate RAM arenas ONCE (static mode opens patch_ext only when gate provides cold/warm early-reset zeroing)
+    has_gate = any(bool(getattr(f, "resident_core", False)) for f in active_for_hooks_png)
+    allow_patch_ext = allow_ext_ram and (mode == "dynamic" or has_gate)
     ram = RamAllocator.from_target(
         target,
         allow_ext=allow_ext_ram,
-        allow_patch_ext=(mode == "dynamic" and allow_ext_ram),
+        allow_patch_ext=allow_patch_ext,
     )
     ram_slots_ordered: list[PlannedRamSlot] = []
 
-    def _reserve_ram(owner: str, size: int, align: int) -> None:
-        ram.reserve(owner, size, align=align)
+    def _reserve_ram(owner: str, size: int, align: int, arena: str = "auto") -> int:
+        va = ram.reserve(owner, size, align=align, arena=arena)
         info = ram.slots[owner]
         ram_slots_ordered.append(
             PlannedRamSlot(
@@ -721,10 +849,22 @@ def _stage_allocate_resources(
                 arena=str(info["arena"]),
             )
         )
+        return va
 
+    # Explicit patch_ext reservations (ui_pool & features requesting arena="patch_ext") go BEFORE auto-overflow
+    ui_pool_va: int | None = None
+    if uses_ui_pool:
+        ui_pool_va = _reserve_ram("ui_pool", b.ui_pool_size, 64, arena="patch_ext")
     for feat in active_for_hooks_png:
-        if feat.ram_bytes > 0:
-            _reserve_ram(feat.name, feat.ram_bytes, feat.ram_align)
+        feat_arena = str(getattr(feat, "ram_arena", "auto"))
+        if feat_arena not in ("auto", "primary", "ext", "patch_ext"):
+            raise ValueError(f"Feature '{feat.name}' has invalid ram_arena={feat_arena!r}")
+        if feat.ram_bytes > 0 and feat_arena == "patch_ext":
+            _reserve_ram(feat.name, feat.ram_bytes, feat.ram_align, arena="patch_ext")
+    for feat in active_for_hooks_png:
+        feat_arena = str(getattr(feat, "ram_arena", "auto"))
+        if feat.ram_bytes > 0 and feat_arena != "patch_ext":
+            _reserve_ram(feat.name, feat.ram_bytes, feat.ram_align, arena=feat_arena)
     if has_png:
         _reserve_ram("png_service", PNG_SERVICE_RAM_BYTES, PNG_SERVICE_RAM_ALIGN)
     if has_card_settings:
@@ -732,10 +872,20 @@ def _stage_allocate_resources(
     if has_w5_dec_cb:
         _reserve_ram("w5_dec_cb", W5_DEC_CB_RAM_BYTES, W5_DEC_CB_RAM_ALIGN)
 
-    menu_pairs: list[tuple[str, PageSpec]] = []
-    for feat in active_instances:
-        for spec in _call_with_optional_target(feat.menu_items, target):  # type: ignore[arg-type]
-            menu_pairs.append((feat.name, spec))
+    planned_ui_pool = PlannedUiPool(
+        consumed=uses_ui_pool,
+        va=ui_pool_va,
+        size=b.ui_pool_size if uses_ui_pool else 0,
+        arena="patch_ext" if uses_ui_pool else None,
+        consumers=pool_consumers,
+        page_arena_budget=b.ui_pool_page_arena_size,
+        page_arena_bound=page_arena_bound,
+        page_arena_peak_path=page_arena_peak_path,
+        obj_block_budget=b.ui_pool_obj_block_size,
+        obj_block_bound=obj_block_bound,
+        draw_batch_budget=b.ui_pool_draw_batch_size,
+        draw_batch_bound=draw_batch_bound,
+    )
 
     text_alloc = TextSlotAllocator.from_target(target)
     planned_menus: list[PlannedMenuItem] = []
@@ -749,8 +899,10 @@ def _stage_allocate_resources(
             slot_allocator=text_alloc,
             target=target,
             feature_owners=owners_only,
+            analyses=analyses,
+            available_caps=available_caps,
         )
-        for (owner, spec), alloc in zip(menu_pairs, allocated_menus):
+        for (owner, spec), alloc, ana in zip(menu_pairs, allocated_menus, analyses):
             planned_menus.append(
                 PlannedMenuItem(
                     feature=owner,
@@ -764,6 +916,16 @@ def _stage_allocate_resources(
                     label_slot=int(alloc["label_slot"]),
                     value_slot=int(alloc["value_slot"]),
                     reused_stock_row=alloc["reused_stock_row"],
+                    row_slot_pool=ana.row_slot_pool,
+                    row_slot_base=ana.row_slot_base,
+                    max_depth=ana.max_depth,
+                    deepest_path=ana.deepest_path,
+                    reachable_kinds=ana.reachable_kinds,
+                    reachable_pages=ana.reachable_pages,
+                    uses_bars=ana.uses_bars,
+                    uses_ui_pool=ana.uses_ui_pool,
+                    page_arena_peak_bytes=ana.page_arena_peak_bytes,
+                    page_arena_peak_path=ana.page_arena_peak_path,
                 )
             )
             planned_text_slots.append(
@@ -818,7 +980,7 @@ def _stage_allocate_resources(
             )
 
     ram_usage = (ram.used_bytes, ram.ext_used_bytes, ram.patch_ext_used_bytes)
-    return ram_slots_ordered, ram_usage, planned_menus, planned_text_slots
+    return ram_slots_ordered, ram_usage, planned_menus, planned_text_slots, planned_ui_pool, max_menu_depth
 
 
 def _stage_collect_sources(
@@ -853,23 +1015,24 @@ def _stage_collect_sources(
 
     def _link_menu_ui_sources(target_label: str) -> None:
         widgets_dir = RUNTIME_UI_DIR / "widgets"
-        used_kinds = {m.spec.widget_kind for m in planned_menus}
+        reachable_kinds: list[str] = []
+        for m in planned_menus:
+            for k in m.reachable_kinds:
+                if k not in reachable_kinds:
+                    reachable_kinds.append(k)
         _add_linked(RUNTIME_UI_DIR / "z52_view_stack.c", "view_stack", f"Linked into {target_label} for 8-layer ViewStack")
         _add_linked(RUNTIME_UI_DIR / "z52_widgets.c", "widgets", f"Linked into {target_label} for widget snapshot dispatch")
         _add_linked(widgets_dir / "confirm.c", "widget_confirm", f"Linked into {target_label} for native 0x021 confirm dialog")
-        if "choice" in used_kinds:
-            _add_linked(widgets_dir / "choice.c", "widget_choice", f"Linked into {target_label} for Choice widgets")
-        if "panel" in used_kinds or "toggle" in used_kinds:
-            _add_linked(widgets_dir / "panel.c", "widget_panel", f"Linked into {target_label} for Panel/Toggle widgets")
-        if "list" in used_kinds:
-            _add_linked(widgets_dir / "list.c", "widget_list", f"Linked into {target_label} for List widgets")
-        if "asset_manager" in used_kinds:
-            _add_linked(widgets_dir / "file_picker.c", "widget_file_picker", f"Linked into {target_label} for reusable SD FilePicker")
-            _add_linked(widgets_dir / "asset_mgr.c", "widget_asset_mgr", f"Linked into {target_label} for Asset Manager orchestrator")
-        has_bars = any(
-            m.spec.widget_kind in ("panel", "toggle") or bool(getattr(m.spec.widget, "row_bars", ()))
-            for m in planned_menus
-        )
+        # Link widget C sources from single-source WIDGET_METADATA in canonical order
+        for kind in ("choice", "panel", "toggle", "list", "file_picker", "asset_manager"):
+            if kind in reachable_kinds:
+                for rel_src, owner_tag in WIDGET_METADATA[kind].c_sources:
+                    _add_linked(
+                        RUNTIME_UI_DIR / rel_src,
+                        owner_tag,
+                        f"Linked into {target_label} for reachable '{kind}' widget",
+                    )
+        has_bars = any(m.uses_bars for m in planned_menus)
         _add_linked(RUNTIME_SERVICES_DIR / "z52_str.c", "str_service", f"Linked into {target_label} for UTF-8 string/name helpers")
         _add_linked(RUNTIME_UI_DIR / "z52_ui_kit.c", "ui_kit", f"Linked into {target_label} for UTF-8 UI helpers")
         if has_bars:
@@ -1006,7 +1169,7 @@ def plan_build(
     req_names, resolved = _normalize_feature_inputs(
         requested, registry=registry, feature_order=feature_order
     )
-    planned_features, notices, active_for_hooks_png, active_instances, resident_paths = (
+    planned_features, notices, active_for_hooks_png, active_instances, resident_paths, available_caps = (
         _stage_validate_features(
             resolved, mode=mode, profile=profile, target=target, loader_manifest=loader_manifest
         )
@@ -1034,17 +1197,23 @@ def plan_build(
     )
     has_card_settings = any(r.spec.storage == "card" for r in resolved_settings)
     has_w5_dec_cb = any(getattr(f, "uses_w5_dec_cb", False) for f in active_for_hooks_png)
-    ram_slots_ordered, (ram_pri, ram_ext, ram_pext), planned_menus, planned_text_slots = (
-        _stage_allocate_resources(
-            active_for_hooks_png,
-            active_instances,
-            mode=mode,
-            target=target,
-            allow_ext_ram=allow_ext_ram,
-            has_png=bool(resolved_png),
-            has_card_settings=has_card_settings,
-            has_w5_dec_cb=has_w5_dec_cb,
-        )
+    (
+        ram_slots_ordered,
+        (ram_pri, ram_ext, ram_pext),
+        planned_menus,
+        planned_text_slots,
+        planned_ui_pool,
+        max_menu_depth,
+    ) = _stage_allocate_resources(
+        active_for_hooks_png,
+        active_instances,
+        mode=mode,
+        target=target,
+        available_caps=available_caps,
+        allow_ext_ram=allow_ext_ram,
+        has_png=bool(resolved_png),
+        has_card_settings=has_card_settings,
+        has_w5_dec_cb=has_w5_dec_cb,
     )
     planned_sources, inc_dirs = _stage_collect_sources(
         resolved,
@@ -1082,4 +1251,6 @@ def plan_build(
         ram_primary_used_bytes=ram_pri,
         ram_ext_used_bytes=ram_ext,
         ram_patch_ext_used_bytes=ram_pext,
+        ui_pool=planned_ui_pool,
+        max_menu_depth=max_menu_depth,
     )

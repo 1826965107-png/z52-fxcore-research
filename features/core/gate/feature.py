@@ -75,11 +75,16 @@ class GateFeature(Feature):
     def apply_hooks(self, ctx: BuildContext) -> None:
         t = ctx.target
         call_early, orig_early = t.require_hook("early_boot_remap", feature=self.name)[:2]
+        early_sym = (
+            "z52_static_early_reset_trampoline"
+            if "z52_static_early_reset_trampoline" in ctx.symbols
+            else "z52_gate_early_reset_trampoline"
+        )
         ctx.builder.hook_bl(
             int(call_early),  # type: ignore[arg-type]
             int(orig_early),  # type: ignore[arg-type]
-            ctx.symbols["z52_gate_early_reset_trampoline"],
-            f"hook early boot/warm-resume {int(call_early):#x} -> z52_gate_early_reset_trampoline",
+            ctx.symbols[early_sym],
+            f"hook early boot/warm-resume {int(call_early):#x} -> {early_sym}",
         )
         call_tick, orig_tick = t.require_hook("periodic_tick", feature=self.name)[:2]
         ctx.builder.hook_bl(

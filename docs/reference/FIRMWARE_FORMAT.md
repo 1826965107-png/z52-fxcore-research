@@ -31,7 +31,7 @@
 | `.rodata` | `0x14E7000` | `0x41647000` | `0x33432E0` | 常量、LUT、29 语言 UTF-16LE 字符串表 |
 | `.data` | `0x482B000` | `0x0A02808000` | `0x40B975` | 初始化全局数据段 |
 
-原厂 0x41158498 处设置拷贝终点 0x408D3458，未覆盖首选代码洞。静态构建代码上限 0x40B80000，冷启动拷贝至 0x40BF0000，保留末尾 64 KiB 状态区；动态 Loader 拷贝至 0x40900000，后方 2.5 MiB 留给 `WL.PATCH`（尾部 768 KiB 静态划作 `ram.patch_ext`，有效代码上限 `1.75 MiB` `0x40AC0000`，详见 [layout.toml](../../firmware/z52_c120/layout.toml)）。两个终点均不包含在拷贝范围内。
+原厂 0x41158498 处设置拷贝终点 0x408D3458，未覆盖首选代码洞。静态构建代码上限收紧至 `0x40A80000`（`PATCH_EXT_RAM_CODE_VA`，保护 1 MiB `ram.patch_ext`），冷启动拷贝至 0x40BF0000，保留末尾 64 KiB 状态区，并由 `z52_static_early_reset_trampoline` 在冷启动与暖唤醒清零已分配的 `patch_ext` 槽；动态 Loader 拷贝至 0x40900000，后方 2.5 MiB 留给 `WL.PATCH`（尾部 1 MiB 静态划作 `ram.patch_ext`，有效代码上限 `1.5 MiB` `0x40A80000`，详见 [layout.toml](../../firmware/z52_c120/layout.toml)）。两个终点均不包含在拷贝范围内。
 
 ### 冷启动检查
 

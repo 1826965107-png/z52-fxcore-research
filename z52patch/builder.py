@@ -11,18 +11,11 @@ from .hooks import HookSpec, generate_hooks_source
 from .image import Image, ROOT, branch, movk, movz, require, sha
 from .linker import compile_and_link
 from .menu_gen import (
-    AssetManagerWidget,
-    ChoiceWidget,
-    ListWidget,
-    PageSpec,
-    PanelRowSpec,
-    PanelWidget,
-    Text,
     TextSlotAllocator,
-    ToggleWidget,
     apply_menu_hooks,
     generate_menu_tables_header,
 )
+from .ui_schema import PageSpec
 from .package import Z52Package
 from .png_gen import (
     PNG_SERVICE_RAM_ALIGN,
@@ -306,6 +299,7 @@ def write_memory_map_header(target: TargetProfile, out_h: Path) -> Path:
         "#define Z52_MEMORY_MAP_GEN_H",
         *_ifndef("Z52_TARGET_ID", f'"{target.id}"'),
         f"#define Z52_MM_CAVE_CODE_START        {b.cave_code_start:#x}ULL",
+        f"#define Z52_MM_STATIC_CODE_LIMIT_VA   {b.static_code_limit_va:#x}ULL",
         f"#define Z52_MM_WL_LOAD_VA             {b.wl_load_va:#x}ULL",
         f"#define Z52_MM_WL_CODE_MAX            {b.wl_code_max:#x}u",
         f"#define Z52_MM_WL_EFFECTIVE_CODE_MAX  {b.effective_wl_code_max:#x}u",
@@ -322,6 +316,10 @@ def write_memory_map_header(target: TargetProfile, out_h: Path) -> Path:
         f"#define Z52_MM_SD_STAGING_SIZE        {b.sd_staging_ram_size:#x}u",
         f"#define Z52_MM_UI_SHARED_RAM_VA       {b.ui_shared_ram_va:#x}ULL",
         f"#define Z52_MM_UI_SHARED_RAM_SIZE     {b.ui_shared_ram_size:#x}u",
+        f"#define Z52_MM_UI_POOL_SIZE           {b.ui_pool_size:#x}u",
+        f"#define Z52_MM_UI_POOL_PAGE_ARENA_SIZE {b.ui_pool_page_arena_size:#x}u",
+        f"#define Z52_MM_UI_POOL_OBJ_BLOCK_SIZE  {b.ui_pool_obj_block_size:#x}u",
+        f"#define Z52_MM_UI_POOL_DRAW_BATCH_SIZE {b.ui_pool_draw_batch_size:#x}u",
         f"#define Z52_MM_LUT_POOL_VA            {b.lut_pool_va:#x}ULL",
         f"#define Z52_MM_LUT_POOL_SIZE          {b.lut_pool_size:#x}u",
         f"#define Z52_MM_QSD_MAILBOX_VA         {b.qsd_mailbox_va:#x}ULL",
@@ -473,6 +471,7 @@ class Feature:
     uses_w5_dec_cb: bool = False  # Needs shared Wave5 MoviePlay decoder CB arbitrator (0 slots)
     ram_bytes: int = 0
     ram_align: int = 64
+    ram_arena: str = "auto"  # "auto" | "primary" | "ext" | "patch_ext"
 
     def text_slot_requests(self) -> tuple[tuple[str, int], ...]:
         """Declarative extra dynamic text slot requests allocated once in BuildPlan."""
@@ -689,7 +688,10 @@ class PatchBuilder:
         sdk_dir = self.target.firmware_dir or (ROOT / "firmware" / self.target.id)
 
         # Consume pre-allocated RAM slots verbatim from BuildPlan (no secondary allocation)
-        self.ram = RamAllocator.from_target(self.target, allow_ext=True)
+        has_gate = any(bool(getattr(f, "resident_core", False)) for f in active_plan.active_feature_instances)
+        # Tighten static code cave upper bound so static code/rodata never overlaps patch_ext RAM alias
+        self.cave.limit_va = min(self.cave.limit_va, self.target.budgets.static_code_limit_va)
+        self.ram = RamAllocator.from_target(self.target, allow_ext=True, allow_patch_ext=has_gate)
         for slot in active_plan.ram_layout:
             self.ram.slots[slot.owner] = slot.to_slot_dict()
         self.ram.cursor = self.ram.start_va + active_plan.ram_primary_used_bytes
@@ -734,15 +736,46 @@ class PatchBuilder:
         ctx.lv_pipeline = [r.to_manifest_dict() for r in active_plan.lv_pipeline]
 
         # Generate z52_dispatch.c if resident core runtime is present
-        has_gate = any(bool(getattr(f, "resident_core", False)) for f in active_plan.active_feature_instances)
         if has_gate:
+            pext_limit = self.target.budgets.patch_ext_ram_limit_va
+            pext_base = self.target.budgets.patch_ext_ram_va
+            static_pext_ranges: list[tuple[int, int]] = []
+            for info in ctx.ram_slots.values():
+                if info.get("arena") == "patch_ext" and int(info["size"]) > 0:
+                    pva = int(info["va"])
+                    psz = (int(info["size"]) + 7) & ~7
+                    if (pva & 7) != 0 or pva < pext_base or pva + psz > pext_limit:
+                        raise ValueError(
+                            f"Static patch_ext slot {pva:#x}+{psz:#x} violates 8B alignment or "
+                            f"patch_ext bounds ({pext_base:#x}..{pext_limit:#x})"
+                        )
+                    static_pext_ranges.append((pva, psz))
+
             disp_lines = [
-                "/* Auto-generated periodic tick dispatcher. Do not edit. */",
+                "/* Auto-generated static periodic tick & cold/warm patch_ext reset dispatcher. Do not edit. */",
+                "#include <stdint.h>",
                 *[f"extern void {fn}(void);" for fn in tick_fns],
+                "extern void z52_gate_early_reset_trampoline(uint32_t warm_resume);",
+                "",
                 "void z52_modules_tick(void) {",
                 *[f"    {fn}();" for fn in tick_fns],
                 "}",
+                "",
+                "void z52_static_early_reset_trampoline(uint32_t warm_resume) {",
             ]
+            if static_pext_ranges:
+                disp_lines.append("    /* Zero static patch_ext RAM slots before any task/hook runs (cold boot & warm resume). */")
+                for idx_z, (zva, zsz) in enumerate(static_pext_ranges):
+                    words = zsz // 8
+                    disp_lines.append("    {")
+                    disp_lines.append(f"        volatile uint64_t *zp_{idx_z} = (volatile uint64_t *)(uintptr_t){zva:#x}ULL;")
+                    disp_lines.append(f"        for (uint32_t zi = 0u; zi < {words}u; zi++) {{ zp_{idx_z}[zi] = 0ULL; }}")
+                    disp_lines.append("    }")
+                disp_lines.append('    __asm__ volatile("dsb ish\\ndmb ishst\\n" ::: "memory");')
+            disp_lines.extend([
+                "    z52_gate_early_reset_trampoline(warm_resume);",
+                "}",
+            ])
             disp_c = gen_dir / "z52_dispatch.c"
             disp_c.write_text("\n".join(disp_lines) + "\n", encoding="utf-8")
             c_sources.append(disp_c)

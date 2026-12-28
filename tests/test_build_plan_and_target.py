@@ -30,7 +30,17 @@ from z52patch import (
     plan_build,
 )
 from z52patch.menu_gen import TextSlotAllocator, generate_menu_tables_header
-from z52patch.ui_schema import Text, ToggleWidget
+from z52patch.ui_schema import (
+    AssetManagerWidget,
+    ChoiceWidget,
+    FilePickerWidget,
+    ListWidget,
+    PanelRowSpec,
+    PanelWidget,
+    SubPageSpec,
+    Text,
+    ToggleWidget,
+)
 from z52patch.png_gen import PngOverride, generate_png_overrides_header
 from z52patch.manifest import (
     ValidatedLoaderManifest,
@@ -848,6 +858,324 @@ class TestBuildPlanCliDynamicDeterminism(unittest.TestCase):
             self.assertTrue(any(r["owner"] == "png_service" for r in bp["ram_layout"]))
             self.assertTrue(any(s["owner"] == "gate" and s["status"] == "linked" for s in bp["sources"]))
             self.assertTrue(any(s["owner"] == "gate" and s["status"] == "resident_provided" for s in bp["sources"]))
+
+
+class TestPhase0RecursivePageTreeAndStaticPatchExt(unittest.TestCase):
+    """UI v4 Phase 0 (C1): recursive page-tree dependencies, capacity/depth, ui_pool, and static patch_ext."""
+
+    def test_recursive_panel_links_subpage_widgets_in_single_feature_build(self) -> None:
+        # Root is PanelWidget; Row 0 pushes ListWidget, Row 2 pushes AssetManagerWidget (with optional 5th layer).
+        # Even in a standalone single-feature build, planner must pull list.c, file_picker.c, asset_mgr.c, panel.c!
+        class _MergedPanelFeature(Feature):
+            name = "merged_panel_demo"
+            domain = "photo"
+            required_capabilities = ("native_menu",)
+            c_sources = (ROOT / "runtime" / "drivers" / "z52_lv_pipe.c",)
+
+            def menu_items(self) -> list[PageSpec]:
+                return [
+                    PageSpec(
+                        id="merged_photo_lut",
+                        title=Text("照片 LUT", "Photo LUT"),
+                        uses_ui_pool=True,
+                        subpages=(
+                            SubPageSpec(
+                                id="lut_select",
+                                title=Text("选择 LUT", "Select LUT"),
+                                widget=ListWidget(
+                                    options=(Text("关", "OFF"), *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(1, 17))),
+                                    get_fn="demo_lut_get",
+                                    pick_fn="demo_lut_pick",
+                                    on_open_fn="demo_lut_open",
+                                    get_option_label_fn="demo_lut_opt",
+                                ),
+                            ),
+                            SubPageSpec(
+                                id="lut_mgr",
+                                title=Text("管理 LUT", "Manage LUT"),
+                                widget=AssetManagerWidget(
+                                    desc_sym="demo_lut_mgr_desc",
+                                    has_options_page=True,
+                                ),
+                            ),
+                        ),
+                        widget=PanelWidget(
+                            rows=(
+                                PanelRowSpec(id="slot", label=Text("当前", "Current"), kind="subpage", sub_page="lut_select"),
+                                PanelRowSpec(
+                                    id="strength",
+                                    label=Text("强度", "Strength"),
+                                    values=(Text("25%", "25%"), Text("50%", "50%"), Text("75%", "75%"), Text("100%", "100%")),
+                                    get_fn="demo_str_get",
+                                    set_fn="demo_str_set",
+                                    kind="stepper",
+                                ),
+                                PanelRowSpec(id="manage", label=Text("管理", "Manage"), kind="subpage", sub_page="lut_mgr"),
+                            ),
+                            get_fn="demo_panel_get",
+                            short_options=(Text("关", "OFF"),),
+                        ),
+                        after_stock_row=5,
+                        target="photo",
+                        category="photo",
+                    )
+                ]
+
+        plan = plan_build([_MergedPanelFeature()], mode="dynamic", target=Z52_C120_PROFILE)
+        m = plan.menus[0]
+        self.assertEqual(m.capacity, 64)
+        self.assertEqual(m.row_slot_pool, "scroll")
+        self.assertEqual(m.row_slot_base, Z52_C120_PROFILE.budgets.text_slot_sub_title - 64)
+        # 5-layer path: merged_photo_lut -> lut_mgr -> file_picker -> options -> slots
+        self.assertEqual(m.max_depth, 5)
+        self.assertEqual(m.deepest_path, ("merged_photo_lut", "lut_mgr", "file_picker", "options", "slots"))
+        self.assertEqual(m.reachable_kinds, ("panel", "list", "asset_manager", "file_picker"))
+        linked_names = {s.path.name for s in plan.sources if s.status == "linked"}
+        for expected_c in ("panel.c", "list.c", "file_picker.c", "asset_mgr.c", "z52_ui_bars.c"):
+            self.assertIn(expected_c, linked_names)
+
+        # Single 64 KiB ui_pool reserved in patch_ext with valid partition static bounds
+        self.assertIsNotNone(plan.ui_pool)
+        assert plan.ui_pool is not None
+        self.assertTrue(plan.ui_pool.consumed)
+        self.assertEqual(plan.ui_pool.size, 65536)
+        self.assertEqual(plan.ui_pool.arena, "patch_ext")
+        self.assertEqual(plan.ui_pool.va, Z52_C120_PROFILE.budgets.patch_ext_ram_va)
+        self.assertIn("ui_pool", plan.ram_slots_dict)
+        self.assertLessEqual(plan.ui_pool.page_arena_bound, Z52_C120_PROFILE.budgets.ui_pool_page_arena_size)
+
+        # Choice-only single feature must NOT pull panel/list/file_picker/asset_mgr/ui_bars or ui_pool
+        choice_plan = plan_build(["false_color"], mode="dynamic", target=Z52_C120_PROFILE)
+        choice_srcs = {s.path.name for s in choice_plan.sources if s.status == "linked"}
+        for unwanted in ("panel.c", "list.c", "file_picker.c", "asset_mgr.c", "z52_ui_bars.c"):
+            self.assertNotIn(unwanted, choice_srcs)
+        self.assertIsNotNone(choice_plan.ui_pool)
+        assert choice_plan.ui_pool is not None
+        self.assertFalse(choice_plan.ui_pool.consumed)
+        self.assertNotIn("ui_pool", choice_plan.ram_slots_dict)
+
+    def test_page_tree_validation_missing_cycle_depth_long_panel_custom_cap_and_pool_overflow(self) -> None:
+        # 1. Missing subpage ID reports root-to-node path
+        class _MissingSubFeature(Feature):
+            name = "missing_sub"
+            domain = "photo"
+            c_sources = (ROOT / "runtime" / "drivers" / "z52_lv_pipe.c",)
+
+            def menu_items(self) -> list[PageSpec]:
+                return [
+                    PageSpec(
+                        id="root_p",
+                        title=Text("根页", "Root"),
+                        widget=PanelWidget(
+                            rows=(PanelRowSpec(id="go", label=Text("进入", "Go"), kind="subpage", sub_page="no_such_page"),),
+                            get_fn="m_get",
+                            short_options=(Text("关", "OFF"),),
+                        ),
+                        after_stock_row=2,
+                        target="photo",
+                    )
+                ]
+
+        with self.assertRaisesRegex(ValueError, r"missing subpage 'no_such_page'.*root_p -> row:go -> no_such_page"):
+            plan_build([_MissingSubFeature()], mode="dynamic", target=Z52_C120_PROFILE)
+
+        # 2. Cyclic subpage reference rejected with exact cycle path
+        class _CycleSubFeature(Feature):
+            name = "cycle_sub"
+            domain = "photo"
+            c_sources = (ROOT / "runtime" / "drivers" / "z52_lv_pipe.c",)
+
+            def menu_items(self) -> list[PageSpec]:
+                return [
+                    PageSpec(
+                        id="root_c",
+                        title=Text("设置", "Root"),
+                        subpages=(
+                            SubPageSpec(
+                                id="page_a",
+                                title=Text("选项 A", "Page A"),
+                                widget=PanelWidget(
+                                    rows=(PanelRowSpec(id="to_b", label=Text("选项 B", "To B"), kind="subpage", sub_page="page_b"),),
+                                    get_fn="a_get",
+                                    short_options=(Text("关", "OFF"),),
+                                ),
+                            ),
+                            SubPageSpec(
+                                id="page_b",
+                                title=Text("选项 B", "Page B"),
+                                widget=PanelWidget(
+                                    rows=(PanelRowSpec(id="to_a", label=Text("选项 A", "To A"), kind="subpage", sub_page="page_a"),),
+                                    get_fn="b_get",
+                                    short_options=(Text("关", "OFF"),),
+                                ),
+                            ),
+                        ),
+                        widget=PanelWidget(
+                            rows=(PanelRowSpec(id="start", label=Text("选项 A", "Start"), kind="subpage", sub_page="page_a"),),
+                            get_fn="r_get",
+                            short_options=(Text("关", "OFF"),),
+                        ),
+                        after_stock_row=2,
+                        target="photo",
+                    )
+                ]
+
+        with self.assertRaisesRegex(ValueError, r"cyclic subpage reference.*root_c -> page_a -> page_b -> page_a"):
+            plan_build([_CycleSubFeature()], mode="dynamic", target=Z52_C120_PROFILE)
+
+        # 3. Exceeding ViewStack max depth (8) rejected with exact path
+        class _TooDeepFeature(Feature):
+            name = "too_deep"
+            domain = "photo"
+            c_sources = (ROOT / "runtime" / "drivers" / "z52_lv_pipe.c",)
+
+            def menu_items(self) -> list[PageSpec]:
+                subs = []
+                for lvl in range(1, 9):
+                    if lvl < 8:
+                        w = PanelWidget(
+                            rows=(PanelRowSpec(id=f"r{lvl}", label=Text("选项", "Next"), kind="subpage", sub_page=f"lvl_{lvl + 1}"),),
+                            get_fn=f"g_{lvl}",
+                            short_options=(Text("关", "OFF"),),
+                        )
+                    else:
+                        w = ChoiceWidget(options=(Text("关", "OFF"),), get_fn="g_leaf", pick_fn="p_leaf")
+                    subs.append(SubPageSpec(id=f"lvl_{lvl}", title=Text(f"选项 {lvl}", f"L{lvl}"), widget=w))
+                return [
+                    PageSpec(
+                        id="deep_root",
+                        title=Text("设置", "Deep"),
+                        subpages=tuple(subs),
+                        widget=PanelWidget(
+                            rows=(PanelRowSpec(id="r0", label=Text("选项", "Go"), kind="subpage", sub_page="lvl_1"),),
+                            get_fn="g_0",
+                            short_options=(Text("关", "OFF"),),
+                        ),
+                        after_stock_row=2,
+                        target="photo",
+                    )
+                ]
+
+        with self.assertRaisesRegex(ValueError, r"exceeds ViewStack max depth 8.*lvl_8"):
+            plan_build([_TooDeepFeature()], mode="dynamic", target=Z52_C120_PROFILE)
+
+        # 4. Long Panel (10 rows, no subpage) automatically picks scroll pool (106..169) instead of 9-slot opt pool
+        class _LongPanelFeature(Feature):
+            name = "long_panel"
+            domain = "photo"
+            c_sources = (ROOT / "runtime" / "drivers" / "z52_lv_pipe.c",)
+
+            def menu_items(self) -> list[PageSpec]:
+                rows = tuple(
+                    PanelRowSpec(
+                        id=f"row_{i}",
+                        label=Text(f"项目 {i}", f"Row {i}"),
+                        values=(Text("关", "OFF"), Text("开", "ON")),
+                        get_fn=f"lp_get_{i}",
+                        set_fn=f"lp_set_{i}",
+                        kind="toggle",
+                    )
+                    for i in range(10)
+                )
+                return [
+                    PageSpec(
+                        id="long_panel_page",
+                        title=Text("设置", "Long Panel"),
+                        widget=PanelWidget(rows=rows, get_fn="lp_get_0", short_options=(Text("关", "OFF"),)),
+                        after_stock_row=2,
+                        target="photo",
+                    )
+                ]
+
+        lp_plan = plan_build([_LongPanelFeature()], mode="dynamic", target=Z52_C120_PROFILE)
+        self.assertEqual(lp_plan.menus[0].capacity, 10)
+        self.assertEqual(lp_plan.menus[0].row_slot_pool, "scroll")
+        self.assertEqual(lp_plan.menus[0].row_slot_base, Z52_C120_PROFILE.budgets.text_slot_sub_title - 64)
+
+        # 5. Custom domain > 1 item rejected until c120_custom_menu_expand capability exists
+        class _TwoCustomItemsFeature(Feature):
+            name = "two_custom"
+            domain = "video"
+            c_sources = (ROOT / "runtime" / "drivers" / "z52_lv_pipe.c",)
+
+            def menu_items(self) -> list[PageSpec]:
+                return [
+                    PageSpec(
+                        id=f"cust_{i}",
+                        title=Text(f"自定义{i}", f"Custom {i}"),
+                        widget=ChoiceWidget(options=(Text("关", "OFF"),), get_fn=f"cg_{i}", pick_fn=f"cp_{i}"),
+                        after_stock_row=5,
+                        target="custom",
+                    )
+                    for i in range(2)
+                ]
+
+        with self.assertRaisesRegex(ValueError, r"c120_custom_menu_expand"):
+            plan_build([_TwoCustomItemsFeature()], mode="dynamic", target=Z52_C120_PROFILE)
+
+        # 6. GUI ui_pool partition overflow reports exact path, demand, and shortfall
+        class _PoolOverflowFeature(Feature):
+            name = "pool_ovf"
+            domain = "photo"
+            c_sources = (ROOT / "runtime" / "drivers" / "z52_lv_pipe.c",)
+
+            def menu_items(self) -> list[PageSpec]:
+                return [
+                    PageSpec(
+                        id="fp_root",
+                        title=Text("文件", "Files"),
+                        uses_ui_pool=True,
+                        widget=FilePickerWidget(on_pick_fn="fp_pick"),
+                        after_stock_row=2,
+                        target="photo",
+                    )
+                ]
+
+        tiny_pool_target = make_mock_target_profile(
+            Z52_C120_PROFILE,
+            id="sim_tiny_ui_pool",
+            budget_overrides={
+                "ui_pool_size": 36864,
+                "ui_pool_page_arena_size": 4096,
+                "ui_pool_obj_block_size": 16384,
+                "ui_pool_draw_batch_size": 16384,
+            },
+        )
+        with self.assertRaisesRegex(ValueError, r"ui_pool page_arena partition exceeded at fp_root.*shortfall"):
+            plan_build([_PoolOverflowFeature()], mode="dynamic", target=tiny_pool_target)
+
+    def test_static_mode_with_gate_tightens_cave_and_zeroes_patch_ext_on_early_reset(self) -> None:
+        if not STOCK_MAIN_BI.is_file():
+            self.skipTest("stock eg2270_0120i0.bi required")
+
+        class _StaticPatchExtFeature(Feature):
+            name = "static_pext_demo"
+            domain = "photo"
+            requires = ("gate",)
+            c_sources = (ROOT / "runtime" / "drivers" / "z52_lv_pipe.c",)
+            ram_bytes = 65536
+            ram_align = 64
+            ram_arena = "patch_ext"
+
+        from features.core.gate.feature import GateFeature
+
+        pb = PatchBuilder(target=Z52_C120_PROFILE)
+        with tempfile.TemporaryDirectory() as td:
+            out_dir = Path(td) / "static_pext"
+            rep = pb.build_features(
+                [GateFeature(), _StaticPatchExtFeature()],
+                out_dir=out_dir,
+                name="static_pext",
+                dry_run=True,
+            )
+            self.assertEqual(pb.cave.limit_va, Z52_C120_PROFILE.budgets.patch_ext_ram_code_va)
+            self.assertEqual(pb.cave.limit_va, 0x40A80000)
+            self.assertEqual(rep["ram_slots"]["static_pext_demo"]["arena"], "patch_ext")
+            self.assertEqual(rep["ram_slots"]["static_pext_demo"]["va"], Z52_C120_PROFILE.budgets.patch_ext_ram_va)
+            disp_src = (out_dir / "gen" / "z52_dispatch.c").read_text(encoding="utf-8")
+            self.assertIn("z52_static_early_reset_trampoline", disp_src)
+            self.assertIn(f"{Z52_C120_PROFILE.budgets.patch_ext_ram_va:#x}ULL", disp_src)
+            self.assertIn("z52_gate_early_reset_trampoline(warm_resume);", disp_src)
 
 
 if __name__ == "__main__":

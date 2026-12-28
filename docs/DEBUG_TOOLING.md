@@ -19,8 +19,8 @@
 
 ### 内存布局（单一事实源：[layout.toml](../firmware/z52_c120/layout.toml)）
 
-- `ram.patch_ext`（`0x0A164C0000..0x0A1657FFFF`，**768 KiB**，从 `WL.PATCH` 2.5 MiB 代码洞尾部静态借出，有效代码上限 `1.75 MiB`，零常驻 Loader 修改）：
-  - 低 **256 KiB**（`0x0A164C0000..0x0A164FFFFF`）：`RamAllocator` 三级溢出（`debug full` 档 `ptp_debug` 占 37 KiB + `observer` 占 64 KiB，共 101 KiB）。
+- `ram.patch_ext`（`0x0A16480000..0x0A1657FFFF`，**1,024 KiB / 1 MiB**，从 `WL.PATCH` 2.5 MiB 代码洞尾部静态借出，有效代码上限 `1.5 MiB` `1,572,864 B`，零常驻 Loader 修改）：
+  - 低 **512 KiB**（`0x0A16480000..0x0A164FFFFF`）：`RamAllocator` 显式 `patch_ext` 预留与三级溢出（`debug full` 档 `ptp_debug` 占 37 KiB + `observer` 占 64 KiB，共 101 KiB）。
   - 顶 **512 KiB**（`0x0A16500000..0x0A1657FFFF`）：2×256 KiB SD 乒乓/预读暂存槽（`Z52_SD_STAGING_VA`）。
 - `ptp_debug` 核心区 **37 KiB**（含 8 KiB 任务栈 + 5 KiB 黑匣子/快照区 + 16 KiB 日志环）。
 

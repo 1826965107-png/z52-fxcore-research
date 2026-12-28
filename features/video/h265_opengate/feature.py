@@ -3,9 +3,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from z52patch.builder import ChoiceWidget, Feature, PageSpec, SettingSpec, Text
+from z52patch.builder import Feature, SettingSpec
 from z52patch.hooks import HookSpec
 from z52patch.target import TargetProfile, load_target
+from z52patch.ui_schema import ChoiceWidget, PageSpec, Text
 
 FEAT_DIR = Path(__file__).resolve().parent
 

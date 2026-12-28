@@ -223,3 +223,112 @@ flowchart TD
 - 用[照片 LUT 实际路径与可选五层用例](03b_photo_lut.md#照片-lut-的可操作样例)核算暂停父页、文件引用、排序临时量、对象与绘制缓冲，明确每个资源由谁取得、撤销和回收。
 - 对三类用户资产核实可持久化身份、可用设置键和记录容量。若使用卡配置，同步检查来源卷限制、[按需链接和分配](../../../z52patch/plan.py#L1035)、双副本与未知格式保护。
 - 将静态单包布局、清零顺序和疑似常驻缺口交给[取证与原型](01_evidence.md)。未知项列明所需证据，不将试算写成通过。
+
+## 阶段 0 基线与完成条件核对（C1 落盘）
+
+以下数据由当前分支调用 `plan_build()` 实测生成；双档冻结常驻的 `loader_id`、SHA-256 与配对快照统一以[变更记录「当前版本」](../../CHANGELOG.md#当前版本)及同版 `loader_manifest.json` 为唯一事实源（C1 对双档常驻逐字节零漂移）。
+
+### 1. 双档单功能与 full 基线及构建模式可用范围
+
+| 构建模式与档案 | 活跃模块 | 链接源码 | 菜单项 | 最深栈层 | Item 文本槽 | Primary RAM (B) | Ext RAM (B) | Patch-Ext RAM (B) | 动态逻辑槽 | 可用范围 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
+| 动态 `release full` | 9 | 53 | 13 | 3 | 32 | 46,528 | 114,688 | 0 | 61 | 支持（`ui_zh` 标记 `static_only` 跳过） |
+| 动态 `debug full` | 13 | 69 | 15 | 3 | 36 | 52,736 | 114,688 | 103,424 | 78 | 支持（`ptp_debug` + `observer` 落入 `patch_ext`，余 411 KiB） |
+| 静态 `release full` | 11 | 58 | 13 | 3 | 32 | 46,528 | 114,688 | 0 | — | 支持（代码上限收紧至 `0x40A80000`，含 `gate` 时开放 `patch_ext` 与冷/暖清零） |
+| 静态 `debug`（不含 PTP/Observer） | 13 | 63 | 15 | 3 | 36 | 52,736 | 114,688 | 0 | — | 受支持子集；`ptp_debug` / `observer` 因缺 `loader_debug_profile` 在规划期明确拒绝 |
+
+单功能动态规划基线（单功能构建按可达控件树按需链接，无多余控件与 `ui_pool` 占用）：
+
+| 功能（档案） | 链接源码 | 菜单项 | 最深栈层 | Item 文本槽 | RAM `pri / ext / pext` (B) | 可达控件类型 |
+| --- | ---: | ---: | ---: | ---: | --- | --- |
+| `log` (`release`) | 13 | 1 | 1 | 2 | `5,568 / 0 / 0` | `choice` |
+| `false_color` (`release`) | 11 | 1 | 1 | 2 | `1,664 / 0 / 0` | `choice` |
+| `log_lut` (`release`) | 21 | 3 | 3 | 6 | `6,592 / 0 / 0` | `asset_manager`, `choice`, `file_picker`, `list` |
+| `shutter_sound` (`release`) | 16 | 2 | 3 | 4 | `1,600 / 98,304 / 0` | `asset_manager`, `file_picker`, `list` |
+| `photo_lut` (`release`) | 22 | 3 | 3 | 6 | `3,008 / 0 / 0` | `asset_manager`, `file_picker`, `list`, `panel` |
+| `photo_fx` (`release`) | 15 | 2 | 1 | 4 | `2,240 / 0 / 0` | `panel` |
+| `nraw_opengate` (`release`) | 15 | 1 | 1 | 8 | `34,624 / 0 / 0` | `panel` |
+| `raw_precapture` (`release`) | 5 | 0 | 0 | 0 | `7,488 / 0 / 0` | — |
+| `live_photo` (`release`) | 27 | 1 | 1 | 2 | `18,432 / 0 / 0` | `panel` |
+| `h265_opengate` (`debug`) | 13 | 1 | 1 | 2 | `2,176 / 0 / 0` | `choice` |
+| `pcnnp_af` (`debug`) | 16 | 1 | 2 | 2 | `7,680 / 0 / 0` | `panel`（含自定义嵌套子页） |
+| `ptp_debug` (`debug`) | 10 | 0 | 0 | 0 | `39,488 / 0 / 0` | — |
+| `observer` (`debug`) | 14 | 0 | 0 | 0 | `39,488 / 65,536 / 0` | — |
+
+### 2. 页面树、预览撤销与文件提交时序
+
+```mermaid
+flowchart LR
+    R["根页 Panel (层 1)"] --> L["选择列表 List (层 2)"]
+    R --> E["原地编辑 Row (不增层)"]
+    R --> AM["资产管理首页 (层 2)"]
+    AM --> FP["FilePicker (层 3，目录进退原地完成)"]
+    FP -. "可选导入选项" .-> OPT["Options (层 4)"]
+    FP --> SL["目标槽位 Slots (层 4)"]
+    OPT --> SL5["目标槽位 Slots (层 5)"]
+    SL --> CFM["原厂 0x021 确认弹窗 (模态 0 层)"]
+    SL5 --> CFM
+```
+
+```mermaid
+sequenceDiagram
+    participant N as 原生菜单适配器 (z52_menu_kit)
+    participant V as ViewStack (编辑/代次所有者)
+    participant F as 业务功能 (已提交值所有者)
+    participant D as 成像驱动 (预览参数隔离)
+    participant S as 设置/资产服务 (写盘事务所有者)
+
+    Note over N,D: 预览与撤销路径（UI 草稿与已提交参数物理分离）
+    N->>V: 拨轮首格 / 左右键 (校验页面代次)
+    V->>V: 快照已确认值并更新草稿
+    V->>F: on_preview(draft, session_gen)
+    F->>D: 发布临时预览参数 (静照路径禁读)
+    alt BACK / 半按 / 换卡 / 暖唤醒
+        N->>V: 取消或强制离页
+        V->>F: on_cancel(session_gen)
+        F->>D: 撤销预览并恢复已提交值 (零写 SNOR/卡)
+    else OK 确认且值变化
+        N->>V: 提交草稿
+        V->>F: on_commit(draft)
+        F->>S: 掩码更新并持久化
+        S-->>F: OK 或错误码 (失败保草稿并提示)
+    end
+
+    Note over N,S: 文件提交路径（同卡锁卷 + 原子替换）
+    N->>V: 确认弹窗 YES (核对页面代次 + 卷代次)
+    V->>S: 提交导入/覆盖/删除请求 (拷贝 FileRef/SlotRef)
+    S->>S: 核验同卷、非在用、非录制，写入候选并回读 CRC32
+    alt 任一阶段失败 / 换卡 / 空间不足
+        S-->>V: 清理候选、保留原文件并返回结构化错误码
+    else 成功
+        S-->>V: 替换生效、更新身份记录并通知 POP_TO 管理首页
+    end
+```
+
+### 3. 固定区、GUI 专属池与四/五层路径资源核算
+
+- **16 KiB 固定 UI 共享区（`0x0A1659C000..0x0A1659FFFF`）**：所有者为原生菜单适配器与 ViewStack；保存会话状态、8 层栈帧（每帧 `<= 32 B`）、页标记（`z52_arena_mark_t` 24 B × 8 = 192 B）、编辑草稿、双语字库缓存与原厂持续引用的 `75 × 41 × 2 B = 6,150 B` UTF-16LE 槽（旧 `dir_items[64]` `5,632 B` 在最后一个消费者迁移完后物理移除）。最晚回收时机：暖唤醒或冷启动 `early_reset` 清零。
+- **64 KiB GUI 专属池（`ui_pool`，位于 `patch_ext`，仅新 UI 消费者存在时单一预留）**：所有者为 `z52_ui_memory`（仅 UI 任务可操作，底层通过 [z52_arena.h](../../../runtime/services/z52_arena.h) 管理页内线性区）。
+  - `page_arena`（`32,768 B`）：照片 LUT 合并后 4 层实际路径（`Panel → AM Home → FilePicker → Slots`）与可选 5 层路径（含 `Options`）静态核算峰值出现在 FilePicker 活动态：`512 B`（暂停 Panel）+ `512 B`（暂停 AM Home）+ `9,216 B`（64 项目录页表 8 KiB + 路径栈 512 B + `FileRef`/状态 512 B）+ `4,096 B`（排序与规范化临时区）= **`14,336 B`**；进入第 5 层 Slots 时回退排序临时区后为 `12,800 B`（均 `<= 32,768 B`，余量 `>= 18 KiB`）。临时区在单次操作返回前由 `z52_arena_rewind` 回退，页内实例在 `POP`/`CLOSE` 时逐层回退至入栈标记。
+  - `obj_block`（`16,384 B`）：原生适配器申请、对象驱动独占；静态上界 `8,192 B`（1 活跃 + 1 待确认移除块）。仅在驱动确认原厂引用与在途回调清零后归还，绝不随弹栈直接清零。
+  - `draw_batch`（`16,384 B` = `2 × 8,192 B`）：UI 任务写入完整批次后发布，绘制回调只读；撤下且读引用归零后复用。
+
+### 4. 三类用户资产持久化身份与卡配置核算
+
+| 资产类 | 现有 SNOR 键与位宽 | 卡配置身份记录（`Z5CF` v1 TLV） | 保护与按需规则 |
+| --- | --- | --- | --- |
+| `photo_lut` | `photo_lut.slot`（W4 `0..4`，5 bit）+ `photo_lut.strength`（W3 `6..7`，2 bit） | 绑定 `(drive, slot, content_crc32, payload_bytes, short_name_hash)`，约 `36–48 B` | 换卡或同号内容变化时拒自动套用并提示重选 |
+| `log_lut` | `log_lut.slot`（W4 `5..9`，5 bit） | 同上，约 `36–48 B` | 同上，替换原固定标记 A 卡的扫描路径 |
+| `shutter_sound` | `shutter_sound.mode`（W3 `8..12`，5 bit） | 同上，约 `36–48 B` | 同上，延迟加载前先复核身份 |
+
+- **容量与保护**：三类资产合计身份记录 `~120–156 B`，远小于 `Z52_CARD_CFG_MAX_PAYLOAD = 512 B`（单副本文件 `<= 532 B`，模块 RAM 固定 `2,048 B`）。[z52_card_cfg.c](../../../runtime/services/z52_card_cfg.c) 严格锁死补丁来源卷 `(drive, mount_gen)`、双副本 `CFG0.BIN`/`CFG1.BIN` 交替校验（先校 CRC32 再判 `format_version`，未知版本锁死写保护不自动覆盖）、录像中停写、拔卡/换卡立即作废脏态，且仅在存在 `storage="card"` 声明时按需链接并分配 RAM。
+
+### 5. 移交阶段 1.5（取证与原型）的静态单包与常驻清单
+
+- **已由 C1 宿主代码落地的底座**：`patch_ext` 扩至 `1 MiB`（`WL_EFFECTIVE_CODE_MAX = 1.5 MiB`）、静态代码洞上限收紧至 `0x40A80000` 并经 `gen/z52_dispatch.c::z52_static_early_reset_trampoline` 在冷启/暖唤醒清零已分配 `patch_ext` 槽、局部 `z52_arena.h` 原语、`plan.py` 递归页面树与 `ui_pool` 分区校验。
+- **仍待阶段 1.5 / 实机 G1 核实的未知项（不将试算写成通过）**：
+  1. 静态单包真实机身暖唤醒清零顺序与双卡热拔插识别（目前无实机静态暖唤醒证据；`static debug` 缺 `loader_debug_profile` 仍按能力限制拒绝 `ptp_debug`/`observer`）。
+  2. 原厂页面/对象销毁通知在 `half`/`PLAY`/拨杆/待机四条强制离页路径下是否 100% 触发（决定是否零常驻缺口）。
+  3. 菜单 OpenVG 上下文、局部裁剪与 LCD/EVF 切换恢复路径。
+  4. 原厂 `fw_fs` 子目录位与同卷原子替换及 `0x0BC` 菜单对 LiveView 的遮挡结论。
+  5. `custom (0x18A)` 分类表多行扩容前维持 `c120_custom_menu_expand` 能力门控（当前最多 1 项复用隐藏行 `0x344E`）。

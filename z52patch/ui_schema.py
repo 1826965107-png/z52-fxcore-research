@@ -1,24 +1,32 @@
-"""Declarative UI Page, Widget, and Bilingual Text schema (v3 Batch 6b).
+"""Declarative UI Page, Subpage, Widget, Bilingual Text schema & single-source page-tree analyzer.
 
-Features declare menus with ``PageSpec`` + ``Text(zh, en)`` + typed widget specs
-(``ChoiceWidget``, ``ToggleWidget``, ``PanelWidget``, ``ListWidget``,
-``AssetManagerWidget``). Build-time validation enforces:
-  - Non-empty ``zh`` and ``en`` strings
-  - UTF-16LE length <= 24 BMP code units (C1.20 fw_text_store_utf8 51 B buffer)
-  - Every character in non-ASCII ``zh`` strings exists in C1.20 face[2] cmap
-    (zero missing-glyph tofu boxes on camera)
-  - Globally unique page IDs and panel row IDs
-  - Valid step sizes and numeric bounds on panel rows
+Features declare menus with ``PageSpec`` + ``SubPageSpec`` + ``Text(zh, en)`` + typed widget specs
+(``ChoiceWidget``, ``ToggleWidget``, ``PanelWidget``, ``ListWidget``, ``FilePickerWidget``,
+``AssetManagerWidget``).
+
+Single-source rules (UI v4 Phase 0):
+  - Widget C sources, internal subpages, capabilities, and static page-arena bounds live in
+    ``WIDGET_METADATA`` in this module (generators never infer widget dependencies separately).
+  - ``analyze_page_tree()`` recursively traverses every reachable page from a root ``PageSpec``,
+    validating missing targets, cycles, duplicate IDs, stack depth (<= 8), capabilities,
+    display width bounds, row-slot pool selection, and per-partition GUI pool upper bounds.
+  - Build-time bilingual validation enforces non-empty ``zh``/``en``, UTF-16LE <= 24 BMP units,
+    and C1.20 face[2] cmap coverage (zero missing-glyph tofu boxes on camera).
 """
 from __future__ import annotations
 
 import functools
 import struct
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from .image import ROOT, Image, require
 from .target import load_target
+
+if TYPE_CHECKING:
+    from .target import TargetProfile
 
 _DEFAULT_TARGET = load_target()
 MENU_VALID_TARGETS = _DEFAULT_TARGET.menu_valid_targets
@@ -26,6 +34,16 @@ STOCK_EG_PATH = ROOT / "local" / "unpacked_z52" / _DEFAULT_TARGET.stock_eg_filen
 FACE2_VA = _DEFAULT_TARGET.budgets.face2_va
 FACE2_SIZE = _DEFAULT_TARGET.budgets.face2_size
 UTF16_MAX_CODE_UNITS = 24
+DYNAMIC_VALUE_MAX_CHARS = 40
+
+VALID_WIDGET_KINDS: tuple[str, ...] = (
+    "choice",
+    "toggle",
+    "panel",
+    "list",
+    "file_picker",
+    "asset_manager",
+)
 
 
 @functools.lru_cache(maxsize=4)
@@ -154,6 +172,11 @@ class PanelRowSpec:
     is_disabled_fn: str | None = None
     value_label_fn: str | None = None
     sub_page_sym: str | None = None
+    sub_page: SubPageSpec | str | None = None
+    sub_page_deps: tuple[str, ...] = ()
+    sub_page_capacity: int = 64
+    sub_page_depth: int = 1
+    max_value_width: int = 0
 
     def __post_init__(self) -> None:
         require(bool(self.id), "PanelRowSpec.id must not be empty")
@@ -161,17 +184,53 @@ class PanelRowSpec:
             self.kind in ("stepper", "radio", "toggle", "subpage"),
             f"PanelRowSpec '{self.id}' invalid kind: {self.kind!r}",
         )
+        require(
+            0 <= self.max_value_width <= DYNAMIC_VALUE_MAX_CHARS,
+            f"PanelRowSpec '{self.id}' max_value_width must be 0..{DYNAMIC_VALUE_MAX_CHARS} (got {self.max_value_width})",
+        )
         if self.kind == "subpage":
+            has_sym = bool(self.sub_page_sym)
+            has_ref = self.sub_page is not None
             require(
-                bool(self.sub_page_sym) and self.sub_page_sym.isidentifier(),
-                f"PanelRowSpec '{self.id}' subpage requires valid sub_page_sym: {self.sub_page_sym!r}",
+                has_sym != has_ref,
+                f"PanelRowSpec '{self.id}' subpage must specify exactly one of sub_page or sub_page_sym",
             )
+            if has_sym:
+                require(
+                    bool(self.sub_page_sym) and self.sub_page_sym.isidentifier(),
+                    f"PanelRowSpec '{self.id}' subpage requires valid sub_page_sym: {self.sub_page_sym!r}",
+                )
+                for dep in self.sub_page_deps:
+                    require(
+                        dep in VALID_WIDGET_KINDS,
+                        f"PanelRowSpec '{self.id}' unknown sub_page_deps entry: {dep!r}",
+                    )
+                require(
+                    1 <= self.sub_page_capacity <= 64,
+                    f"PanelRowSpec '{self.id}' sub_page_capacity must be 1..64 (got {self.sub_page_capacity})",
+                )
+                require(
+                    1 <= self.sub_page_depth <= 8,
+                    f"PanelRowSpec '{self.id}' sub_page_depth must be 1..8 (got {self.sub_page_depth})",
+                )
+            else:
+                if isinstance(self.sub_page, str):
+                    require(bool(self.sub_page.strip()), f"PanelRowSpec '{self.id}' sub_page ID must not be empty")
+                else:
+                    require(
+                        isinstance(self.sub_page, SubPageSpec),
+                        f"PanelRowSpec '{self.id}' sub_page must be SubPageSpec or str ID",
+                    )
             if self.value_label_fn is not None:
                 require(
                     self.value_label_fn.isidentifier(),
                     f"PanelRowSpec '{self.id}' invalid value_label_fn: {self.value_label_fn!r}",
                 )
         else:
+            require(
+                self.sub_page is None and self.sub_page_sym is None,
+                f"PanelRowSpec '{self.id}' kind={self.kind!r} cannot specify sub_page or sub_page_sym",
+            )
             if self.kind == "toggle":
                 require(
                     len(self.values) in (0, 2),
@@ -201,7 +260,7 @@ class PanelWidget:
     get_short_label_fn: str | None = None
 
     def __post_init__(self) -> None:
-        require(1 <= len(self.rows) <= 6, f"PanelWidget must have 1..6 rows (got {len(self.rows)})")
+        require(1 <= len(self.rows) <= 64, f"PanelWidget must have 1..64 rows (got {len(self.rows)})")
         row_ids = [r.id for r in self.rows]
         require(len(set(row_ids)) == len(row_ids), f"Duplicate PanelRowSpec id in {row_ids}")
         require(self.get_fn.isidentifier(), f"PanelWidget invalid get_fn: {self.get_fn!r}")
@@ -227,11 +286,16 @@ class ListWidget:
     get_option_label_fn: str
     short_options: tuple[Text, ...] = ()
     get_short_label_fn: str | None = None
+    max_value_width: int = 38
 
     def __post_init__(self) -> None:
-        require(1 <= len(self.options) <= 17, f"ListWidget must have 1..17 options (got {len(self.options)})")
+        require(1 <= len(self.options) <= 64, f"ListWidget must have 1..64 options (got {len(self.options)})")
         if self.short_options:
             require(len(self.short_options) == len(self.options), "ListWidget short_options length mismatch")
+        require(
+            0 <= self.max_value_width <= DYNAMIC_VALUE_MAX_CHARS,
+            f"ListWidget max_value_width must be 0..{DYNAMIC_VALUE_MAX_CHARS} (got {self.max_value_width})",
+        )
         for fname, val in (
             ("get_fn", self.get_fn),
             ("pick_fn", self.pick_fn),
@@ -247,18 +311,88 @@ class ListWidget:
 
 
 @dataclass(frozen=True)
+class FilePickerWidget:
+    """Declarative reusable SD file/directory picker (directory push/pop stays within 1 stack layer)."""
+
+    on_pick_fn: str
+    root_dir: str = ""
+    extensions: tuple[str, ...] = ()
+    fixed_first_item: Text | None = None
+    capacity: int = 64
+    next_page: SubPageSpec | str | None = None
+    max_value_width: int = 38
+
+    def __post_init__(self) -> None:
+        require(self.on_pick_fn.isidentifier(), f"FilePickerWidget invalid on_pick_fn: {self.on_pick_fn!r}")
+        require(1 <= self.capacity <= 64, f"FilePickerWidget capacity must be 1..64 (got {self.capacity})")
+        require(
+            0 <= self.max_value_width <= DYNAMIC_VALUE_MAX_CHARS,
+            f"FilePickerWidget max_value_width must be 0..{DYNAMIC_VALUE_MAX_CHARS} (got {self.max_value_width})",
+        )
+        if self.next_page is not None:
+            if isinstance(self.next_page, str):
+                require(bool(self.next_page.strip()), "FilePickerWidget next_page ID must not be empty")
+            else:
+                require(
+                    isinstance(self.next_page, SubPageSpec),
+                    "FilePickerWidget next_page must be SubPageSpec or str ID",
+                )
+
+
+@dataclass(frozen=True)
 class AssetManagerWidget:
     """Declarative multi-layer ViewStack asset manager (Home -> FileBrowser -> [Options] -> Slots + Confirm)."""
 
     desc_sym: str
     capacity: int = 64
+    has_options_page: bool = False
+    max_value_width: int = 38
 
     def __post_init__(self) -> None:
         require(self.desc_sym.isidentifier(), f"AssetManagerWidget invalid desc_sym: {self.desc_sym!r}")
         require(1 <= self.capacity <= 64, f"AssetManagerWidget capacity must be 1..64 (got {self.capacity})")
+        require(
+            0 <= self.max_value_width <= DYNAMIC_VALUE_MAX_CHARS,
+            f"AssetManagerWidget max_value_width must be 0..{DYNAMIC_VALUE_MAX_CHARS} (got {self.max_value_width})",
+        )
 
 
-WidgetSpec = ChoiceWidget | ToggleWidget | PanelWidget | ListWidget | AssetManagerWidget
+WidgetSpec = ChoiceWidget | ToggleWidget | PanelWidget | ListWidget | FilePickerWidget | AssetManagerWidget
+
+
+def widget_kind_of(widget: WidgetSpec) -> str:
+    if isinstance(widget, ChoiceWidget):
+        return "choice"
+    if isinstance(widget, ToggleWidget):
+        return "toggle"
+    if isinstance(widget, PanelWidget):
+        return "panel"
+    if isinstance(widget, ListWidget):
+        return "list"
+    if isinstance(widget, FilePickerWidget):
+        return "file_picker"
+    if isinstance(widget, AssetManagerWidget):
+        return "asset_manager"
+    raise TypeError(f"Unsupported widget type: {type(widget)!r}")
+
+
+@dataclass(frozen=True)
+class SubPageSpec:
+    """Declarative non-root ViewStack subpage referenced statically by a parent widget."""
+
+    id: str
+    title: Text
+    widget: WidgetSpec
+    required_capabilities: tuple[str, ...] = ()
+    uses_ui_pool: bool = False
+
+    def __post_init__(self) -> None:
+        require(bool(self.id), "SubPageSpec.id must not be empty")
+        _ = widget_kind_of(self.widget)
+
+    @property
+    def widget_kind(self) -> str:
+        return widget_kind_of(self.widget)
 
 
 @dataclass(frozen=True)
@@ -272,26 +406,366 @@ class PageSpec:
     target: str = "video"
     category: str = "video"
     on_parent_refresh_fn: str | None = None
+    subpages: tuple[SubPageSpec, ...] = ()
+    required_capabilities: tuple[str, ...] = ()
+    uses_ui_pool: bool = False
+    max_value_width: int = 0
 
     def __post_init__(self) -> None:
         require(bool(self.id), "PageSpec.id must not be empty")
         require(self.target in MENU_VALID_TARGETS, f"PageSpec '{self.id}' invalid target: {self.target!r}")
+        require(
+            0 <= self.max_value_width <= DYNAMIC_VALUE_MAX_CHARS,
+            f"PageSpec '{self.id}' max_value_width must be 0..{DYNAMIC_VALUE_MAX_CHARS} (got {self.max_value_width})",
+        )
         if self.on_parent_refresh_fn is not None:
             require(
                 self.on_parent_refresh_fn.isidentifier(),
                 f"PageSpec '{self.id}' invalid on_parent_refresh_fn: {self.on_parent_refresh_fn!r}",
             )
+        seen_sub: set[str] = {self.id}
+        for sp in self.subpages:
+            require(isinstance(sp, SubPageSpec), f"PageSpec '{self.id}' subpages must contain SubPageSpec entries")
+            require(
+                sp.id not in seen_sub,
+                f"Duplicate subpage ID '{sp.id}' in PageSpec '{self.id}'",
+            )
+            seen_sub.add(sp.id)
+        _ = widget_kind_of(self.widget)
 
     @property
     def widget_kind(self) -> str:
-        if isinstance(self.widget, ChoiceWidget):
-            return "choice"
-        if isinstance(self.widget, ToggleWidget):
-            return "toggle"
-        if isinstance(self.widget, PanelWidget):
-            return "panel"
-        if isinstance(self.widget, ListWidget):
-            return "list"
-        if isinstance(self.widget, AssetManagerWidget):
-            return "asset_manager"
-        raise TypeError(f"Unsupported widget type: {type(self.widget)!r}")
+        return widget_kind_of(self.widget)
+
+
+# ---- Single-source widget dependency, source, and static page-arena metadata ----
+
+
+@dataclass(frozen=True)
+class WidgetMeta:
+    """Single-source declaration of a widget kind's C sources, internal pages, and static RAM bounds."""
+
+    kind: str
+    c_sources: tuple[tuple[str, str], ...]  # (relative to runtime/ui/, owner tag)
+    internal_kinds: tuple[str, ...]
+    required_capabilities: tuple[str, ...]
+    uses_scroll_pool: bool
+    uses_bars: bool
+    retained_arena_bytes: int  # Conservative upper bound kept while suspended as ancestor (64B aligned)
+    active_scratch_bytes: int  # Conservative transient scratch when active at stack top (64B aligned)
+
+
+WIDGET_METADATA: dict[str, WidgetMeta] = {
+    "choice": WidgetMeta(
+        kind="choice",
+        c_sources=(("widgets/choice.c", "widget_choice"),),
+        internal_kinds=(),
+        required_capabilities=("native_menu",),
+        uses_scroll_pool=False,
+        uses_bars=False,
+        retained_arena_bytes=256,
+        active_scratch_bytes=256,
+    ),
+    "toggle": WidgetMeta(
+        kind="toggle",
+        c_sources=(("widgets/panel.c", "widget_panel"),),
+        internal_kinds=("panel",),
+        required_capabilities=("native_menu",),
+        uses_scroll_pool=False,
+        uses_bars=True,
+        retained_arena_bytes=256,
+        active_scratch_bytes=256,
+    ),
+    "panel": WidgetMeta(
+        kind="panel",
+        c_sources=(("widgets/panel.c", "widget_panel"),),
+        internal_kinds=(),
+        required_capabilities=("native_menu",),
+        uses_scroll_pool=False,
+        uses_bars=True,
+        retained_arena_bytes=512,
+        active_scratch_bytes=512,
+    ),
+    "list": WidgetMeta(
+        kind="list",
+        c_sources=(("widgets/list.c", "widget_list"),),
+        internal_kinds=(),
+        required_capabilities=("native_menu",),
+        uses_scroll_pool=True,
+        uses_bars=False,
+        retained_arena_bytes=512,
+        active_scratch_bytes=1024,
+    ),
+    "file_picker": WidgetMeta(
+        kind="file_picker",
+        c_sources=(("widgets/file_picker.c", "widget_file_picker"),),
+        internal_kinds=(),
+        required_capabilities=("native_menu",),
+        uses_scroll_pool=True,
+        uses_bars=False,
+        # Retained: 64-entry page dir table (8 KiB) + path stack (512 B) + current path/FileRef (512 B)
+        retained_arena_bytes=9216,
+        # Active scratch: sort buffer + UTF-8/name normalization temporaries
+        active_scratch_bytes=4096,
+    ),
+    "asset_manager": WidgetMeta(
+        kind="asset_manager",
+        c_sources=(
+            ("widgets/file_picker.c", "widget_file_picker"),
+            ("widgets/asset_mgr.c", "widget_asset_mgr"),
+        ),
+        internal_kinds=("file_picker",),
+        required_capabilities=("native_menu",),
+        uses_scroll_pool=True,
+        uses_bars=False,
+        # Home page retained (FilePicker/Options/Slots internal layers accounted explicitly in analyzer)
+        retained_arena_bytes=512,
+        active_scratch_bytes=512,
+    ),
+}
+
+# Static upper bounds for the non-arena UI pool partitions (single native draw object + double-buffered batches)
+UI_POOL_OBJ_BLOCK_STATIC_BOUND = 8192   # 1 active + 1 retiring native GUI object block + callback/context state
+UI_POOL_DRAW_BATCH_STATIC_BOUND = 16384  # 2 x 8 KiB double-buffered vector primitive command batches
+
+
+@dataclass(frozen=True)
+class PageTreeAnalysis:
+    """Frozen static analysis of a root PageSpec and all recursively reachable subpages."""
+
+    root_id: str
+    capacity: int
+    row_slot_pool: str  # "opt" | "scroll"
+    row_slot_base: int
+    max_depth: int
+    deepest_path: tuple[str, ...]
+    reachable_kinds: tuple[str, ...]
+    reachable_pages: tuple[str, ...]
+    uses_bars: bool
+    uses_ui_pool: bool
+    page_arena_peak_bytes: int
+    page_arena_peak_path: tuple[str, ...]
+
+
+def analyze_page_tree(
+    root: PageSpec,
+    *,
+    target: TargetProfile | None = None,
+    available_caps: Collection[str] | None = None,
+    feature: str | None = None,
+) -> PageTreeAnalysis:
+    """Recursively resolve all reachable pages, dependencies, stack depth, capacity, and RAM bounds."""
+    tp = target or _DEFAULT_TARGET
+    list_capacity = tp.budgets.menu_list_capacity
+    max_options = tp.budgets.menu_max_options
+    max_stack_depth = tp.budgets.view_stack_max_depth
+    slot_sub_title = tp.budgets.text_slot_sub_title
+    slot_sub_opt_base = tp.budgets.text_slot_sub_opt_base
+    list_base = slot_sub_title - list_capacity
+
+    subpage_by_id: dict[str, SubPageSpec] = {sp.id: sp for sp in root.subpages}
+    reachable_kinds_list: list[str] = []
+    reachable_pages_list: list[str] = []
+    max_capacity = 1
+    uses_scroll_pool = False
+    uses_bars = False
+    uses_ui_pool = bool(root.uses_ui_pool)
+    max_depth = 1
+    deepest_path: tuple[str, ...] = (root.id,)
+    peak_arena = 0
+    peak_arena_path: tuple[str, ...] = (root.id,)
+
+    def _add_kind(k: str) -> None:
+        if k not in reachable_kinds_list:
+            reachable_kinds_list.append(k)
+        for ik in WIDGET_METADATA[k].internal_kinds:
+            if ik not in reachable_kinds_list:
+                reachable_kinds_list.append(ik)
+
+    def _note_depth(depth: int, path: tuple[str, ...]) -> None:
+        nonlocal max_depth, deepest_path
+        if depth > max_stack_depth:
+            ctx = f"Feature '{feature}' " if feature else ""
+            raise ValueError(
+                f"{ctx}page tree exceeds ViewStack max depth {max_stack_depth} "
+                f"(depth {depth} at {' -> '.join(path)})"
+            )
+        if depth > max_depth:
+            max_depth = depth
+            deepest_path = path
+
+    def _note_arena(bytes_needed: int, path: tuple[str, ...]) -> None:
+        nonlocal peak_arena, peak_arena_path
+        if bytes_needed > peak_arena:
+            peak_arena = bytes_needed
+            peak_arena_path = path
+
+    def _check_caps(req_caps: tuple[str, ...], path: tuple[str, ...]) -> None:
+        if available_caps is None:
+            return
+        for cap in req_caps:
+            if cap not in available_caps:
+                ctx = f"Feature '{feature}' " if feature else ""
+                raise ValueError(
+                    f"{ctx}page path {' -> '.join(path)} on target '{tp.id}' "
+                    f"requires missing capability '{cap}'"
+                )
+
+    def _resolve_child(ref: SubPageSpec | str, path: tuple[str, ...]) -> SubPageSpec:
+        if isinstance(ref, SubPageSpec):
+            return ref
+        if ref not in subpage_by_id:
+            ctx = f"Feature '{feature}' " if feature else ""
+            raise ValueError(
+                f"{ctx}missing subpage '{ref}' referenced at {' -> '.join(path)} -> {ref}"
+            )
+        return subpage_by_id[ref]
+
+    def _visit(
+        node_id: str,
+        widget: WidgetSpec,
+        req_caps: tuple[str, ...],
+        node_uses_pool: bool,
+        path: tuple[str, ...],
+        active_ids: tuple[str, ...],
+        ancestors_retained: int,
+    ) -> None:
+        nonlocal max_capacity, uses_scroll_pool, uses_bars, uses_ui_pool
+
+        kind = widget_kind_of(widget)
+        meta = WIDGET_METADATA[kind]
+        _add_kind(kind)
+        _check_caps(meta.required_capabilities + req_caps, path)
+        reachable_pages_list.append(" -> ".join(path))
+
+        if meta.uses_scroll_pool:
+            uses_scroll_pool = True
+        if meta.uses_bars:
+            uses_bars = True
+        if node_uses_pool:
+            uses_ui_pool = True
+
+        depth = len(path)
+        _note_depth(depth, path)
+        _note_arena(ancestors_retained + meta.retained_arena_bytes + meta.active_scratch_bytes, path)
+
+        if isinstance(widget, ChoiceWidget):
+            max_capacity = max(max_capacity, len(widget.options))
+            if widget.row_bars:
+                uses_bars = True
+        elif isinstance(widget, ToggleWidget):
+            max_capacity = max(max_capacity, 1)
+        elif isinstance(widget, ListWidget):
+            max_capacity = max(max_capacity, min(list_capacity, len(widget.options)))
+        elif isinstance(widget, FilePickerWidget):
+            max_capacity = max(max_capacity, min(list_capacity, widget.capacity))
+            if widget.next_page is not None:
+                child = _resolve_child(widget.next_page, path)
+                if child.id in active_ids:
+                    ctx = f"Feature '{feature}' " if feature else ""
+                    raise ValueError(
+                        f"{ctx}cyclic subpage reference detected: {' -> '.join((*path, child.id))}"
+                    )
+                _visit(
+                    child.id,
+                    child.widget,
+                    child.required_capabilities,
+                    child.uses_ui_pool,
+                    (*path, child.id),
+                    (*active_ids, child.id),
+                    ancestors_retained + meta.retained_arena_bytes,
+                )
+        elif isinstance(widget, AssetManagerWidget):
+            max_capacity = max(max_capacity, min(list_capacity, widget.capacity))
+            # Internal ViewStack layers: Home (current) -> FilePicker -> [Options] -> Slots (Confirm is modal: 0 layers)
+            fp_meta = WIDGET_METADATA["file_picker"]
+            home_retained = ancestors_retained + meta.retained_arena_bytes
+            fp_path = (*path, "file_picker")
+            _note_depth(len(fp_path), fp_path)
+            _note_arena(home_retained + fp_meta.retained_arena_bytes + fp_meta.active_scratch_bytes, fp_path)
+            after_fp_retained = home_retained + fp_meta.retained_arena_bytes
+            if widget.has_options_page:
+                opt_path = (*fp_path, "options")
+                _note_depth(len(opt_path), opt_path)
+                _note_arena(after_fp_retained + 512 + 512, opt_path)
+                slots_path = (*opt_path, "slots")
+                slots_retained = after_fp_retained + 512
+            else:
+                slots_path = (*fp_path, "slots")
+                slots_retained = after_fp_retained
+            _note_depth(len(slots_path), slots_path)
+            _note_arena(slots_retained + 1024 + 1024, slots_path)
+        elif isinstance(widget, PanelWidget):
+            max_capacity = max(max_capacity, min(list_capacity, len(widget.rows)))
+            if len(widget.rows) > max_options:
+                uses_scroll_pool = True
+            child_retained = ancestors_retained + meta.retained_arena_bytes
+            for row in widget.rows:
+                if row.kind != "subpage":
+                    continue
+                uses_scroll_pool = True
+                if row.sub_page is not None:
+                    row_path = (*path, f"row:{row.id}")
+                    child = _resolve_child(row.sub_page, row_path)
+                    if child.id in active_ids:
+                        ctx = f"Feature '{feature}' " if feature else ""
+                        raise ValueError(
+                            f"{ctx}cyclic subpage reference detected: {' -> '.join((*path, child.id))}"
+                        )
+                    _visit(
+                        child.id,
+                        child.widget,
+                        child.required_capabilities,
+                        child.uses_ui_pool,
+                        (*path, child.id),
+                        (*active_ids, child.id),
+                        child_retained,
+                    )
+                else:
+                    # Explicit custom C subpage declaration (never guess dependencies from symbol name)
+                    assert row.sub_page_sym is not None
+                    max_capacity = max(max_capacity, min(list_capacity, row.sub_page_capacity))
+                    for dep_kind in row.sub_page_deps:
+                        _add_kind(dep_kind)
+                        _check_caps(WIDGET_METADATA[dep_kind].required_capabilities, (*path, row.sub_page_sym))
+                    sym_path = (*path, row.sub_page_sym)
+                    reachable_pages_list.append(" -> ".join(sym_path))
+                    _note_depth(depth + row.sub_page_depth, sym_path)
+                    dep_peak = max(
+                        (
+                            WIDGET_METADATA[dk].retained_arena_bytes + WIDGET_METADATA[dk].active_scratch_bytes
+                            for dk in row.sub_page_deps
+                        ),
+                        default=1024,
+                    )
+                    _note_arena(child_retained + dep_peak, sym_path)
+
+    _visit(
+        root.id,
+        root.widget,
+        root.required_capabilities,
+        root.uses_ui_pool,
+        (root.id,),
+        (root.id,),
+        0,
+    )
+
+    if max_capacity > max_options:
+        uses_scroll_pool = True
+    row_slot_pool = "scroll" if uses_scroll_pool else "opt"
+    row_slot_base = list_base if uses_scroll_pool else slot_sub_opt_base
+
+    return PageTreeAnalysis(
+        root_id=root.id,
+        capacity=max_capacity,
+        row_slot_pool=row_slot_pool,
+        row_slot_base=row_slot_base,
+        max_depth=max_depth,
+        deepest_path=deepest_path,
+        reachable_kinds=tuple(reachable_kinds_list),
+        reachable_pages=tuple(reachable_pages_list),
+        uses_bars=uses_bars,
+        uses_ui_pool=uses_ui_pool,
+        page_arena_peak_bytes=peak_arena,
+        page_arena_peak_path=peak_arena_path,
+    )

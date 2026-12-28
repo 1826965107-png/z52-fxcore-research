@@ -530,6 +530,40 @@ class TestModuleIsolationAndPresets(unittest.TestCase):
                         offenders.append(f"{path.relative_to(ROOT)}:{node.lineno} from {mod}")
         self.assertEqual(offenders, [], f"Direct firmware.<target> import(s) leaked outside target.py:\n" + "\n".join(offenders))
 
+    def test_features_import_ui_schema_directly_and_arena_stays_layered(self) -> None:
+        import ast
+
+        ui_schema_names = {
+            "PageSpec",
+            "SubPageSpec",
+            "Text",
+            "ChoiceWidget",
+            "ToggleWidget",
+            "PanelRowSpec",
+            "PanelWidget",
+            "ListWidget",
+            "FilePickerWidget",
+            "AssetManagerWidget",
+        }
+        offenders: list[str] = []
+        for path in sorted((ROOT / "features").rglob("*.py")):
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ImportFrom) and node.module in ("z52patch.menu_gen", "z52patch.builder"):
+                    for alias in node.names:
+                        if alias.name in ui_schema_names:
+                            offenders.append(f"{path.relative_to(ROOT)}:{node.lineno} from {node.module} import {alias.name}")
+        self.assertEqual(
+            offenders,
+            [],
+            "Feature declarations must import UI schema types directly from z52patch.ui_schema:\n" + "\n".join(offenders),
+        )
+
+        # runtime/services/z52_arena.h must NOT depend on runtime/ui/ or features/
+        arena_h = (ROOT / "runtime" / "services" / "z52_arena.h").read_text(encoding="utf-8")
+        for forbidden in ("z52_ui_", "z52_menu_", "z52_view_stack", "z52_widgets", "fw_api.h"):
+            self.assertNotIn(forbidden, arena_h)
+
     def test_load_target_and_cli_target_flag(self) -> None:
         import sys
         from z52patch.target import Z52_C120_PROFILE, load_target

@@ -787,7 +787,7 @@ class SdCardFs:
     ) -> tuple[SdTransferResult, int, int]:
         """Validate and atomically push a `WL.PATCH` binary to `<drive>:\\Z52\\WL.PATCH`.
 
-        Enforces `WL_EFFECTIVE_CODE_MAX` (2.0 MiB, protecting `patch_ext` and SD staging)
+        Enforces `WL_EFFECTIVE_CODE_MAX` (1.5 MiB, protecting `patch_ext` and SD staging)
         and `loader_id` pairing before writing. Returns `(transfer_result, loader_id, patch_crc32)`.
         """
         src = Path(local_path)

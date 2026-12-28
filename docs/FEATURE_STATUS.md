@@ -69,7 +69,7 @@
 | Loader 状态页（`+0xF000`） | 4,096 B | 2,480 B | 1,616 B | `st`/`ticks`/`hooks[128][2]`/`api`/`mount_gen` |
 | 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 46,528 B；`debug`: 52,736 B | 256–6,464 B | 含按需 64 B `w5_dec_cb` 仲裁槽；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
 | 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | 114,688 B | 0 B | `shutter_sound` 96 KiB + `live_photo` 16 KiB（后续新增模块自动落入 `patch_ext`）；顶 16 KiB（`0x0A1659C000`）为 UI 共享区与 ViewStack |
-| 补丁扩容 RAM（`0x0A164C0000..0x0A1657FFFF`） | 768 KiB | `release`: 0 B；`debug`: `ptp_debug` 37 KiB + `observer` 64 KiB + SD 512 KiB | 功能区 155–256 KiB | 有效代码上限 `1.75 MiB`，零常驻 Loader 修改 |
+| 补丁扩容 RAM（`0x0A16480000..0x0A1657FFFF`） | 1,024 KiB | `release`: 0 B；`debug`: `ptp_debug` 37 KiB + `observer` 64 KiB + SD 512 KiB | 功能区 411–512 KiB | 有效代码上限 `1.5 MiB`（`1,572,864 B`），静态上限同步收紧至 `0x40A80000`，零常驻 Loader 修改 |
 | 共享 LUT 池（`0x0A165A0000..0x0A165DFFFF`） | 256 KiB | 192 KiB | 64 KiB | 照片 16 槽 + 拟合区 + 视频当前槽/暂存 + 临时区 |
 | SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 38 bit；`debug`: 41 bit | 11–14 bit | 均为 u8 宿主项，见[持久化](ARCHITECTURE.md#断电持久化) |
 

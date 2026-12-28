@@ -20,18 +20,17 @@ from __future__ import annotations
 import struct
 from pathlib import Path
 
-from z52patch.builder import BuildContext, Feature, PageSpec, SettingSpec, Text
+from z52patch.builder import BuildContext, Feature, SettingSpec
 from z52patch.hooks import HookSpec
 from z52patch.image import Image, require
 from z52patch.menu_gen import (
-    PanelRowSpec,
-    PanelWidget,
     emit_c_event_table,
     fmt_c_row,
     read_event_table,
     read_page_rows_events,
 )
 from z52patch.target import TargetProfile, load_target
+from z52patch.ui_schema import PageSpec, PanelRowSpec, PanelWidget, Text
 
 FEAT_DIR = Path(__file__).resolve().parent
 

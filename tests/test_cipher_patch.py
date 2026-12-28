@@ -833,6 +833,11 @@ class TestOfflineHtmlPatcherParity(unittest.TestCase):
             wl_bad_ro.write_bytes(_make_wl52_blob(loader_id=0x45D3EC03, bss_size=16))
             wl_bad_abi = td_p / "wl_bad_abi.patch"
             wl_bad_abi.write_bytes(_make_wl52_blob(abi_version=2, loader_id=0x45D3EC03))
+            # Exact 1,572,864 B (1.5 MiB) effective window boundary & +4 B rejection
+            wl_max_ok = td_p / "wl_max_ok.patch"
+            wl_max_ok.write_bytes(_make_wl52_blob(loader_id=0x45D3EC03, code=b"\xC0\x03\x5F\xD6" * ((0x180000 - 64) // 4)))
+            wl_over_4b = td_p / "wl_over_4b.patch"
+            wl_over_4b.write_bytes(_make_wl52_blob(loader_id=0x45D3EC03, code=b"\xC0\x03\x5F\xD6" * (((0x180000 - 64) // 4) + 1)))
 
             expected_patched_p = td_p / "expected_patched.bin"
             expected_patched_p.write_bytes(patched)
@@ -850,6 +855,8 @@ class TestOfflineHtmlPatcherParity(unittest.TestCase):
                 "wlBadCrcPath": str(wl_bad_crc),
                 "wlBadRoPath": str(wl_bad_ro),
                 "wlBadAbiPath": str(wl_bad_abi),
+                "wlMaxOkPath": str(wl_max_ok),
+                "wlOver4bPath": str(wl_over_4b),
                 "shaEmpty": _sha256(b""),
                 "shaAbc": _sha256(b"abc"),
                 "shaOrig": _sha256(orig),
@@ -954,6 +961,9 @@ assert.strictEqual(E.canUseWebCrypto(), false);
   assert.throws(() => E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlBadCrcPath))), /CRC32 mismatch/);
   assert.throws(() => E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlBadRoPath))), /Pure-RO violation/);
   assert.throws(() => E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlBadAbiPath))), /Unsupported WL\.PATCH ABI/);
+  const wlMax = E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlMaxOkPath)));
+  assert.strictEqual(wlMax.file_bytes, 1572864);
+  assert.throws(() => E.inspectWlPatchBytes(new Uint8Array(fs.readFileSync(cfg.wlOver4bPath))), /effective 1\.5 MiB window/);
 
   // 7. Smart drop file classification
   assert.strictEqual(E.classifyDroppedFile("Z5_2_0120_loader.fxpatch", null), "patch");

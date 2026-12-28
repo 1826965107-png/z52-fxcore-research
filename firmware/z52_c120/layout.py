@@ -85,6 +85,12 @@ QSD_VFS_VA: int = QSD_MAILBOX_VA + int(_QSD["vfs_offset"])
 LUT_POOL_VA: int = int(_LUT["va"])
 LUT_POOL_SIZE: int = int(_LUT["size"])
 
+VIEW_STACK_MAX_DEPTH: int = int(_BUD.get("view_stack_max_depth", 8))
+UI_POOL_SIZE: int = int(_BUD.get("ui_pool_size", 65536))
+UI_POOL_PAGE_ARENA_SIZE: int = int(_BUD.get("ui_pool_page_arena_size", 32768))
+UI_POOL_OBJ_BLOCK_SIZE: int = int(_BUD.get("ui_pool_obj_block_size", 16384))
+UI_POOL_DRAW_BATCH_SIZE: int = int(_BUD.get("ui_pool_draw_batch_size", 16384))
+
 
 def _validate_layout() -> None:
     if (PATCH_EXT_RAM_SIZE & 0xFFF) != 0:
@@ -132,6 +138,15 @@ def _validate_layout() -> None:
     for (n0, s0, e0), (n1, s1, e1) in zip(regions, regions[1:]):
         if e0 > s1:
             raise ValueError(f"Overlapping memory regions '{n0}' ({s0:#x}..{e0:#x}) and '{n1}' ({s1:#x}..{e1:#x})")
+    if (UI_POOL_SIZE & 63) != 0 or UI_POOL_SIZE <= 0:
+        raise ValueError(f"budgets.ui_pool_size must be positive and 64 B aligned: {UI_POOL_SIZE}")
+    if UI_POOL_PAGE_ARENA_SIZE + UI_POOL_OBJ_BLOCK_SIZE + UI_POOL_DRAW_BATCH_SIZE != UI_POOL_SIZE:
+        raise ValueError(
+            "UI pool partitions must sum to budgets.ui_pool_size: "
+            f"{UI_POOL_PAGE_ARENA_SIZE} + {UI_POOL_OBJ_BLOCK_SIZE} + {UI_POOL_DRAW_BATCH_SIZE} != {UI_POOL_SIZE}"
+        )
+    if VIEW_STACK_MAX_DEPTH <= 0:
+        raise ValueError(f"budgets.view_stack_max_depth must be positive: {VIEW_STACK_MAX_DEPTH}")
 
 
 _validate_layout()
@@ -190,6 +205,11 @@ BUDGETS_SPEC: dict[str, int] = {
     "menu_item_id_base": int(_BUD["menu_item_id_base"]),
     "menu_list_capacity": int(_BUD["menu_list_capacity"]),
     "menu_max_options": int(_BUD["menu_max_options"]),
+    "view_stack_max_depth": VIEW_STACK_MAX_DEPTH,
+    "ui_pool_size": UI_POOL_SIZE,
+    "ui_pool_page_arena_size": UI_POOL_PAGE_ARENA_SIZE,
+    "ui_pool_obj_block_size": UI_POOL_OBJ_BLOCK_SIZE,
+    "ui_pool_draw_batch_size": UI_POOL_DRAW_BATCH_SIZE,
     "loader_max_slots": int(_BUD["loader_max_slots"]),
     "loader_max_ticks": int(_BUD["loader_max_ticks"]),
 }

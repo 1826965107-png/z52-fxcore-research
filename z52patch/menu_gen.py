@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import struct
-from collections.abc import Iterable, Sequence
+from collections.abc import Collection, Iterable, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,11 +24,11 @@ from .ui_schema import (
     ChoiceWidget,
     ListWidget,
     PageSpec,
-    PanelRowSpec,
+    PageTreeAnalysis,
     PanelWidget,
     Text,
     ToggleWidget,
-    WidgetSpec,
+    analyze_page_tree,
 )
 
 if TYPE_CHECKING:
@@ -147,6 +147,8 @@ def allocate_menu_items(
     *,
     target: TargetProfile | None = None,
     feature_owners: Sequence[str] | None = None,
+    analyses: Sequence[PageTreeAnalysis] | None = None,
+    available_caps: Collection[str] | None = None,
 ) -> list[dict]:
     """Deterministically allocate globally unique item IDs and dynamic text slots."""
     require(len(specs) > 0, "allocate_menu_items called with no menu specs")
@@ -155,11 +157,17 @@ def allocate_menu_items(
             len(feature_owners) == len(specs),
             f"feature_owners length ({len(feature_owners)}) must match specs ({len(specs)})",
         )
+    if analyses is not None:
+        require(
+            len(analyses) == len(specs),
+            f"analyses length ({len(analyses)}) must match specs ({len(specs)})",
+        )
 
-    valid_targets = target.menu_valid_targets if target is not None else MENU_VALID_TARGETS
-    target_meta_map = target.menu_target_meta if target is not None else MENU_TARGET_META
-    item_id_base = target.budgets.menu_item_id_base if target is not None else MENU_ITEM_ID_BASE
-    list_capacity = target.budgets.menu_list_capacity if target is not None else MENU_LIST_CAPACITY
+    tp = target or _DEFAULT_TARGET
+    valid_targets = tp.menu_valid_targets
+    target_meta_map = tp.menu_target_meta
+    item_id_base = tp.budgets.menu_item_id_base
+    eff_caps = available_caps if available_caps is not None else tp.capabilities
 
     if slot_allocator is not None:
         alloc_pool = slot_allocator
@@ -196,22 +204,16 @@ def allocate_menu_items(
             f"(target='{spec.target}' has {target_stock_count} stock rows)",
         )
 
+        analysis = (
+            analyses[idx]
+            if analyses is not None
+            else analyze_page_tree(spec, target=tp, available_caps=eff_caps, feature=owner)
+        )
+        capacity = analysis.capacity
+
         slot_owner = f"{owner}:menu:{spec.id}" if owner else f"menu:{spec.id}"
         label_slot = alloc_pool.reserve(slot_owner, 2)
         value_slot = label_slot + 1
-
-        w = spec.widget
-        if isinstance(w, AssetManagerWidget):
-            capacity = min(list_capacity, w.capacity)
-        elif isinstance(w, ListWidget):
-            capacity = len(w.options)
-        elif isinstance(w, PanelWidget):
-            has_subpage = any(r.kind == "subpage" for r in w.rows)
-            capacity = list_capacity if has_subpage else len(w.rows)
-        elif isinstance(w, ToggleWidget):
-            capacity = 1
-        else:
-            capacity = len(w.options)
 
         reuse_pool = meta.get("reuse_hidden_items", ())
         r_idx = hidden_cursor[spec.target]
@@ -222,6 +224,15 @@ def allocate_menu_items(
             opt_base = next_item_id
             next_item_id = opt_base + capacity
         else:
+            if meta.get("require_reuse_hidden_items"):
+                expand_cap = str(meta.get("expand_capability", "custom_menu_expand"))
+                if expand_cap not in eff_caps:
+                    ctx = f"Feature '{owner}' " if owner else ""
+                    raise ValueError(
+                        f"{ctx}menu item '{spec.id}' on target '{tp.id}' exceeds '{spec.target}' "
+                        f"reusable hidden-row capacity ({len(reuse_pool)}) and target lacks "
+                        f"missing capability '{expand_cap}'"
+                    )
             parent_id = next_item_id
             opt_base = parent_id + 1
             next_item_id = opt_base + capacity
@@ -230,6 +241,9 @@ def allocate_menu_items(
         rec: dict = {
             "index": idx,
             "capacity": capacity,
+            "row_slot_pool": analysis.row_slot_pool,
+            "row_slot_base": analysis.row_slot_base,
+            "uses_bars": analysis.uses_bars,
             "id": spec.id,
             "title": spec.title.en,
             "title_zh": spec.title.zh,
@@ -684,11 +698,9 @@ def _emit_widget_descriptors(
         n_opt = item["capacity"]
         w = pspec.widget
         is_mgr = isinstance(w, AssetManagerWidget)
-        is_list = isinstance(w, ListWidget)
         is_panel = isinstance(w, (PanelWidget, ToggleWidget))
-        has_subpage = isinstance(w, PanelWidget) and any(r.kind == "subpage" for r in w.rows)
-        has_bars = bool((isinstance(w, ChoiceWidget) and w.row_bars) or is_panel)
-        base = list_base if (is_list or is_mgr or has_subpage) else slot_sub_opt_base
+        has_bars = bool(item["uses_bars"])
+        base = int(item["row_slot_base"])
         lines.append("")
         lines.append(
             f"/* Custom item {idx}: {pspec.id} "

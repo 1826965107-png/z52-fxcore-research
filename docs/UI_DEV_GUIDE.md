@@ -18,7 +18,7 @@ runtime/ui/z52_menu_kit.c             ← 尼康原生窗口/事件表/文本槽
 runtime/ui/z52_ui_bars.c              ← Slot 43 原生 GRAY8 PNG 行尾自适应小方块渲染
 ```
 
-业务功能只写 `PageSpec` 和极简 `get/set` 回调，**严禁**直接访问尼康窗口偏移或调用 `fw_text_*` / `fw_menu_*`。
+业务功能统一从 [z52patch/ui_schema.py](../z52patch/ui_schema.py) 直接导入 `PageSpec`、`SubPageSpec`、控件类型与 `Text`，只写声明与极简回调（`plan.py` 递归解析可达子页依赖、栈深 `<= 8`、文本池与 `ui_pool` 预算），**严禁**经 `menu_gen`/`builder` 转发导入、直接访问尼康窗口偏移或调用 `fw_text_*` / `fw_menu_*`。
 
 ---
 
@@ -28,7 +28,7 @@ runtime/ui/z52_ui_bars.c              ← Slot 43 原生 GRAY8 PNG 行尾自适�
 | --- | --- | --- | --- |
 | `ChoiceWidget` | `widgets/choice.c` | 1–9 项静态单选（如 Log、伪色） | `OK`/右键立即选中并返回；支持可选 `confirm_prompt` 弹原厂 `0x021` 是/否弹窗、可选 `row_bars` |
 | `ToggleWidget` | `widgets/panel.c` + `z52_ui_bars.c` | 独立 2 态开关 | 系统图标样式右对齐开关（`[ O OFF ]` / `[ ON O ]`），行文案自动省略「开/关」字样；`←` 返回上级，右键/`OK`/拨轮原地切换 |
-| `PanelWidget` + `PanelRowSpec` | `widgets/panel.c` | 1–6 行参数面板（柔光、颗粒、LUT 强度、N-RAW 码率、实况照片、AI 识别增强） | 每行独立声明 `kind="stepper"`（限位步进 + 累加小方块）、`kind="radio"`（单格点亮）、`kind="toggle"`（原厂 4 态 RGBA 开关，自动省略开/关字样）或 `kind="subpage"`（右对齐 `>` 箭头，动态状态值 `value_label_fn`，`OK`/右键压栈 `ViewStack` 子页并在返回时自动保留行光标）。全站统一**浏览/编辑两态**：浏览态 `←` 一律返回上级，`OK`/右键按行类型进入编辑态、原地切换开关或压入子页，主/副拨轮可快捷微调参数行；编辑态下右侧方块条原地不变宽并展开 `◀ … ▶` 方向箭头、其余行自动置灰锁定光标、底栏切换为「`← → 调节  [OK] 完成`」，`←/→`/拨轮暂存调节、`OK` 一次提交并回浏览态 |
+| `PanelWidget` + `PanelRowSpec` | `widgets/panel.c` | 1–64 行参数面板（超 9 行或含子页自动走 64 槽滚动池；柔光、颗粒、LUT 强度、N-RAW 码率、实况照片、AI 识别增强） | 每行独立声明 `kind="stepper"`（限位步进 + 累加小方块）、`kind="radio"`（单格点亮）、`kind="toggle"`（原厂 4 态 RGBA 开关，自动省略开/关字样）或 `kind="subpage"`（支持声明式 `sub_page` 引用 `SubPageSpec` 或显式 `sub_page_sym`；右对齐 `>` 箭头，动态状态值 `value_label_fn`，`OK`/右键压栈 `ViewStack` 子页并在返回时自动保留行光标）。全站统一**浏览/编辑两态**：浏览态 `←` 一律返回上级，`OK`/右键按行类型进入编辑态、原地切换开关或压入子页，主/副拨轮可快捷微调参数行；编辑态下右侧方块条原地不变宽并展开 `◀ … ▶` 方向箭头、其余行自动置灰锁定光标、底栏切换为「`← → 调节  [OK] 完成`」，`←/→`/拨轮暂存调节、`OK` 一次提交并回浏览态 |
 | `ListWidget` | `widgets/list.c` | 1–17 项动态滚动单选（16 槽 LUT / 快门音） | 支持 `on_open_fn` 懒扫描 SD 与动态行文案 |
 | `FilePicker` | `widgets/file_picker.c` | 独立 SD 卡目录文件选择页 | 传入 `dir`、`ext_filter`、`on_file_picked` 回调，自动处理文件名省略与卷代次绑定 |
 | `AssetManagerWidget` | `widgets/asset_mgr.c` | 4 层导入/删除管理器 | 组合 `FilePicker` + 可选选项页 + 槽位页 + `confirm.c`（`0x021` 弹窗） |

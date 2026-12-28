@@ -5,8 +5,8 @@ from pathlib import Path
 
 from z52patch.builder import Feature, HookSpec, LvPipeRequest, PngOverride, SettingSpec
 from z52patch.image import ROOT
-from z52patch.menu_gen import AssetManagerWidget, ListWidget, PageSpec, Text
 from z52patch.target import TargetProfile, load_target
+from z52patch.ui_schema import AssetManagerWidget, ListWidget, PageSpec, Text
 
 FEAT_DIR = Path(__file__).resolve().parent
 

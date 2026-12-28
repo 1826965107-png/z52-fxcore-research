@@ -129,6 +129,8 @@ MENU_TARGET_META: dict[str, dict] = {
         # Relocate unused stock hidden g-category placeholder (row 76, item 0x344E) so
         # 0x18A's 0x429E400C lookup table resolves cat=g (native "g Video" title bar!)
         "reuse_hidden_items": ((76, 0x344E),),
+        "require_reuse_hidden_items": True,
+        "expand_capability": "c120_custom_menu_expand",
         "unhide_custom_on_entry": True,
         "hide_badge_on_refresh": True,
         "rows_sym": "z52_menu_custom_rows",

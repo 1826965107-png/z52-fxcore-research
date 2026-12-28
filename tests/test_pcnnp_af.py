@@ -19,7 +19,8 @@ from tests.helpers import (
     get_cached_loader_dir,
 )
 from tools import z52_ctl
-from z52patch.builder import PanelWidget, RUNTIME_INCLUDE_DIRS, Text
+from z52patch.builder import RUNTIME_INCLUDE_DIRS
+from z52patch.ui_schema import PanelWidget, Text
 from z52patch.image import Image, ROOT
 from z52patch.plan import plan_build
 from z52patch.settings_gen import generate_settings_header

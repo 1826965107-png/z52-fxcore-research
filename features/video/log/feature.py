@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from z52patch.builder import BuildContext, ChoiceWidget, Feature, LvPipeRequest, PageSpec, PngOverride, SettingSpec, Text
+from z52patch.builder import BuildContext, Feature, LvPipeRequest, PngOverride, SettingSpec
 from z52patch.image import ROOT
+from z52patch.ui_schema import ChoiceWidget, PageSpec, Text
 
 from .tables import generate_log_tables_header
 
