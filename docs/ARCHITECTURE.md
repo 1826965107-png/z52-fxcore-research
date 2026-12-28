@@ -134,7 +134,7 @@ flowchart LR
 
 **槽号规则**
 
-- 槽 ID 保持稳定，不随列表顺序重排；新增槽优先填空洞。当前 `70..77` 已分配给 `h265_opengate`（仅 `--profile debug`，`release` 常驻零漂移），`78..79` 预留给 PR #6 `pcnnp_af`（暂未写入 `main`）。
+- 槽 ID 保持稳定，不随列表顺序重排；新增槽优先填空洞。当前 `70..77` 已分配给 `h265_opengate`、`78..79` 已分配给 `pcnnp_af`（均仅 `--profile debug`，`release` 常驻零漂移）：槽 78 用同一次调用的寄存器保存区地址配对 PCNNP 加载前后步骤，仅统计从小于 15 到 15 的转换；槽 79 跟踪 XM6 ELF 加载，嵌套返回后才处理待更新的 AI 表。
 - 槽 19 仍为 `0x4103BB48 → 0x4103E540` 原厂选择器，槽 62 仍为 `0x40FE6AB8 → 0x40D6F958` 通用设置保存。常驻 Loader 不含业务策略。
 - 区分上限 128、活跃数和最大 ID。`z52_loader_api_t`（`struct_size = 192 B`）通过只读双 64 位位图 `slot_valid_mask[2]` 与 `before_only_mask[2]` 校验注册，先判 `< 128` 再查位。
 - 常驻每槽每阶段采用单入口函数指针（`hooks[128][2]`，拒绝重复注册）；多订阅由补丁侧静态分发函数按确定顺序调用。Loader 最多 16 个周期函数。新增逻辑槽或修改跳板/构建档案（`--profile`）会改变 `loader_id`，需要重刷匹配的 `eg2270_loader.bi`。
@@ -227,7 +227,7 @@ LUT 池 `0x0A165A0000..0x0A165DFFFF`：照片槽 `01–16` 位于 `0x0A165A0000.
 | `0` | `live_photo.audio_off` | `live_photo` | `0=实况录音开（默认）, 1=关` |
 | `1` | *（空闲）* | — | 空闲 1 bit（已退役 `live_photo.shutter_mute_off`，`0x0803`） |
 | `2` | `h265_opengate.mode` | `h265_opengate` (`debug`) | `0=OFF (16:9 UHD), 1=3840×2560 3:2` |
-| `3..4` | *（预留，PR #6）* | `pcnnp_af` | 预留 2 bit（`pcnnp_af.mode`） |
+| `3..4` | `pcnnp_af.mode` | `pcnnp_af` (`debug`) | `0=标准, 1=高敏, 2=防误, 3=SD 只读校验（标准阈值）`，开机恢复选项不会触发扫描 |
 | `5..7` | *（空闲）* | — | 空闲 3 bit |
 | `8..12` | `Z52_PERSIST2_NRAW_*` | `nraw_opengate` | 写盘副本中 8–9 为画幅，10–11 为 30/25/24p 索引 0/1/2，12 为有效位 |
 
