@@ -1,1 +1,0 @@
-"""SDR JPEG/HEIF selection."""
