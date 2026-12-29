@@ -10,7 +10,7 @@
 
 | 模块 | 功能简介 | 宿主 | QEMU | 实机 | 专题 |
 | --- | --- | :---: | :---: | :---: | --- |
-| 常驻 Loader（FXCore / ABI v3） | 刷一次的常驻加载器（冻结 ABI v3、`release\|debug` 隔离、128 槽单入口、`sd_mount_state` 挂载追踪），异常 100% 透传原厂 | 通过 | 通过 | 通过（`pcnnp_af` / `h265_opengate` 已转正进 `release`，新 `loader_id` 须重刷匹配 `.bi`，见 [CHANGELOG](CHANGELOG.md#当前版本)） | [架构](ARCHITECTURE.md#挂点与加载) |
+| 常驻 Loader（FXCore / ABI v3） | 刷一次的常驻加载器（冻结 ABI v3、`release\|debug` 隔离、128 槽单入口、`sd_mount_state` 挂载追踪与零盲等就绪边缘触发、256 KiB 分块 + 8-bit 查表 CRC32），异常 100% 透传原厂 | 通过 | 通过 | 通过（Nikon Z5 II C1.20 `debug` 档零盲等加载与免写 `WL.LOG` 已实机验证，新 `loader_id` 须重刷匹配 `.bi`，见 [CHANGELOG](CHANGELOG.md#当前版本)） | [架构](ARCHITECTURE.md#挂点与加载) |
 | `gate` | 开机门控、暖唤醒清零、SNOR 持久化、版本页 `0x2ED` 与取景管线仲裁 | 通过 | 通过 | 通过 | [架构](ARCHITECTURE.md#状态-ram) |
 | `ui_zh` | 简体中文界面与英文 ASCII 字库修正（仅静态构建） | 通过 | 通过 | 通过 | [菜单](reference/UI_MENU.md#中日文界面下的双语-utf-8mode4与按脚本字库绑定) |
 | `log` | Multi-Log 录制曲线（N-Log / S-Log3 / Log3G10，40 色色卡 ΔE00 校准） | 通过 | 通过 | 通过 | [ISP](reference/ISP_COLOR.md#视频录制曲线) |
@@ -65,7 +65,7 @@
 | 资源 | 容量 | 当前占用 | 余量 | 说明 |
 | --- | ---: | ---: | ---: | --- |
 | Loader 逻辑槽 | 128 槽 | `release`: 80 槽（167+9 点）；`debug`: 86 槽（179+9 点） | 42–48 槽 | `sd_mount_state` 6 点为 0 槽被动服务；`70..77`（`h265_opengate`）与 `78..87`（`pcnnp_af`）已转正进 `release`，仅 `64..69`（`ptp_debug`）保持 `debug` 专属 |
-| Loader 代码洞（`0x408D4000..0x408FFFFF`） | 180,224 B | `release`: 35,140 B；`debug`: 35,732 B | 144,492–145,084 B | 均须刷写匹配同版 `loader_id` 的 `.bi`（见 [CHANGELOG](CHANGELOG.md#当前版本)） |
+| Loader 代码洞（`0x408D4000..0x408FFFFF`） | 180,224 B | `release`: 36,660 B；`debug`: 37,252 B | 142,972–143,564 B | 均须刷写匹配同版 `loader_id` 的 `.bi`（见 [CHANGELOG](CHANGELOG.md#当前版本)） |
 | Loader 状态页（`+0xF000`） | 4,096 B | 2,480 B | 1,616 B | `st`/`ticks`/`hooks[128][2]`/`api`/`mount_gen` |
 | 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 52,992 B；`debug`: 52,992 B | 0 B | 含按需 `w5_dec_cb`/`card_cfg`/`file_browse`/`asset_svc`/`staging_arb`（超出自动溢出至 `patch_ext`）；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
 | 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | 114,688 B | 0 B | `shutter_sound` 96 KiB + `live_photo` 16 KiB；顶 16 KiB（`0x0A1659C000`）为 UI 共享区（C7 物理删除 `dir_items[64]` 释放 5,632 B）与 ViewStack |

@@ -79,7 +79,7 @@ typedef struct z52_loader_ram {
     uint32_t           patch_mount_gen;                   /* +0x9A0: locked gen of active WL.PATCH */
     uint32_t           patch_drive;                       /* +0x9A4: locked drive ('A'/'B'/'Q'/0) */
     uint32_t           qsd_probe_gen;                     /* +0x9A8: last probed odd gen for 'Q' */
-    uint32_t           reserved_tail;                     /* +0x9AC */
+    uint32_t           next_probe_tick;                   /* +0x9AC: next scheduled retry probe tick (0=immediate) */
 } z52_loader_ram_t;
 
 #if defined(__aarch64__) || defined(__LP64__)

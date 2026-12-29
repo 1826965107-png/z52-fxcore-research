@@ -1,7 +1,7 @@
 #include "z52_fs.h"
 #include "fw_api.h"
 
-#define Z52_FS_READ_CHUNK         0x10000u  /* 64 KiB DMA read chunks */
+#define Z52_FS_READ_CHUNK         0x40000u  /* 256 KiB DMA read chunks (512B sector aligned) */
 #define Z52_FS_PATH_MAX           128u
 
 static int fs_streq_nocase(const char *a, const char *b) {
@@ -167,13 +167,17 @@ void z52_fs_dcache_inv(void *buf, uint32_t len) {
     fw_dcache_inv(buf, len);
 }
 
-static int fs_slot_is_ready(uint32_t slot) {
+int z52_fs_slot_init_done(uint32_t slot) {
     if (slot > 1u) {
         return 0;
     }
     /* Non-blocking check of stock boot card-init-complete flag (0x40878E60 / 0x4087D914)
      * before querying mount state, so we never poke a slot mid-initialization. */
-    if (*(const volatile uint8_t *)(uintptr_t)(FW_SD_SLOT_INIT_DONE_VA + (uint64_t)slot) == 0u) {
+    return (*(const volatile uint8_t *)(uintptr_t)(FW_SD_SLOT_INIT_DONE_VA + (uint64_t)slot) != 0u) ? 1 : 0;
+}
+
+static int fs_slot_is_ready(uint32_t slot) {
+    if (!z52_fs_slot_init_done(slot)) {
         return 0;
     }
     uint8_t mounted = 0u;
@@ -239,6 +243,25 @@ int z52_fs_exists_on_drive(char drive, const char *rel_path) {
     char full[Z52_FS_PATH_MAX];
     if (!fs_build_path(full, sizeof(full), drv, rel_path)) return 0;
     return (fw_fs_file_exists(full) >= 0) ? 1 : 0;
+}
+
+int z52_fs_dir_exists_on_drive(char drive, const char *rel_dir) {
+    if (!rel_dir || rel_dir[0] == '\0') return 0;
+    char drv = fs_norm_drive(drive);
+    if (drv == '\0') return 0;
+    int has_colon = 0;
+    char pdrv = fs_parse_explicit_drive(rel_dir, &has_colon);
+    if (has_colon && pdrv != drv) return 0;
+
+    if (drv == 'Q') {
+        /* QEMU QSD1/QSD2 virtual staging stores flat relative paths without directory entries. */
+        return 1;
+    }
+    uint32_t slot = (drv == 'B') ? 1u : 0u;
+    if (!fs_slot_is_ready(slot)) return 0;
+    char full[Z52_FS_PATH_MAX];
+    if (!fs_build_path(full, sizeof(full), drv, rel_dir)) return 0;
+    return (fw_fs_dir_exists(full) == 0) ? 1 : 0;
 }
 
 int z52_fs_exists(const char *rel_path) {

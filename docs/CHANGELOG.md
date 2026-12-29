@@ -8,10 +8,20 @@
 
 | 项 | 值 |
 | --- | --- |
-| 日期 / 分支 | 2026-12-29 · `main` · **PCNNP AF 4 行面板与 10 槽管理升级 + 右值列动态排版 + 对抗审查全项收口（双档常驻零漂移）** |
-| 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：**双档常驻逐字节零漂移、免重刷 `.bi`**——`release` 维持 **`loader_id = 0x23bca089`**（80 / 128 逻辑槽，167+9 点，cave `35,140 / 180,224 B`，`pre_backfill_sha256 = a6e664eb...`，`eg_sha256 = ad3ce549...`）；`debug` 维持 **`loader_id = 0x39ea90c6`**（86 / 128 槽，179+9 点，cave `35,732 / 180,224 B`，`pre_backfill_sha256 = 1318e428...`，`eg_sha256 = 602aaf13...`）。机身若尚未刷入本版 `loader_id`，须重刷匹配 `eg2270_loader.bi` 并同步替换 `WL.PATCH`（`WL.SKIP` 不可撤销常驻刷写，回退须重刷旧版或原厂包） |
-| 动态补丁 (`release full` / `debug full`) | `release full`（11 动态模块，含 `h265_opengate`、`pcnnp_af`）：`665,960 B`（`code = 665,896 B, data = 0 B, bss = 0 B`，`crc32 = 0x5050d9f5`，`primary = 52,992 B, ext = 114,688 B, patch_ext = 70,400 / 294,912 B` + 1,520 KiB 共享暂存池），11 周期任务、11 菜单、142 挂点；`debug full`（+ `ptp_debug`, `observer`）：`744,472 B`（`code = 744,408 B, data = 0 B, bss = 0 B`，`crc32 = 0x3e37e718`，`primary = 52,992 B, ext = 114,688 B, patch_ext = 173,824 / 294,912 B` + 1,520 KiB 共享暂存池），11 周期任务、11 菜单、153 挂点 |
-| 验证 | **宿主**：`selftest.py` 全 33 模块 257 用例全绿（含 `Z52_NAV_PUSH` 提交后压栈零递归阻止、覆盖确认 + `BAD_FP16.BIN` 弹 `InfoViewerWidget`、按槽双卡热拔隔离、`.pcn;.bin` 多后缀过滤、Z8 Bird 744 路由、真实 `sync_leaf_layout_and_vg()` 像素级右值列无截断测试、`release` `0x23bca089` 与 `debug` `0x39ea90c6` 零漂移）。**QEMU**：无头 `tools/qemu_ptp_e2e.py` 与 PCNNP Phase-2 动态注入全通。**实机**：Nikon Z5 II C1.20 已验 4 行面板、`PCNNP700`/`740`/`750_CAL` 3 槽共存、10 槽对齐查看、`灵敏度` 右值列无截断与基础热切/回滚（`Blackbox = 0`）；最终对抗审查修复版 `WL.PATCH`（同槽覆盖确认弹窗、校验失败详情页、`Z52_NAV_PUSH` 与双卡按槽隔离）待推机终验。 |
+| 日期 / 分支 | 2026-12-29 · `main` · **常驻 Loader 零盲等就绪边缘触发提速（方案 A）** |
+| 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：`release` 升至 **`loader_id = 0x53f14b68`**（80 / 128 逻辑槽，167+9 点，cave `36,660 / 180,224 B`，`pre_backfill_sha256 = 4557f26d76fb...`，`eg_sha256 = e608d216d828...`）；`debug` 同步升至 **`loader_id = 0x751f5a4a`**（86 / 128 槽，179+9 点，cave `37,252 / 180,224 B`，`pre_backfill_sha256 = ace3f6c5e3ee...`，`eg_sha256 = c48375de2dae...`）。**`loader_id` 变更，须先按 [P-LDR-05](PITFALLS.md#p-ldr-05-已加载-debug-补丁时直接机内刷机卡死在-2030) 进入纯原厂态重刷匹配 `eg2270_loader.bi` 并同步替换 `WL.PATCH`**（`WL.SKIP` 不可撤销常驻刷写，回退须重刷旧版或原厂包） |
+| 动态补丁 (`release full` / `debug full`) | `release full`（11 动态模块，含 `h265_opengate`、`pcnnp_af`）：`665,960 B`（`code = 665,896 B, data = 0 B, bss = 0 B`，`crc32 = 0x16d3436f`，`primary = 52,992 B, ext = 114,688 B, patch_ext = 70,400 / 294,912 B` + 1,520 KiB 共享暂存池），11 周期任务、11 菜单、142 挂点；`debug full`（+ `ptp_debug`, `observer`）：`744,472 B`（`code = 744,408 B, data = 0 B, bss = 0 B`，`crc32 = 0xef84c57f`，`primary = 52,992 B, ext = 114,688 B, patch_ext = 173,824 / 294,912 B` + 1,520 KiB 共享暂存池），11 周期任务、11 菜单、153 挂点 |
+| 验证 | **宿主**：`selftest.py` 全 33 模块 258 用例全绿（含新增原生宿主 C 测试真实链接 `z52_loader.c` + `z52_fs.c`，覆盖 `P-LDR-04` `init_done` 门控、`Z52` 目录剪枝、B 槽晚挂载单拍抢跑、`256 KiB` 读块、8-bit CRC32 + 64-bit 字前移/+4 B 尾补齐、成功免写 `WL.LOG` / 失败写 `WL.LOG` 与热拔插单拍复探；双档 `verify_package_pair` + `.fxpatch` 校验通过）。**QEMU**：无头动态验证 `release`（`0x53f14b68`，注入后 1 tick `97 → 98` 即 `OK` 并正常进入菜单）与 `debug`（`0x751f5a4a`，注入后 `OK` 并正常进入菜单），以及 `WL.SKIP` + `WL.PATCH` 共存时 `SKIPPED` 透传通过。**实机**：Nikon Z5 II C1.20 已刷入 `debug` 常驻 `0x751f5a4a` + `debug full` `WL.PATCH`（`0xef84c57f`）实机验证通过——冷启零盲等一次命中（`loaded=1, done=1, source=SD_A, 11T/125H, no_file_retries=0, read_err_retries=0, load_errors=0, Blackbox=0`）、成功路径确认未覆写 `A:\Z52\WL.LOG`、取景/菜单/按键响应正常；`release` `0x53f14b68` `.bi` 打包校验已过，待刷机终验。 |
+
+### 常驻 Loader 零盲等加载提速（方案 A，0 新增挂点 / ABI v3 不变）
+
+- **就绪边缘即刻触发与目录剪枝（[z52_loader.h](../runtime/core/z52_loader.h) / [z52_loader.c](../runtime/core/z52_loader.c) / [z52_fs.h](../runtime/services/z52_fs.h) / [z52_fs.c](../runtime/services/z52_fs.c)）**：
+  - 经 C1.20 ROM 反汇编复核 `fw_sd_mount_set_state(..., 4)`（`0x408797d0`）与 `FW_SD_SLOT_INIT_DONE_VA[slot] = 1`（`0x40878ea4`）均为原厂挂载与开机卡初始化终态标记；移除原 `Z52_LOADER_START_TICKS = 210`（~1.5 s）固定盲等，改由 `z52_loader_tick()` 首拍懒初始化后对物理槽按 `(mount_gen & 1) && z52_fs_slot_init_done(slot)`、对 `Q` 盘按 `mount_gen & 1` 零盲等就绪边缘触发（复用 `+0x9AC` `next_probe_tick`，保持 `sizeof(z52_loader_ram_t) == 0x9B0` 与 ABI v3 `struct_size == 192 B` 不变）。
+  - 瞬态 `NO_FILE`/`READ_ERR` 重试步长由 `70` ticks（~0.5 s）缩至 `14` ticks（~0.1 s，上限 `10` / `15` 次），且新奇数 `mount_gen`（双卡晚挂载或热拔插）下一拍立即抢跑复探。
+  - 每盘探测前先以单次 `z52_fs_dir_exists_on_drive(drv, "Z52")` 剪枝无 `Z52` 目录的卡片（A 卡无 `Z52`、补丁在 B 卡时直省 6 次 `file_exists`）；`WL.SKIP` 优先与 FAT32 8.3 短名回退规则保持不变。
+- **I/O 与校验快路径（[z52_fs.c](../runtime/services/z52_fs.c) / [z52_loader.c](../runtime/core/z52_loader.c)）**：
+  - 去除加载成功路径同步写 `Z52\WL.LOG`（避免阻塞首拍与重复写卡，保留全部失败路径写盘）；
+  - `Z52_FS_READ_CHUNK` 由 `64 KiB` 升至 `256 KiB`（零栈增量，保持 512 B 扇区对齐 DMA）；`crc32_update()` 升级为 Pure-RO 1 KiB 8-bit 查表（~8× 提速）；64 B 头部前移改为 `volatile uint64_t` 字循环 + 4 B 尾补齐。
 
 ### PCNNP AF 4 行 UI 重构、多后缀/Z8 Bird 744 兼容与对抗审查收口（双档常驻零漂移）
 

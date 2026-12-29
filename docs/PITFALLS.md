@@ -235,8 +235,8 @@
 
 ### P-DBG-02 插着 USB 关开机不重载新 WL.PATCH
 
-- **根因**：1）关机时间不足触发热中止恢复（`0x40D64A3C`），跳过 `z52_gate_early_reset_trampoline` 导致沿用旧补丁；2）开机未进 LiveView 或未满 `Z52_LOADER_START_TICKS`（~1.5 s）即发 PTP 会报 `0x2005`。
-- **修法**：`push-patch` 后无需拔 USB 线——直接**拨 OFF 等 5～10 秒彻底断开 → 拨 ON 进入 LiveView 并等 2～3 秒**即可自动重载（异常未断开时再拔线断电重启）。
+- **根因**：1）关机时间不足触发热中止恢复（`0x40D64A3C`），跳过 `z52_gate_early_reset_trampoline` 导致沿用旧补丁；2）开机未进入 LiveView（`0x41013668` 未触发）或 SD 尚未完成挂载初始化即发 PTP 会报 `0x2005`。
+- **修法**：`push-patch` 后无需拔 USB 线——直接**拨 OFF 等 5～10 秒彻底断开 → 拨 ON 进入 LiveView**即可自动重载（异常未断开时再拔线断电重启）。
 
 ### P-DBG-03 原厂 `fw_ptp_payload()` 返回 `4 mod 8` 与严格别名优化
 

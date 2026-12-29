@@ -54,12 +54,24 @@ const volatile uint32_t z52_loader_profile_const = Z52_LOADER_PROFILE_VALUE;
 __attribute__((used, aligned(4)))
 const volatile uint32_t z52_loader_caps_const = Z52_LOADER_CAPS_VALUE;
 
-/* Probe timing (z52_gate_poll runs at ~140 Hz in LiveView on 0x41013668 only) */
-#define Z52_LOADER_START_TICKS          210u  /* ~1.5 s after boot (let stock card-init & UI settle) */
-#define Z52_LOADER_RETRY_TICKS          70u   /* retry every ~0.5 s */
-#define Z52_LOADER_TIMEOUT_TICKS        4200u /* ~30 s timeout */
-#define Z52_LOADER_NO_FILE_MAX_RETRIES  10u   /* ~5 s grace after mount (VFS lag / dual-slot race) */
-#define Z52_LOADER_READ_ERR_MAX_RETRIES 6u    /* ~3 s grace for transient card-busy read errors */
+/* Probe timing (z52_gate_poll runs at ~140 Hz in LiveView on 0x41013668 only).
+ * Physical SD slots probe immediately once both mount_gen[slot] is odd
+ * (fw_sd_mount_set_state(..., 4)) and FW_SD_SLOT_INIT_DONE_VA[slot] != 0
+ * (stock boot card-init lock released at 0x40878EA4). Tick 1 performs lazy RAM
+ * init only; tick 2+ (~7 ms) loads immediately when any volume is ready. */
+#define Z52_LOADER_MIN_BOOT_TICKS       2u    /* tick 1 = lazy init; tick 2+ = immediate ready-edge probe */
+#define Z52_LOADER_RETRY_TICKS          14u   /* retry transient NO_FILE / READ_ERR every ~0.1 s */
+#define Z52_LOADER_TIMEOUT_TICKS        4200u /* ~30 s timeout when no volume ever comes online */
+#define Z52_LOADER_NO_FILE_MAX_RETRIES  10u   /* ~1 s grace after mount (new mount_gen still re-triggers immediately) */
+#define Z52_LOADER_READ_ERR_MAX_RETRIES 15u   /* ~1.5 s grace for transient card-busy read errors */
+
+static inline void loader_dmb_ishst(void) {
+#if defined(__aarch64__)
+    __asm__ volatile("dmb ishst" ::: "memory");
+#else
+    __atomic_thread_fence(__ATOMIC_RELEASE);
+#endif
+}
 
 static inline z52_loader_ram_t *loader_ram(void) {
     return (z52_loader_ram_t *)(uintptr_t)Z52_RAM_LOADER_VA;
@@ -107,7 +119,7 @@ void z52_loader_sd_mount_trampoline(void *mount_obj, uint32_t new_state) {
             __atomic_store_n(&ram->mount_gen[slot], next_even, __ATOMIC_RELEASE);
             uint32_t mask = __atomic_load_n(&ram->mounted_mask, __ATOMIC_RELAXED) & ~(1u << slot);
             __atomic_store_n(&ram->mounted_mask, mask, __ATOMIC_RELEASE);
-            __asm__ volatile("dmb ishst" ::: "memory");
+            loader_dmb_ishst();
         }
     }
 
@@ -120,7 +132,7 @@ void z52_loader_sd_mount_trampoline(void *mount_obj, uint32_t new_state) {
             __atomic_store_n(&ram->mount_gen[slot], next_odd, __ATOMIC_RELEASE);
             uint32_t mask = __atomic_load_n(&ram->mounted_mask, __ATOMIC_RELAXED) | (1u << slot);
             __atomic_store_n(&ram->mounted_mask, mask, __ATOMIC_RELEASE);
-            __asm__ volatile("dmb ishst" ::: "memory");
+            loader_dmb_ishst();
         }
     }
 }
@@ -133,14 +145,45 @@ uint32_t z52_loader_get_mount_gen(uint32_t slot) {
     return __atomic_load_n(&loader_ram()->mount_gen[slot], __ATOMIC_ACQUIRE);
 }
 
-/* IEEE 802.3 CRC32 (compact nibble-free bitwise loop: zero 1 KB LUT bloat in loader) */
+/* Pure-RO 8-bit IEEE 802.3 CRC32 table (1 KiB .rodata; ~8x faster than bitwise loop) */
+static const uint32_t k_loader_crc32_tbl[256] = {
+    0x00000000u, 0x77073096u, 0xee0e612cu, 0x990951bau, 0x076dc419u, 0x706af48fu, 0xe963a535u, 0x9e6495a3u,
+    0x0edb8832u, 0x79dcb8a4u, 0xe0d5e91eu, 0x97d2d988u, 0x09b64c2bu, 0x7eb17cbdu, 0xe7b82d07u, 0x90bf1d91u,
+    0x1db71064u, 0x6ab020f2u, 0xf3b97148u, 0x84be41deu, 0x1adad47du, 0x6ddde4ebu, 0xf4d4b551u, 0x83d385c7u,
+    0x136c9856u, 0x646ba8c0u, 0xfd62f97au, 0x8a65c9ecu, 0x14015c4fu, 0x63066cd9u, 0xfa0f3d63u, 0x8d080df5u,
+    0x3b6e20c8u, 0x4c69105eu, 0xd56041e4u, 0xa2677172u, 0x3c03e4d1u, 0x4b04d447u, 0xd20d85fdu, 0xa50ab56bu,
+    0x35b5a8fau, 0x42b2986cu, 0xdbbbc9d6u, 0xacbcf940u, 0x32d86ce3u, 0x45df5c75u, 0xdcd60dcfu, 0xabd13d59u,
+    0x26d930acu, 0x51de003au, 0xc8d75180u, 0xbfd06116u, 0x21b4f4b5u, 0x56b3c423u, 0xcfba9599u, 0xb8bda50fu,
+    0x2802b89eu, 0x5f058808u, 0xc60cd9b2u, 0xb10be924u, 0x2f6f7c87u, 0x58684c11u, 0xc1611dabu, 0xb6662d3du,
+    0x76dc4190u, 0x01db7106u, 0x98d220bcu, 0xefd5102au, 0x71b18589u, 0x06b6b51fu, 0x9fbfe4a5u, 0xe8b8d433u,
+    0x7807c9a2u, 0x0f00f934u, 0x9609a88eu, 0xe10e9818u, 0x7f6a0dbbu, 0x086d3d2du, 0x91646c97u, 0xe6635c01u,
+    0x6b6b51f4u, 0x1c6c6162u, 0x856530d8u, 0xf262004eu, 0x6c0695edu, 0x1b01a57bu, 0x8208f4c1u, 0xf50fc457u,
+    0x65b0d9c6u, 0x12b7e950u, 0x8bbeb8eau, 0xfcb9887cu, 0x62dd1ddfu, 0x15da2d49u, 0x8cd37cf3u, 0xfbd44c65u,
+    0x4db26158u, 0x3ab551ceu, 0xa3bc0074u, 0xd4bb30e2u, 0x4adfa541u, 0x3dd895d7u, 0xa4d1c46du, 0xd3d6f4fbu,
+    0x4369e96au, 0x346ed9fcu, 0xad678846u, 0xda60b8d0u, 0x44042d73u, 0x33031de5u, 0xaa0a4c5fu, 0xdd0d7cc9u,
+    0x5005713cu, 0x270241aau, 0xbe0b1010u, 0xc90c2086u, 0x5768b525u, 0x206f85b3u, 0xb966d409u, 0xce61e49fu,
+    0x5edef90eu, 0x29d9c998u, 0xb0d09822u, 0xc7d7a8b4u, 0x59b33d17u, 0x2eb40d81u, 0xb7bd5c3bu, 0xc0ba6cadu,
+    0xedb88320u, 0x9abfb3b6u, 0x03b6e20cu, 0x74b1d29au, 0xead54739u, 0x9dd277afu, 0x04db2615u, 0x73dc1683u,
+    0xe3630b12u, 0x94643b84u, 0x0d6d6a3eu, 0x7a6a5aa8u, 0xe40ecf0bu, 0x9309ff9du, 0x0a00ae27u, 0x7d079eb1u,
+    0xf00f9344u, 0x8708a3d2u, 0x1e01f268u, 0x6906c2feu, 0xf762575du, 0x806567cbu, 0x196c3671u, 0x6e6b06e7u,
+    0xfed41b76u, 0x89d32be0u, 0x10da7a5au, 0x67dd4accu, 0xf9b9df6fu, 0x8ebeeff9u, 0x17b7be43u, 0x60b08ed5u,
+    0xd6d6a3e8u, 0xa1d1937eu, 0x38d8c2c4u, 0x4fdff252u, 0xd1bb67f1u, 0xa6bc5767u, 0x3fb506ddu, 0x48b2364bu,
+    0xd80d2bdau, 0xaf0a1b4cu, 0x36034af6u, 0x41047a60u, 0xdf60efc3u, 0xa867df55u, 0x316e8eefu, 0x4669be79u,
+    0xcb61b38cu, 0xbc66831au, 0x256fd2a0u, 0x5268e236u, 0xcc0c7795u, 0xbb0b4703u, 0x220216b9u, 0x5505262fu,
+    0xc5ba3bbeu, 0xb2bd0b28u, 0x2bb45a92u, 0x5cb36a04u, 0xc2d7ffa7u, 0xb5d0cf31u, 0x2cd99e8bu, 0x5bdeae1du,
+    0x9b64c2b0u, 0xec63f226u, 0x756aa39cu, 0x026d930au, 0x9c0906a9u, 0xeb0e363fu, 0x72076785u, 0x05005713u,
+    0x95bf4a82u, 0xe2b87a14u, 0x7bb12baeu, 0x0cb61b38u, 0x92d28e9bu, 0xe5d5be0du, 0x7cdcefb7u, 0x0bdbdf21u,
+    0x86d3d2d4u, 0xf1d4e242u, 0x68ddb3f8u, 0x1fda836eu, 0x81be16cdu, 0xf6b9265bu, 0x6fb077e1u, 0x18b74777u,
+    0x88085ae6u, 0xff0f6a70u, 0x66063bcau, 0x11010b5cu, 0x8f659effu, 0xf862ae69u, 0x616bffd3u, 0x166ccf45u,
+    0xa00ae278u, 0xd70dd2eeu, 0x4e048354u, 0x3903b3c2u, 0xa7672661u, 0xd06016f7u, 0x4969474du, 0x3e6e77dbu,
+    0xaed16a4au, 0xd9d65adcu, 0x40df0b66u, 0x37d83bf0u, 0xa9bcae53u, 0xdebb9ec5u, 0x47b2cf7fu, 0x30b5ffe9u,
+    0xbdbdf21cu, 0xcabac28au, 0x53b39330u, 0x24b4a3a6u, 0xbad03605u, 0xcdd70693u, 0x54de5729u, 0x23d967bfu,
+    0xb3667a2eu, 0xc4614ab8u, 0x5d681b02u, 0x2a6f2b94u, 0xb40bbe37u, 0xc30c8ea1u, 0x5a05df1bu, 0x2d02ef8du,
+};
+
 static uint32_t crc32_update(uint32_t crc, const uint8_t *buf, uint32_t len) {
     for (uint32_t i = 0u; i < len; i++) {
-        crc ^= (uint32_t)buf[i];
-        for (uint32_t b = 0u; b < 8u; b++) {
-            uint32_t mask = -(crc & 1u);
-            crc = (crc >> 1) ^ (0xEDB88320u & mask);
-        }
+        crc = (crc >> 8u) ^ k_loader_crc32_tbl[(crc ^ (uint32_t)buf[i]) & 0xFFu];
     }
     return crc;
 }
@@ -151,6 +194,7 @@ static uint32_t crc32_update(uint32_t crc, const uint8_t *buf, uint32_t len) {
  *   Inner-Shareable I-cache invalidation across all 4 Cortex-A53 cores.
  */
 static void z52_sync_icache_alias(uintptr_t va_rw, uint32_t len) {
+#if defined(__aarch64__)
     uint64_t ctr = 0ULL;
     __asm__ volatile("mrs %0, ctr_el0" : "=r"(ctr));
     uintptr_t dline = (uintptr_t)4u << ((ctr >> 16) & 0xFu);
@@ -169,11 +213,16 @@ static void z52_sync_icache_alias(uintptr_t va_rw, uint32_t len) {
         "isb\n"
         ::: "memory"
     );
+#else
+    (void)va_rw;
+    (void)len;
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+#endif
 }
 
 static void loader_clear_registrations(z52_loader_ram_t *ram) {
     __atomic_store_n(&ram->st.loaded, 0u, __ATOMIC_RELEASE);
-    __asm__ volatile("dmb ishst" ::: "memory");
+    loader_dmb_ishst();
 
     ram->st.source           = Z52_LOADER_SRC_NONE;
     ram->st.patch_crc32      = 0u;
@@ -193,7 +242,7 @@ static void loader_clear_registrations(z52_loader_ram_t *ram) {
         ram->hooks[s][0] = NULL;
         ram->hooks[s][1] = NULL;
     }
-    __asm__ volatile("dmb ishst" ::: "memory");
+    loader_dmb_ishst();
 }
 
 /*
@@ -228,7 +277,7 @@ static void loader_init_ram_if_needed(z52_loader_ram_t *ram) {
     ram->patch_mount_gen   = 0u;
     ram->patch_drive       = 0u;
     ram->qsd_probe_gen     = 0u;
-    ram->reserved_tail     = 0u;
+    ram->next_probe_tick   = 0u;
 
     uint32_t lid  = z52_loader_id_const;
     uint32_t prof = z52_loader_profile_const;
@@ -269,7 +318,7 @@ static void loader_init_ram_if_needed(z52_loader_ram_t *ram) {
     ram->api.dcache_clean        = z52_fs_dcache_clean;
     ram->api.state_ram_va        = Z52_STATE_RAM_VA;
 
-    __asm__ volatile("dmb ishst" ::: "memory");
+    loader_dmb_ishst();
     ram->st.magic = Z52_LOADER_MAGIC;
 }
 
@@ -320,7 +369,7 @@ int z52_loader_register_tick(z52_tick_cb_t fn) {
         return -1;
     }
     ram->ticks[ram->st.tick_count] = fn;
-    __asm__ volatile("dmb ishst" ::: "memory");
+    loader_dmb_ishst();
     ram->st.tick_count++;
     return 0;
 }
@@ -339,7 +388,7 @@ int z52_loader_register_hook(uint32_t slot_id, uint32_t stage, z52_hook_cb_t fn)
         return -1;
     }
     ram->hooks[slot_id][stage] = fn;
-    __asm__ volatile("dmb ishst" ::: "memory");
+    loader_dmb_ishst();
     ram->st.hook_count++;
     return 0;
 }
@@ -432,7 +481,14 @@ static uint32_t loader_try_load_locked(z52_loader_ram_t *ram) {
         if ((g & 1u) == 0u) {
             continue;
         }
+        if (drv != 'Q' && !z52_fs_slot_init_done((drv == 'B') ? 1u : 0u)) {
+            continue;
+        }
         any_online = 1;
+        /* Prune cards without a Z52 directory in 1 RPC instead of 6 file_exists probes. */
+        if (!z52_fs_dir_exists_on_drive(drv, "Z52")) {
+            continue;
+        }
         if (loader_skip_requested_on_drive(drv)) {
             if (z52_fs_mount_gen(drv) != g) {
                 continue;
@@ -525,10 +581,20 @@ static uint32_t loader_try_load_locked(z52_loader_ram_t *ram) {
         return Z52_LOADER_ST_BAD_CRC;
     }
 
-    /* 5. Shift .text+.rodata down by 64 bytes so offset 0 lands at exact VA_RW (0x0A16300000) */
-    uint8_t *code_dst = (uint8_t *)code_rw;
-    for (uint32_t i = 0u; i < hdr.code_size; i++) {
-        code_dst[i] = code_dst[i + sizeof(z52_wl_header_t)];
+    /* 5. Shift .text+.rodata down by 64 bytes so offset 0 lands at exact VA_RW (0x0A16300000).
+     *    code_rw is 64 KiB aligned, sizeof(z52_wl_header_t) == 64 (8B aligned), and
+     *    validate_header() enforces (hdr.code_size & 3u) == 0u. Use volatile word ops
+     *    so freestanding clang never emits a libc memmove call. */
+    volatile uint64_t *dst64 = (volatile uint64_t *)code_rw;
+    const volatile uint64_t *src64 = (const volatile uint64_t *)(code_rw + sizeof(z52_wl_header_t));
+    uint32_t qwords = hdr.code_size >> 3u;
+    for (uint32_t i = 0u; i < qwords; i++) {
+        dst64[i] = src64[i];
+    }
+    if ((hdr.code_size & 4u) != 0u) {
+        uintptr_t tail_off = (uintptr_t)qwords << 3u;
+        *(volatile uint32_t *)(code_rw + tail_off) =
+            *(const volatile uint32_t *)(code_rw + sizeof(z52_wl_header_t) + tail_off);
     }
 
     /* 6. SMP D-cache clean + broadcast I-cache invalidate across all 4 Cortex-A53 cores */
@@ -557,7 +623,7 @@ static uint32_t loader_try_load_locked(z52_loader_ram_t *ram) {
     ram->patch_mount_gen     = locked_gen;
     ram->api.patch_drive     = (uint8_t)locked_drive;
     ram->api.patch_mount_gen = locked_gen;
-    __asm__ volatile("dmb ishst" ::: "memory");
+    loader_dmb_ishst();
 
     z52_wl_patch_init_fn entry_fn = (z52_wl_patch_init_fn)(uintptr_t)hdr.entry_va;
     int init_rc = entry_fn(&ram->api);
@@ -578,7 +644,7 @@ static uint32_t loader_try_load_locked(z52_loader_ram_t *ram) {
     ram->st.patch_size   = file_len;
     ram->st.feature_mask = hdr.feature_mask;
 
-    __asm__ volatile("dmb ishst" ::: "memory");
+    loader_dmb_ishst();
     __atomic_store_n(&ram->st.loaded, 1u, __ATOMIC_RELEASE);
     ram->st.last_status = Z52_LOADER_ST_OK;
     ram->st.done        = 1u;
@@ -590,11 +656,13 @@ static uint32_t loader_try_load_locked(z52_loader_ram_t *ram) {
             gst->state        = Z52_STATE_ARMED;
             gst->arm_source   = Z52_ARM_SRC_SD_FILE;
             gst->ever_armed   = 1u;
-            __asm__ volatile("dmb ishst" ::: "memory");
+            loader_dmb_ishst();
         }
     }
 
-    write_wl_log(locked_drive, locked_gen, Z52_LOADER_ST_OK, &hdr);
+    /* Omit synchronous SD WL.LOG write on success to avoid blocking the first tick and
+     * extra flash wear; failure paths still write Z52\WL.LOG and success status is visible
+     * in Firmware Version (0x2ED) and loader_state RAM. */
     return Z52_LOADER_ST_OK;
 }
 
@@ -618,45 +686,55 @@ void z52_loader_tick(void) {
     ram->st.probe_ticks++;
 
     uint32_t t = ram->st.probe_ticks;
-    if (t >= Z52_LOADER_START_TICKS && ((t - Z52_LOADER_START_TICKS) % Z52_LOADER_RETRY_TICKS) == 0u) {
+    if (t >= Z52_LOADER_MIN_BOOT_TICKS &&
+        __atomic_load_n(&ram->st.loaded, __ATOMIC_ACQUIRE) == 0u) {
         uint32_t g0 = z52_fs_mount_gen('A');
         uint32_t g1 = z52_fs_mount_gen('B');
         uint32_t gq = z52_fs_mount_gen('Q');
-        int any_online = (((g0 | g1 | gq) & 1u) != 0u);
-        int new_mount = (((g0 & 1u) != 0u && g0 != ram->last_probe_gen[0]) ||
-                         ((g1 & 1u) != 0u && g1 != ram->last_probe_gen[1]) ||
-                         ((gq & 1u) != 0u && gq != ram->qsd_probe_gen));
+        int a_ready = (((g0 & 1u) != 0u) && z52_fs_slot_init_done(0u));
+        int b_ready = (((g1 & 1u) != 0u) && z52_fs_slot_init_done(1u));
+        int q_ready = ((gq & 1u) != 0u);
+        int any_ready = (a_ready || b_ready || q_ready);
+        int new_mount = ((a_ready && g0 != ram->last_probe_gen[0]) ||
+                         (b_ready && g1 != ram->last_probe_gen[1]) ||
+                         (q_ready && gq != ram->qsd_probe_gen));
 
         if (ram->st.done == 0u) {
-            if (any_online) {
-                (void)z52_loader_try_load();
-                if (ram->st.done != 0u) {
-                    if ((g0 & 1u) != 0u) ram->last_probe_gen[0] = g0;
-                    if ((g1 & 1u) != 0u) ram->last_probe_gen[1] = g1;
-                    if ((gq & 1u) != 0u) ram->qsd_probe_gen     = gq;
+            if (any_ready && (new_mount || ram->next_probe_tick == 0u || t >= ram->next_probe_tick)) {
+                if (new_mount) {
+                    ram->no_file_retries  = 0u;
+                    ram->read_err_retries = 0u;
                 }
+                (void)z52_loader_try_load();
+                if (ram->st.last_status != Z52_LOADER_ST_IDLE) {
+                    if (a_ready) ram->last_probe_gen[0] = g0;
+                    if (b_ready) ram->last_probe_gen[1] = g1;
+                    if (q_ready) ram->qsd_probe_gen     = gq;
+                }
+                ram->next_probe_tick = (ram->st.done != 0u) ? 0u : (t + Z52_LOADER_RETRY_TICKS);
             }
             if (ram->st.done == 0u &&
                 ram->st.last_status == Z52_LOADER_ST_IDLE &&
                 t >= Z52_LOADER_TIMEOUT_TICKS) {
-                ram->st.last_status = Z52_LOADER_ST_NO_FILE;
-                ram->st.done = 1u;
+                ram->st.last_status  = Z52_LOADER_ST_NO_FILE;
+                ram->st.done         = 1u;
+                ram->next_probe_tick = 0u;
             }
-        } else if (ram->st.loaded == 0u &&
-                   new_mount &&
+        } else if (new_mount &&
                    (ram->st.last_status == Z52_LOADER_ST_IDLE ||
                     ram->st.last_status == Z52_LOADER_ST_NO_FILE ||
                     ram->st.last_status == Z52_LOADER_ST_READ_ERR)) {
-            /* New odd mount generation on A, B, or Q (async dual-slot mount or hot-swap): re-probe! */
+            /* New ready odd mount generation on A, B, or Q (dual-slot late mount or hot-swap): probe immediately! */
             ram->no_file_retries  = 0u;
             ram->read_err_retries = 0u;
             ram->st.done          = 0u;
             (void)z52_loader_try_load();
-            if (ram->st.done != 0u) {
-                if ((g0 & 1u) != 0u) ram->last_probe_gen[0] = g0;
-                if ((g1 & 1u) != 0u) ram->last_probe_gen[1] = g1;
-                if ((gq & 1u) != 0u) ram->qsd_probe_gen     = gq;
+            if (ram->st.last_status != Z52_LOADER_ST_IDLE) {
+                if (a_ready) ram->last_probe_gen[0] = g0;
+                if (b_ready) ram->last_probe_gen[1] = g1;
+                if (q_ready) ram->qsd_probe_gen     = gq;
             }
+            ram->next_probe_tick = (ram->st.done != 0u) ? 0u : (t + Z52_LOADER_RETRY_TICKS);
         }
     }
 

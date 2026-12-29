@@ -34,7 +34,7 @@ STOCK_MAIN_BI = ROOT / "local" / "unpacked_z52" / "eg2270_0120i0.bi"
 
 
 class TestPtpDebugArchitectureAndReleaseZeroDrift(unittest.TestCase):
-    """Verify release isolation (loader_id=0x23bca089, zero debug slots), Pure-RO, 5-dir runtime, and RAM budget."""
+    """Verify release isolation (loader_id=0x53f14b68, zero debug slots), Pure-RO, 5-dir runtime, and RAM budget."""
 
     def test_feature_metadata_and_runtime_dir_contract(self) -> None:
         self.assertIn("ptp_debug", REGISTRY)

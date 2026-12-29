@@ -947,8 +947,10 @@ class TestLoaderV3UnicornExecution(unittest.TestCase):
         test_ram, fake_r, expected_e = 0x0A16600000, 0x0A16601000, 0xDEADBEEF12345678
         extra_c = f"""
         uint32_t z52_fs_mount_gen(char d) {{ return (d == 'Q') ? 1u : 0u; }}
+        int z52_fs_slot_init_done(uint32_t s) {{ (void)s; return 1; }}
         int z52_fs_exists(const char *p) {{ (void)p; return 0; }}
         int z52_fs_exists_on_drive(char d, const char *p) {{ (void)d;(void)p; return 0; }}
+        int z52_fs_dir_exists_on_drive(char d, const char *p) {{ (void)p; return (d == 'Q') ? 1 : 0; }}
         int32_t z52_fs_read_file(const char *p, void *d, uint32_t m, uint32_t *o, char *dr) {{
             (void)p;(void)d;(void)m;(void)o;(void)dr; return -1;
         }}
@@ -1079,6 +1081,7 @@ class TestLoaderV3UnicornExecution(unittest.TestCase):
         mock_exists_va, mock_rrc_va = mock_sz_va + 4, mock_sz_va + 8
         extra_c = f"""
         uint32_t z52_fs_mount_gen(char d) {{ return (d == 'Q') ? 1u : 0u; }}
+        int z52_fs_slot_init_done(uint32_t s) {{ (void)s; return 1; }}
         int z52_fs_exists(const char *p) {{
             if (*(volatile uint32_t *)(uintptr_t){mock_exists_va:#x}ULL == 0u) return 0;
             return p[4]=='W' && p[5]=='L' && p[6]=='.' && p[7]=='P';
@@ -1086,6 +1089,10 @@ class TestLoaderV3UnicornExecution(unittest.TestCase):
         int z52_fs_exists_on_drive(char d, const char *p) {{
             if (d != 'Q') return 0;
             return z52_fs_exists(p);
+        }}
+        int z52_fs_dir_exists_on_drive(char d, const char *p) {{
+            (void)p;
+            return (d == 'Q') ? 1 : 0;
         }}
         int32_t z52_fs_read_file(const char *p, void *dst, uint32_t max_len, uint32_t *out_len, char *out_drive) {{
             (void)p;

@@ -132,8 +132,14 @@ int      z52_fs_is_mounted(void);
  */
 uint32_t z52_fs_mount_gen(char drive);
 
+/* Non-blocking check of stock boot card-init-complete flag for physical slot 0 ('A') or 1 ('B'). */
+int      z52_fs_slot_init_done(uint32_t slot);
+
 /* Strict single-drive existence check (never falls back across cards or to QSD). */
 int      z52_fs_exists_on_drive(char drive, const char *rel_path);
+
+/* Strict single-drive directory existence check (returns 1 for 'Q' virtual mailbox/VFS). */
+int      z52_fs_dir_exists_on_drive(char drive, const char *rel_dir);
 
 /* Returns 1 if file exists (strictly honours explicit A:/B:/Q: drive prefix; else QSD -> A -> B). */
 int      z52_fs_exists(const char *rel_path);

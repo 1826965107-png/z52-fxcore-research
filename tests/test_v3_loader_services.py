@@ -162,6 +162,7 @@ extern uint32_t g_rec_state;
 #define FW_FWVER_COLOR_WHITE     1u
 void fw_dcache_clean(const void *b, uint32_t l);
 void fw_dcache_inv(void *b, uint32_t l);
+void fw_save_settings(void);
 uint32_t fw_sd_slot_is_mounted(uint32_t slot, uint32_t flag, uint8_t *out);
 void fw_sd_mount_set_state(void *mount_obj, uint32_t new_state);
 int32_t fw_fs_file_exists(const char *path);
@@ -409,11 +410,19 @@ int main(void) {
     assert(strcmp(g_last_write_path, "B:\\Z52\\CFG0.BIN") == 0);
     assert(z52_fs_write_file_gen('B', genB, "A:\\Z52\\CFG0.BIN", "TEST", 4u) == Z52_FS_ERR_ARG);
 
-    /* mkdir / mkdir_p conflict & unmounted guard */
+    /* mkdir / mkdir_p conflict & unmounted guard + slot_init_done / dir_exists_on_drive */
+    assert(z52_fs_slot_init_done(0u) == 1 && z52_fs_slot_init_done(1u) == 1 && z52_fs_slot_init_done(2u) == 0);
+    assert(z52_fs_dir_exists_on_drive('Q', "Z52") == 1);
+    assert(z52_fs_dir_exists_on_drive('A', "Z52") == 1);
+    assert(z52_fs_dir_exists_on_drive('A', "B:\\Z52") == 0);
     assert(z52_fs_mkdir("A:\\Z52", 'Q') == Z52_FS_ERR_ARG);
     g_sd_mounted[0] = 0u;
+    assert(z52_fs_dir_exists_on_drive('A', "Z52") == 0);
     assert(z52_fs_mkdir("Z52", 'A') == Z52_FS_ERR_NOT_MOUNTED);
     assert(z52_fs_mkdir_p("A:\\Z52\\LIB", 'A') == Z52_FS_ERR_NOT_MOUNTED);
+    g_sd_init_done[0] = 0u;
+    assert(z52_fs_slot_init_done(0u) == 0);
+    g_sd_init_done[0] = 1u;
     g_sd_mounted[0] = 1u;
 
     /* 4. Version page 0x2ED [DBG] badge check */
@@ -452,6 +461,325 @@ int main(void) {
                 exe_name="host_test",
             )
             self.assertIn("V3_HOST_SERVICES_OK", run.stdout)
+
+    @unittest.skipUnless(shutil.which("clang"), "clang required")
+    def test_host_loader_fast_boot_ready_edge_crc_and_log_policy(self) -> None:
+        """Link real runtime/core/z52_loader.c + runtime/services/z52_fs.c natively on host to verify:
+          1. Tick 1 lazy init preserves mount_gen and emits zero SD I/O
+          2. Physical slot with mount_gen=1 but init_done=0 blocks probes (P-LDR-04)
+          3. Card without Z52 directory is pruned in 1 dir_exists RPC (0 file_exists)
+          4. Late B-slot mount preempts 14-tick retry backoff on the very next tick (<10 ticks total)
+          5. 256 KiB chunked read, 8-bit CRC32, 64-bit word shift + 4B tail, and real entry_fn execution
+          6. Success path writes zero Z52\\WL.LOG; failure path (BAD_CRC) still writes Z52\\WL.LOG once
+          7. Plain stock card converges to done=1, then hot-swap (gen=3) loads on a single tick
+        """
+        import binascii
+
+        cc = shutil.which("clang")
+        assert cc is not None
+        # 12-byte x86_64/arm64-length-4-mod-8 payload: returns 0 (xor eax,eax; ret; nops)
+        x86_code = bytes([0x90, 0x90, 0x90, 0x90, 0x31, 0xC0, 0xC3, 0x90, 0x90, 0x90, 0x90, 0x90])
+        crc_ok = binascii.crc32(x86_code) & 0xFFFFFFFF
+        with tempfile.TemporaryDirectory() as td:
+            td_p = prepare_target_gen_dir(Path(td))
+            mock_dir = td_p / "mock_ldr"
+            mock_dir.mkdir()
+            generate_loader_slots_header(mock_dir / "z52_loader_slots_gen.h")
+            (mock_dir / "z52_memory_map_gen.h").write_text(
+                r"""
+#ifndef Z52_MEMORY_MAP_GEN_H
+#define Z52_MEMORY_MAP_GEN_H
+#include <stdint.h>
+extern uint8_t g_state_ram[0x10000];
+extern uint8_t g_qsd_mb[0x1000];
+extern uint8_t g_qsd_vfs[0x1000];
+extern uint8_t g_sd_init_done[2];
+#define Z52_STATE_RAM_VA         ((uint64_t)(uintptr_t)&g_state_ram[0])
+#define Z52_STATE_RAM_SIZE       0x10000u
+#define Z52_RAM_LOADER_VA        ((uint64_t)(uintptr_t)&g_state_ram[0xF000])
+#define Z52_QEMU_STAGING_VA      ((uint64_t)(uintptr_t)&g_qsd_mb[0])
+#define Z52_QEMU_VFS_VA          ((uint64_t)(uintptr_t)&g_qsd_vfs[0])
+#define Z52_LUT_POOL_VA          ((uint64_t)(uintptr_t)&g_state_ram[0])
+#define Z52_LUT_POOL_SIZE        0x1000u
+#define Z52_WL_LOAD_VA           0x40900000u
+#define Z52_WL_CODE_MAX          0x00100000u
+#define Z52_WL_DATA_VA           0x0A16580000ULL
+#define Z52_WL_VA_TO_RW_OFFSET   0ULL
+#define FW_SD_SLOT_INIT_DONE_VA  ((uint64_t)(uintptr_t)&g_sd_init_done[0])
+#define FW_PERSIST_WORD_VA       ((uint64_t)(uintptr_t)&g_state_ram[0x100])
+#define FW_PERSIST_WORD2_VA      ((uint64_t)(uintptr_t)&g_state_ram[0x104])
+#define FW_DRAM_BASE             0x0ULL
+#define FW_DRAM_LIMIT            0xFFFFFFFFFFFFULL
+#define FW_IMG_DRAM_BASE         0x0ULL
+#define FW_IMG_DRAM_LIMIT        0xFFFFFFFFFFFFULL
+#define FW_SD_STATUS_OK          0x04320080u
+#define FW_FS_O_RDONLY           0x000u
+#define FW_FS_O_CREAT_WRONLY     0x101u
+#define FW_FS_O_REPLACE          0x301u
+#define FW_FS_ATTR_NONE          0x00u
+#define FW_FS_ATTR_ARCHIVE       0x20u
+#define FW_FS_STAT_BUF_SIZE      0x240u
+#define FW_FS_STAT_SIZE_LO_OFF   0x218u
+#define FW_FS_STAT_SIZE_HI_OFF   0x21Cu
+#endif
+""",
+                encoding="utf-8",
+            )
+            (mock_dir / "fw_api.h").write_text(
+                r"""
+#ifndef Z52_FW_API_H
+#define Z52_FW_API_H
+#include "z52_memory_map_gen.h"
+void fw_dcache_clean(const void *b, uint32_t l);
+void fw_dcache_inv(void *b, uint32_t l);
+void fw_save_settings(void);
+uint32_t fw_sd_slot_is_mounted(uint32_t slot, uint32_t flag, uint8_t *out);
+void fw_sd_mount_set_state(void *mount_obj, uint32_t new_state);
+int32_t fw_fs_file_exists(const char *path);
+int32_t fw_fs_stat(const char *path, void *buf);
+int32_t fw_fs_open(const char *path, uint32_t flags, uint32_t attr);
+int32_t fw_fs_read(int32_t fd, void *buf, uint32_t len, uint32_t *out);
+int32_t fw_fs_write(int32_t fd, const void *buf, uint32_t len, uint32_t *out);
+int32_t fw_fs_close(int32_t fd);
+int32_t fw_fs_mkdir(const char *p);
+int32_t fw_fs_dir_exists(const char *p);
+int32_t fw_fs_unlink(const char *p);
+int32_t fw_fs_enum_dir(const char *d, uint8_t a, int32_t (*cb)(const void *));
+#endif
+""",
+                encoding="utf-8",
+            )
+            harness_c = td_p / "host_loader_fast.c"
+            harness_c.write_text(
+                f"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include "fw_api.h"
+#include "z52_fs.h"
+#include "z52_gate.h"
+#include "z52_loader.h"
+#include "z52_osd.h"
+#include "z52_persist.h"
+
+uint8_t g_state_ram[0x10000];
+uint8_t g_qsd_mb[0x1000];
+uint8_t g_qsd_vfs[0x1000];
+uint8_t g_sd_init_done[2];
+static uint8_t g_sd_mounted[2];
+static int g_dir_z52[2];
+static int g_has_patch[2];
+static int g_has_skip[2];
+static uint32_t g_dir_calls[2];
+static uint32_t g_exists_calls[2];
+static uint32_t g_wl_log_writes;
+static uint32_t g_max_read_req;
+static uint8_t g_patch_file[0x50000];
+static uint32_t g_patch_file_len;
+static uint32_t g_read_off;
+
+void fw_dcache_clean(const void *b, uint32_t l) {{ (void)b; (void)l; }}
+void fw_dcache_inv(void *b, uint32_t l) {{ (void)b; (void)l; }}
+void fw_save_settings(void) {{}}
+uint32_t fw_sd_slot_is_mounted(uint32_t slot, uint32_t flag, uint8_t *out) {{
+    (void)flag;
+    if (slot < 2u) {{ *out = g_sd_mounted[slot]; return FW_SD_STATUS_OK; }}
+    return 1u;
+}}
+void fw_sd_mount_set_state(void *mount_obj, uint32_t new_state) {{
+    (void)mount_obj; (void)new_state;
+}}
+int32_t fw_fs_dir_exists(const char *path) {{
+    if (strcmp(path, "A:\\\\Z52") == 0) {{ g_dir_calls[0]++; return g_dir_z52[0] ? 0 : -1; }}
+    if (strcmp(path, "B:\\\\Z52") == 0) {{ g_dir_calls[1]++; return g_dir_z52[1] ? 0 : -1; }}
+    return -1;
+}}
+int32_t fw_fs_file_exists(const char *path) {{
+    int slot = (path[0] == 'B') ? 1 : 0;
+    g_exists_calls[slot]++;
+    if (strstr(path, "WL.SKIP")) return g_has_skip[slot] ? 0 : -1;
+    if (strstr(path, "WL.PATCH")) return g_has_patch[slot] ? 0 : -1;
+    return -1;
+}}
+int32_t fw_fs_stat(const char *path, void *buf) {{
+    if (fw_fs_file_exists(path) < 0) return -1;
+    uint8_t *b = (uint8_t *)buf;
+    memset(b, 0, FW_FS_STAT_BUF_SIZE);
+    b[FW_FS_STAT_SIZE_LO_OFF + 0] = (uint8_t)(g_patch_file_len & 0xFFu);
+    b[FW_FS_STAT_SIZE_LO_OFF + 1] = (uint8_t)((g_patch_file_len >> 8) & 0xFFu);
+    b[FW_FS_STAT_SIZE_LO_OFF + 2] = (uint8_t)((g_patch_file_len >> 16) & 0xFFu);
+    b[FW_FS_STAT_SIZE_LO_OFF + 3] = (uint8_t)((g_patch_file_len >> 24) & 0xFFu);
+    return 0;
+}}
+int32_t fw_fs_open(const char *path, uint32_t flags, uint32_t attr) {{
+    (void)attr;
+    if (flags == FW_FS_O_RDONLY) {{ g_read_off = 0u; return 10; }}
+    if (strstr(path, "WL.LOG")) {{ g_wl_log_writes++; return 20; }}
+    return -1;
+}}
+int32_t fw_fs_read(int32_t fd, void *buf, uint32_t len, uint32_t *out) {{
+    (void)fd;
+    if (len > g_max_read_req) g_max_read_req = len;
+    uint32_t rem = (g_read_off < g_patch_file_len) ? (g_patch_file_len - g_read_off) : 0u;
+    uint32_t take = (len < rem) ? len : rem;
+    memcpy(buf, g_patch_file + g_read_off, take);
+    g_read_off += take;
+    *out = take;
+    return 0;
+}}
+int32_t fw_fs_write(int32_t fd, const void *buf, uint32_t len, uint32_t *out) {{
+    (void)fd; (void)buf; *out = len; return 0;
+}}
+int32_t fw_fs_close(int32_t fd) {{ (void)fd; return 0; }}
+int32_t fw_fs_mkdir(const char *p) {{ (void)p; return 0; }}
+int32_t fw_fs_unlink(const char *p) {{ (void)p; return 0; }}
+int32_t fw_fs_enum_dir(const char *d, uint8_t a, int32_t (*cb)(const void *)) {{ (void)d;(void)a;(void)cb; return 0; }}
+uint32_t z52_persist_get_field(uint32_t s, uint32_t m, uint32_t d) {{ (void)s;(void)m; return d; }}
+void z52_persist_set_field(uint32_t s, uint32_t m, uint32_t v) {{ (void)s;(void)m;(void)v; }}
+int z52_osd_acquire(z52_osd_surface_t *o, uint32_t w, uint32_t h) {{ (void)o;(void)w;(void)h; return 0; }}
+void z52_osd_fill_box(const z52_osd_surface_t *s, uint32_t x, uint32_t y, uint32_t w, uint32_t h, z52_yuva_t f, z52_yuva_t b) {{ (void)s;(void)x;(void)y;(void)w;(void)h;(void)f;(void)b; }}
+void z52_osd_clear_rect(const z52_osd_surface_t *s, uint32_t x, uint32_t y, uint32_t w, uint32_t h) {{ (void)s;(void)x;(void)y;(void)w;(void)h; }}
+void z52_osd_draw_text_2x(const z52_osd_surface_t *s, uint32_t x, uint32_t y, const char *t, z52_yuva_t c) {{ (void)s;(void)x;(void)y;(void)t;(void)c; }}
+
+static void build_patch(uint32_t crc_val, uint32_t extra_nops) {{
+    static const uint8_t k_code[12] = {{ 0x90,0x90,0x90,0x90, 0x31,0xC0,0xC3,0x90, 0x90,0x90,0x90,0x90 }};
+    z52_wl_header_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic = Z52_WL_MAGIC;
+    hdr.abi_version = Z52_LOADER_ABI_VERSION;
+    hdr.loader_id = 0x12345678u;
+    hdr.flags = Z52_WL_FLAG_AUTO_ARM;
+    hdr.load_va = Z52_WL_LOAD_VA;
+    hdr.entry_va = Z52_WL_LOAD_VA;
+    hdr.data_va = Z52_WL_DATA_VA;
+    hdr.code_size = 12u + extra_nops;
+    hdr.crc32 = crc_val;
+    hdr.feature_mask = 0xFu;
+    memcpy(g_patch_file, &hdr, sizeof(hdr));
+    memcpy(g_patch_file + sizeof(hdr), k_code, 12u);
+    if (extra_nops > 0u) {{
+        memset(g_patch_file + sizeof(hdr) + 12u, 0x90, extra_nops);
+    }}
+    g_patch_file_len = (uint32_t)sizeof(hdr) + hdr.code_size;
+}}
+
+static void reset_env(void) {{
+    memset(g_state_ram, 0, sizeof(g_state_ram));
+    memset(g_qsd_mb, 0, sizeof(g_qsd_mb));
+    memset(g_qsd_vfs, 0, sizeof(g_qsd_vfs));
+    g_sd_init_done[0] = g_sd_init_done[1] = 0u;
+    g_sd_mounted[0] = g_sd_mounted[1] = 0u;
+    g_dir_z52[0] = g_dir_z52[1] = 0;
+    g_has_patch[0] = g_has_patch[1] = 0;
+    g_has_skip[0] = g_has_skip[1] = 0;
+    g_dir_calls[0] = g_dir_calls[1] = 0u;
+    g_exists_calls[0] = g_exists_calls[1] = 0u;
+    g_wl_log_writes = 0u;
+    g_max_read_req = 0u;
+}}
+
+int main(void) {{
+    void *code_mem = mmap((void *)(uintptr_t)Z52_WL_LOAD_VA, 0x100000u,
+                          PROT_READ | PROT_WRITE | PROT_EXEC,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    assert(code_mem == (void *)(uintptr_t)Z52_WL_LOAD_VA);
+
+    z52_loader_ram_t *ram = (z52_loader_ram_t *)(uintptr_t)Z52_RAM_LOADER_VA;
+    uint32_t objA = 0u, objB = 1u;
+
+    /* 1. P-LDR-04 init_done gate + Z52 dir prune on A + immediate late B-slot preemption + zero WL.LOG on OK */
+    reset_env();
+    build_patch({crc_ok:#010x}u, 0u);
+    g_sd_mounted[0] = 1u; g_sd_mounted[1] = 1u;
+    g_dir_z52[0] = 0; g_dir_z52[1] = 1; g_has_patch[1] = 1;
+    z52_loader_sd_mount_trampoline(&objA, 4u); /* mount_gen[0]=1, init_done[0]=0 */
+    for (int i = 0; i < 5; i++) z52_loader_tick();
+    assert(g_dir_calls[0] == 0u && g_exists_calls[0] == 0u && ram->st.loaded == 0u);
+    assert(z52_loader_get_mount_gen(0u) == 1u);
+
+    /* A completes init_done (no Z52 dir): pruned in 1 dir_exists, 0 file_exists; enters 14-tick backoff */
+    g_sd_init_done[0] = 1u;
+    z52_loader_tick(); /* tick 6 */
+    assert(g_dir_calls[0] == 1u && g_exists_calls[0] == 0u);
+    assert(ram->st.last_status == Z52_LOADER_ST_NO_FILE && ram->st.done == 0u);
+    z52_loader_tick(); /* tick 7: stays in backoff */
+    assert(g_dir_calls[0] == 1u);
+
+    /* B completes mount + init_done -> preempts backoff on the VERY NEXT tick (tick 8)! */
+    z52_loader_sd_mount_trampoline(&objB, 4u);
+    g_sd_init_done[1] = 1u;
+    z52_loader_tick(); /* tick 8 */
+    assert(ram->st.loaded == 1u && ram->st.done == 1u && ram->st.last_status == Z52_LOADER_ST_OK);
+    assert(ram->st.source == Z52_LOADER_SRC_SD_B && ram->st.probe_ticks == 8u);
+    assert(g_wl_log_writes == 0u);
+    assert(memcmp((void *)(uintptr_t)Z52_WL_LOAD_VA, g_patch_file + 64, 12u) == 0);
+
+    /* 2. Failure path (BAD_CRC) writes WL.LOG once, loads on tick 2, and leaves loaded=0 */
+    reset_env();
+    build_patch({crc_ok ^ 0xFF:#010x}u, 0u);
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 1; g_has_patch[0] = 1;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    z52_loader_tick(); /* tick 1: lazy init only */
+    assert(g_dir_calls[0] == 0u && ram->st.done == 0u);
+    z52_loader_tick(); /* tick 2: immediate probe -> BAD_CRC + WL.LOG */
+    assert(ram->st.loaded == 0u && ram->st.done == 1u && ram->st.last_status == Z52_LOADER_ST_BAD_CRC);
+    assert(g_wl_log_writes == 1u);
+
+    /* 3. Plain stock card converges to done=1, then hot-swap gen=3 loads on 1 tick + verifies 256 KiB read chunk */
+    reset_env();
+    /* Build >256 KiB file to verify Z52_FS_READ_CHUNK == 256 KiB */
+    uint32_t extra = 0x40000u; /* 256 KiB extra NOPs -> total code = 256 KiB + 12 B (mod 8 == 4) */
+    build_patch(0u, extra);
+    /* Compute expected CRC via a quick reference loop matching IEEE 802.3 */
+    uint32_t ref_crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0u; i < 12u + extra; i++) {{
+        ref_crc ^= (uint32_t)g_patch_file[64u + i];
+        for (int b = 0; b < 8; b++) ref_crc = (ref_crc >> 1) ^ (0xEDB88320u & -(ref_crc & 1u));
+    }}
+    ref_crc = ~ref_crc;
+    build_patch(ref_crc, extra);
+
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 0;
+    z52_loader_sd_mount_trampoline(&objA, 4u); /* gen=1 */
+    for (int i = 0; i < 150; i++) z52_loader_tick();
+    assert(ram->st.loaded == 0u && ram->st.done == 1u && ram->st.last_status == Z52_LOADER_ST_NO_FILE);
+    assert(g_dir_calls[0] == 10u && g_exists_calls[0] == 0u);
+
+    /* Hot-swap A -> gen=2 -> gen=3 with valid >256 KiB patch */
+    z52_loader_sd_mount_trampoline(&objA, 0u);
+    g_dir_z52[0] = 1; g_has_patch[0] = 1;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    z52_loader_tick(); /* single tick hot-swap load! */
+    assert(ram->st.loaded == 1u && ram->st.done == 1u && ram->st.last_status == Z52_LOADER_ST_OK);
+    assert(ram->st.source == Z52_LOADER_SRC_SD_A && g_wl_log_writes == 0u);
+    assert(g_max_read_req == 0x40000u); /* 256 KiB DMA read chunk verified! */
+
+    printf("V3_HOST_LOADER_FAST_OK\\n");
+    return 0;
+}}
+""",
+                encoding="utf-8",
+            )
+            run = compile_and_run_host_c(
+                self,
+                [
+                    ROOT / "runtime" / "core" / "z52_loader.c",
+                    ROOT / "runtime" / "services" / "z52_fs.c",
+                    harness_c,
+                ],
+                include_dirs=[mock_dir],
+                extra_flags=(
+                    "-Wall", "-Wextra", "-Werror",
+                    "-DZ52_LOADER_ID_VALUE=0x12345678u",
+                ),
+                work_dir=td_p,
+                include_fw=False,
+                compiler=cc,
+                exe_name="host_loader_fast",
+            )
+            self.assertIn("V3_HOST_LOADER_FAST_OK", run.stdout)
 
     @unittest.skipUnless(
         STOCK_MAIN_BI.is_file() and shutil.which("clang"),
@@ -538,8 +866,10 @@ class TestLoaderV3NestedAndMountGenUnicorn(unittest.TestCase):
 
 int z52_fs_is_mounted(void) {{ return 1; }}
 uint32_t z52_fs_mount_gen(char d) {{ return (d == 'A') ? z52_loader_get_mount_gen(0u) : (d == 'B') ? z52_loader_get_mount_gen(1u) : 0u; }}
+int z52_fs_slot_init_done(uint32_t s) {{ (void)s; return 1; }}
 int z52_fs_exists(const char *p) {{ (void)p; return 0; }}
 int z52_fs_exists_on_drive(char d, const char *p) {{ (void)d;(void)p; return 0; }}
+int z52_fs_dir_exists_on_drive(char d, const char *p) {{ (void)d;(void)p; return 0; }}
 int32_t z52_fs_read_file(const char *p, void *d, uint32_t m, uint32_t *o, char *dr) {{ (void)p;(void)d;(void)m;(void)o;(void)dr; return -1; }}
 int32_t z52_fs_read_file_gen(char d, uint32_t g, const char *p, void *dst, uint32_t m, uint32_t *o) {{ (void)d;(void)g;(void)p;(void)dst;(void)m;(void)o; return -1; }}
 int32_t z52_fs_write_file(const char *p, const void *s, uint32_t l, char d) {{ (void)p;(void)s;(void)l;(void)d; return 0; }}
