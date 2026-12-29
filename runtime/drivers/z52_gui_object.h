@@ -81,6 +81,9 @@ typedef struct z52_gui_stats {
     uint32_t quarantine_count;
 } z52_gui_stats_t;
 
+/* Native container/object draw_v2 callback signature */
+typedef uint32_t (*z52_gui_draw_fn_t)(void *obj, const int16_t *clip_xyxy, uint32_t (*pred)(void));
+
 /* Caller-owned mount control block (zero static writable globals; lives in caller's RAM) */
 typedef struct z52_gui_mount {
     uint32_t                 magic;
@@ -108,6 +111,7 @@ typedef struct z52_gui_mount {
     z52_gui_batch_consumer_t consumer;
     const z52_gui_container_ops_t *cops;       /* NULL => C1.20 native container ops */
     const z52_vg_ops_t      *vg_ops;           /* NULL => C1.20 synchronous GRAPHIC VG ops */
+    z52_gui_draw_fn_t        saved_container_draw; /* Saved native container->draw_v2 while mounted */
 } z52_gui_mount_t;
 
 /* Initialize caller-owned mount control block (idempotent if already initialized). */
@@ -133,6 +137,13 @@ int z52_gui_obj_mount(z52_gui_mount_t *m, z52_gui_handle_t handle);
 
 /* Stage 3: Update bounds & mark native GUI object dirty for next container draw pass. */
 int z52_gui_obj_notify_batch(z52_gui_mount_t *m, z52_gui_handle_t handle, const z52_vg_rect_t *bounds);
+
+/* Optional: Wrap native container->draw_v2 while mounted (bare-metal default backend only;
+ * automatically restored on revoke / remove_and_reclaim). Ensures native partial repaints
+ * (e.g. touchscreen focus moves) always re-composite the overlay on top of sibling rows. */
+void z52_gui_obj_install_container_draw_wrap(
+    z52_gui_mount_t *m, z52_gui_handle_t handle, z52_gui_draw_fn_t wrap_fn);
+z52_gui_draw_fn_t z52_gui_obj_saved_container_draw(const z52_gui_mount_t *m);
 
 /* Stage 4: Idempotent non-blocking revoke of draw admission (safe to call repeatedly). */
 int z52_gui_obj_revoke(z52_gui_mount_t *m, z52_gui_handle_t handle);

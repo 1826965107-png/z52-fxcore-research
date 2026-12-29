@@ -228,6 +228,49 @@ void z52_menu_refresh_all_texts(void) {
     }
 }
 
+static uint32_t utf8_display_units(const char *src) {
+    if (!src) return 0u;
+    uint32_t total = 0u;
+    const char *p = src;
+    while (*p != '\0') {
+        uint32_t cp = z52_ui_utf8_next(&p);
+        total += (cp >= 0x80u) ? 2u : 1u;
+    }
+    return total;
+}
+
+static void clamp_leaf_value_utf8(char *dst, uint32_t cap, const char *src, uint32_t max_units) {
+    if (!dst || cap == 0u) return;
+    if (!src) { dst[0] = '\0'; return; }
+    if (utf8_display_units(src) <= max_units) {
+        z52_ui_strlcpy(dst, src, cap);
+        return;
+    }
+    uint32_t lim = (max_units > 3u) ? (max_units - 3u) : max_units;
+    uint32_t units = 0u, out = 0u;
+    const char *p = src;
+    while (*p != '\0') {
+        const char *prev = p;
+        uint32_t cp = z52_ui_utf8_next(&p);
+        uint32_t w = (cp >= 0x80u) ? 2u : 1u;
+        uint32_t blen = (uint32_t)(p - prev);
+        if (units + w > lim || out + blen + 4u >= cap) break;
+        for (uint32_t k = 0u; k < blen; k++) dst[out++] = prev[k];
+        units += w;
+    }
+    if (max_units > 3u && out + 3u < cap) {
+        dst[out++] = '.'; dst[out++] = '.'; dst[out++] = '.';
+    }
+    dst[out] = '\0';
+}
+
+static void mark_list_container_dirty(void *window) {
+    void *container = fw_be_win_list_container(window);
+    if (container) {
+        (void)fw_gui_container_mark_dirty(container, 1u);
+    }
+}
+
 /* ---- Native GUI Overlay Object & Vector Draw Batch Lifecycle (Phase 3A-2, on-demand linked) ---- */
 
 #if defined(Z52_UI_MENU_USES_VG) && (Z52_UI_MENU_USES_VG != 0u)
@@ -261,6 +304,92 @@ static void menu_vg_batch_release(void *ctx, uint64_t token) {
     bh.slot = (uint32_t)(token & 0xFFFFFFFFULL);
     bh.gen  = (uint32_t)(token >> 32u);
     (void)z52_ui_mem_batch_release_read(mem, bh);
+}
+
+/* Lock-free native container->draw_v2 wrapper:
+ * Ensures any native partial repaint (e.g. touchscreen focus move, EVF/LCD switch)
+ * always re-composites our VG overlay on top of sibling row widgets, and rebuilds the
+ * VG draw batch using cached row rects if touch changed the native highlight cursor. */
+static uint32_t z52_menu_container_draw_wrap(
+    void *container, const int16_t *clip_xyxy, uint32_t (*pred)(void)) {
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    z52_gui_mount_t *gm = z52_ui_gui_mount();
+    z52_gui_draw_fn_t orig = z52_gui_obj_saved_container_draw(gm);
+
+    if (gm->magic == Z52_GUI_MOUNT_MAGIC &&
+        gm->state == Z52_GUI_ST_MOUNTED &&
+        gm->container == container &&
+        gm->draw_enabled &&
+        !gm->fault_latched &&
+        gm->native_obj) {
+        if (gm->window && r->gui_row_count > 0u) {
+            const uint8_t *w = (const uint8_t *)gm->window;
+            uint32_t native_cur = (uint32_t)*(const volatile uint16_t *)(w + 0x32u) +
+                                  (uint32_t)*(const volatile uint16_t *)(w + 0x58u);
+            if (native_cur != r->gui_last_cursor) {
+                z52_view_stack_t *vs = z52_ui_view_stack();
+                const z52_view_frame_t *top = z52_view_current(vs);
+                z52_ui_mem_t *mem = z52_ui_mem();
+                z52_ui_view_snapshot_t snap;
+                if (top && z52_ui_mem_is_valid(mem) &&
+                    z52_widget_build_top_snapshot(vs, r->active_lang, &snap) &&
+                    snap.get_row_control != NULL) {
+                    if (vs->edit.mode != Z52_VIEW_EDIT_NUMBER && native_cur < (uint32_t)snap.row_count) {
+                        vs->frames[vs->depth - 1u].row = (uint16_t)native_cur;
+                    }
+                    z52_ui_batch_handle_t bh = {0u, 0u};
+                    void *bptr = NULL;
+                    uint32_t bcap = 0u;
+                    if (z52_ui_mem_batch_begin_write(mem, &bh, &bptr, &bcap) == Z52_UI_MEM_OK) {
+                        r->gui_batch_seq++;
+                        if (r->gui_batch_seq == 0u) r->gui_batch_seq = 1u;
+                        z52_vg_builder_t builder;
+                        if (z52_vg_builder_begin(&builder, bptr, bcap, r->gui_batch_seq, r->gui_handle_gen, top->page_gen, NULL) == Z52_VG_OK) {
+                            z52_vg_rect_t union_bounds = { 0, 0, 0, 0 };
+                            int has_bounds = 0;
+                            uint32_t n = (uint32_t)r->gui_row_count;
+                            if (n > 9u) n = 9u;
+                            for (uint32_t i = 0u; i < n; i++) {
+                                z52_vg_rect_t rr = {
+                                    r->gui_row_rects[i][0], r->gui_row_rects[i][1],
+                                    r->gui_row_rects[i][2], r->gui_row_rects[i][3]
+                                };
+                                if (z52_vg_rect_is_empty(&rr)) continue;
+                                z52_ui_control_t ctrl;
+                                z52_mem_zero(&ctrl, sizeof(ctrl));
+                                if (snap.get_row_control(i, snap.row_cfg, &ctrl) && ctrl.kind != Z52_UI_CTRL_NONE) {
+                                    z52_ui_row_layout_t lay;
+                                    z52_ui_draw_compute_row_layout(&rr, ctrl.kind, snap.format_row_value != NULL, &lay);
+                                    if (!snap.all_disabled && i == native_cur) {
+                                        ctrl.flags |= Z52_UI_CTRL_F_FOCUSED;
+                                    }
+                                    (void)z52_ui_draw_emit_control(&builder, &lay.ctrl_rect, &ctrl);
+                                    z52_vg_rect_union(&union_bounds, &has_bounds, &lay.ctrl_rect);
+                                }
+                            }
+                            uint32_t used_b = 0u, needed_b = 0u;
+                            if (z52_vg_builder_finish(&builder, &used_b, &needed_b) == Z52_VG_OK) {
+                                if (z52_ui_mem_batch_publish(mem, bh, used_b, r->gui_batch_seq) == Z52_UI_MEM_OK) {
+                                    z52_gui_handle_t gh = { r->gui_handle_gen };
+                                    (void)z52_gui_obj_notify_batch(gm, gh, has_bounds ? &union_bounds : NULL);
+                                    r->gui_last_cursor = native_cur;
+                                }
+                            } else {
+                                (void)z52_ui_mem_batch_discard(mem, bh, needed_b);
+                            }
+                        } else {
+                            (void)z52_ui_mem_batch_discard(mem, bh, bcap + 1u);
+                        }
+                    }
+                }
+            }
+        }
+        /* Always mark overlay dirty so sibling row repaints never erase our VG controls */
+        fw_be_gui_obj_mark_dirty(gm->native_obj, 1u);
+        z52_mem_wmb();
+    }
+
+    return orig ? orig(container, clip_xyxy, pred) : 0u;
 }
 
 static void teardown_gui_overlay(int target_valid) {
@@ -351,6 +480,7 @@ static int ensure_gui_overlay_mounted(void *window, uint32_t page_id) {
     }
     r->gui_obj_handle = obj_h;
     r->gui_handle_gen = gh.mount_gen;
+    z52_gui_obj_install_container_draw_wrap(gm, gh, z52_menu_container_draw_wrap);
     return 1;
 }
 
@@ -365,13 +495,6 @@ static void reset_gui_fault_for_new_page(void) {
     z52_gui_mount_t *gm = z52_ui_gui_mount();
     if (gm->magic == Z52_GUI_MOUNT_MAGIC && gm->state == Z52_GUI_ST_UNMOUNTED) {
         gm->fault_latched = 0u;
-    }
-}
-
-static void mark_list_container_dirty(void *window) {
-    void *container = fw_be_win_list_container(window);
-    if (container) {
-        (void)fw_gui_container_mark_dirty(container, 1u);
     }
 }
 
@@ -468,13 +591,24 @@ static void sync_leaf_layout_and_vg(
     z52_vg_rect_t union_bounds = { 0, 0, 0, 0 };
     int has_bounds = 0;
     uint32_t lang = r->active_lang;
+    r->gui_row_count = (visible <= 9u) ? (uint8_t)visible : 9u;
+    r->gui_last_cursor = cursor;
 
     for (uint32_t i = 0u; i < visible; i++) {
         void *row_w = fw_widget_find(entry->opt_item_base + i, (uint8_t *)window + 0x18);
-        if (!row_w) continue;
+        if (!row_w) {
+            if (i < 9u) {
+                r->gui_row_rects[i][0] = r->gui_row_rects[i][1] = 0;
+                r->gui_row_rects[i][2] = r->gui_row_rects[i][3] = 0;
+            }
+            continue;
+        }
 
         int16_t raw_rr[4] = {0, 0, 0, 0};
         fw_be_widget_get_rect(row_w, raw_rr);
+        if (i < 9u) {
+            for (uint32_t k = 0u; k < 4u; k++) r->gui_row_rects[i][k] = raw_rr[k];
+        }
         z52_vg_rect_t row_rect = { raw_rr[0], raw_rr[1], raw_rr[2], raw_rr[3] };
         if (z52_vg_rect_is_empty(&row_rect)) continue;
 
@@ -499,8 +633,22 @@ static void sync_leaf_layout_and_vg(
         void *val_w = fw_row_value(window, entry->opt_item_base + i, FW_MENU_VALUE_WIDGET);
         if (val_w) {
             if (show_val && !z52_vg_rect_is_empty(&lay.val_rect)) {
+                char clamped_val[48];
+                uint32_t max_u;
+                if (has_ctrl && ctrl.kind != Z52_UI_CTRL_SUBPAGE) {
+                    max_u = 12u;
+                } else {
+                    const char *left_lbl = snap->format_row
+                        ? snap->format_row(vs, top, i, lang, r->row_buf, sizeof(r->row_buf), snap->row_cfg)
+                        : "";
+                    uint32_t lbl_u = utf8_display_units(left_lbl);
+                    max_u = (29u > lbl_u + 1u) ? (29u - lbl_u) : 12u;
+                    if (max_u < 12u) max_u = 12u;
+                    if (max_u > 22u) max_u = 22u;
+                }
+                clamp_leaf_value_utf8(clamped_val, sizeof(clamped_val), val_txt, max_u);
                 uint32_t vslot = (uint32_t)entry->val_slot_base + i;
-                z52_menu_set_value(val_txt, vslot);
+                z52_menu_set_value(clamped_val, vslot);
                 int16_t cur_vr[4] = {0, 0, 0, 0};
                 fw_be_widget_get_rect(val_w, cur_vr);
                 int16_t new_vr[4] = {
@@ -586,9 +734,10 @@ __attribute__((noinline)) static void set_sub_descriptor_for(
     *(volatile uint64_t *)(uintptr_t)(page_va + 0x10ULL) = items;
     *(volatile uint64_t *)(uintptr_t)(page_va + 0x18ULL) = events;
     if (clean_hdr) {
+        int has_footer = (elements == (uint64_t)(uintptr_t)z52_menu_sub_elements_panel);
         *(volatile uint64_t *)(uintptr_t)(page_va + 0x20ULL) = FW_SUB_GEOM_CLEAN_20 | (uint64_t)count;
-        *(volatile uint64_t *)(uintptr_t)(page_va + 0x28ULL) = FW_SUB_GEOM_CLEAN_28;
-        *(volatile uint64_t *)(uintptr_t)(page_va + 0x30ULL) = FW_SUB_GEOM_CLEAN_30;
+        *(volatile uint64_t *)(uintptr_t)(page_va + 0x28ULL) = has_footer ? FW_SUB_GEOM_PANEL_28 : FW_SUB_GEOM_CLEAN_28;
+        *(volatile uint64_t *)(uintptr_t)(page_va + 0x30ULL) = has_footer ? FW_SUB_GEOM_PANEL_30 : FW_SUB_GEOM_CLEAN_30;
     } else {
         *(volatile uint16_t *)(uintptr_t)(page_va + 0x20ULL) = count;
     }
@@ -732,38 +881,6 @@ static uint64_t z52_menu_parent_refresh(
 
 /* ---- Unified ViewStack -> Native Sub-Page Renderer ---- */
 
-static uint32_t find_first_enabled_row(const z52_ui_view_snapshot_t *snap, uint32_t visible) {
-    if (!snap || visible == 0u || !snap->is_row_disabled) {
-        return 0u;
-    }
-    for (uint32_t i = 0u; i < visible; i++) {
-        if (!snap->is_row_disabled(i, snap->row_cfg)) {
-            return i;
-        }
-    }
-    return 0u;
-}
-
-static uint32_t step_enabled_row(
-    const z52_ui_view_snapshot_t *snap, uint32_t visible, uint32_t cur, int dir) {
-    if (!snap || visible <= 1u) {
-        return (visible > 0u && cur < visible) ? cur : 0u;
-    }
-    uint32_t base = (cur < visible) ? cur : 0u;
-    for (uint32_t step = 1u; step < visible; step++) {
-        uint32_t cand = (dir > 0)
-            ? ((base + step) % visible)
-            : ((base + visible - step) % visible);
-        if (!snap->is_row_disabled || !snap->is_row_disabled(cand, snap->row_cfg)) {
-            return cand;
-        }
-    }
-    if (!snap->is_row_disabled || !snap->is_row_disabled(base, snap->row_cfg)) {
-        return base;
-    }
-    return find_first_enabled_row(snap, visible);
-}
-
 static inline int entry_is_dynamic_rows(const z52_menu_entry_t *entry) {
     return entry->has_subtitle != 0u;
 }
@@ -790,7 +907,9 @@ static void render_view_snapshot(void *window, const z52_menu_entry_t *entry, co
         if (sub) {
             if (snap->subtitle && snap->subtitle[0] != '\0') {
                 if (entry->has_subtitle == 2u) {
-                    z52_menu_set_value(snap->subtitle, Z52_LIST_SUBTITLE);
+                    char clamped_sub[96];
+                    clamp_leaf_value_utf8(clamped_sub, sizeof(clamped_sub), snap->subtitle, 28u);
+                    z52_menu_set_value(clamped_sub, Z52_LIST_SUBTITLE);
                     fw_widget_set_align(sub, FW_WIDGET_ALIGN_RIGHT);
                 } else {
                     z52_menu_set_label(snap->subtitle, Z52_LIST_SUBTITLE);
@@ -836,12 +955,8 @@ static void render_view_snapshot(void *window, const z52_menu_entry_t *entry, co
     *(volatile uint16_t *)(uintptr_t)(page + 0x20u) = (uint16_t)visible;
     z52_mem_wmb();
 
-    /* 5. Cursor & optional checkmark (never leave focus on a disabled row when enabled rows exist) */
+    /* 5. Cursor & optional checkmark (allow focusing disabled rows cleanly; actions remain no-op) */
     uint32_t cursor = (visible > 0u && snap->cursor < visible) ? (uint32_t)snap->cursor : 0u;
-    if (visible > 0u && !snap->all_disabled && snap->is_row_disabled &&
-        snap->is_row_disabled(cursor, snap->row_cfg)) {
-        cursor = find_first_enabled_row(snap, visible);
-    }
     if (is_entry) {
         if (fw_entry_guard() != 1u) {
             uint64_t w = (uint64_t)(uintptr_t)window;
@@ -863,16 +978,26 @@ static void render_view_snapshot(void *window, const z52_menu_entry_t *entry, co
     }
 }
 
+/* Force consistent top-aligned row layout (y=0) for all row counts (including 1-2 row pages).
+ * Stock fw_menu_layout_rows (0x403b90f0) shifts row 0 down by +58px when window+0x30 <= 2,
+ * causing 2-row pages (and first entries inheriting a stale <=2 count) to jump vertically. */
+static void layout_rows_top_aligned(void *window) {
+    if (!window) return;
+    volatile uint16_t *cnt_p = (volatile uint16_t *)((uint8_t *)window + 0x30u);
+    uint16_t saved = *cnt_p;
+    if (saved <= 2u) {
+        *cnt_p = 3u;
+    }
+    fw_menu_layout_rows(window);
+    *cnt_p = saved;
+}
+
 static void redraw_active_subpage(void *window, const z52_menu_entry_t *entry, const z52_ui_view_snapshot_t *snap) {
     uint8_t *w = (uint8_t *)window;
     uint32_t old_row = (uint32_t)*(volatile uint16_t *)(w + 0x32) +
                        (uint32_t)*(volatile uint16_t *)(w + 0x58);
     uint32_t visible = (snap->row_count <= entry->capacity) ? (uint32_t)snap->row_count : entry->capacity;
     uint32_t cur = (visible > 0u && snap->cursor < visible) ? (uint32_t)snap->cursor : 0u;
-    if (visible > 0u && !snap->all_disabled && snap->is_row_disabled &&
-        snap->is_row_disabled(cur, snap->row_cfg)) {
-        cur = find_first_enabled_row(snap, visible);
-    }
     if (old_row < entry->capacity && (visible == 0u || old_row != cur)) {
         fw_menu_highlight(window, old_row, 0u);
     }
@@ -880,11 +1005,12 @@ static void redraw_active_subpage(void *window, const z52_menu_entry_t *entry, c
     if (visible > 0u) {
         fw_menu_highlight(window, cur, 1u);
     }
-    fw_menu_layout_rows(window);
+    layout_rows_top_aligned(window);
     sync_leaf_layout_and_vg(window, entry, snap, cur);
     fw_menu_layout_view(window);
     fw_menu_scroll_cursor(window);
     fw_menu_scrollbar(window);
+    mark_list_container_dirty(window);
     fw_menu_draw_list((uint8_t *)window + 0x18, fw_menu_list_predicate);
     fw_menu_present(fw_menu_frame_predicate, 3u, 7u);
 }
@@ -937,25 +1063,36 @@ static uint64_t z52_menu_sub_entry_domain(
     if (snap.get_row_control != NULL || snap.format_row_value != NULL) {
         uint32_t visible = (snap.row_count <= entry->capacity) ? (uint32_t)snap.row_count : entry->capacity;
         uint32_t cur = (visible > 0u && snap.cursor < visible) ? (uint32_t)snap.cursor : 0u;
-        if (visible > 0u && !snap.all_disabled && snap.is_row_disabled &&
-            snap.is_row_disabled(cur, snap.row_cfg)) {
-            cur = find_first_enabled_row(&snap, visible);
-        }
-        fw_menu_layout_rows(window);
+        layout_rows_top_aligned(window);
         reset_gui_fault_for_new_page();
         sync_leaf_layout_and_vg(window, entry, &snap, cur);
         fw_menu_layout_view(window);
+        fw_menu_scroll_cursor(window);
+        fw_menu_scrollbar(window);
+        mark_list_container_dirty(window);
         *(volatile uint64_t *)(uintptr_t)(k_sub_page_va[entry->sub_domain] + 0x00ULL) =
             FW_SUB_HDR_CLEAN_LIST | FW_SUB_HDR_SKIP_AUTO_LAYOUT;
         z52_mem_wmb();
-    } else if (entry->val_slot_count > 0u) {
-        uint32_t visible = (snap.row_count <= entry->capacity) ? (uint32_t)snap.row_count : entry->capacity;
-        for (uint32_t i = 0u; i < visible; i++) {
-            void *val_w = fw_row_value(window, entry->opt_item_base + i, FW_MENU_VALUE_WIDGET);
-            if (val_w) {
-                fw_widget_show(val_w, 0u);
+    } else {
+        if (entry->val_slot_count > 0u) {
+            uint32_t visible = (snap.row_count <= entry->capacity) ? (uint32_t)snap.row_count : entry->capacity;
+            for (uint32_t i = 0u; i < visible; i++) {
+                void *val_w = fw_row_value(window, entry->opt_item_base + i, FW_MENU_VALUE_WIDGET);
+                if (val_w) {
+                    fw_widget_show(val_w, 0u);
+                }
             }
         }
+        /* Keep 1-2 row non-VG pages (e.g. AssetManager home returning from 0x021 confirm)
+         * consistently top-aligned instead of letting stock fw_menu_layout_rows shift them +58px. */
+        layout_rows_top_aligned(window);
+        fw_menu_layout_view(window);
+        fw_menu_scroll_cursor(window);
+        fw_menu_scrollbar(window);
+        mark_list_container_dirty(window);
+        *(volatile uint64_t *)(uintptr_t)(k_sub_page_va[entry->sub_domain] + 0x00ULL) =
+            FW_SUB_HDR_CLEAN_LIST | FW_SUB_HDR_SKIP_AUTO_LAYOUT;
+        z52_mem_wmb();
     }
     return 0ULL;
 }
@@ -1223,15 +1360,6 @@ static void dispatch_subpage_fw_event(struct z52_nav *n, uint32_t fw_evt, int16_
         }
         z52_ui_view_snapshot_t snap;
         if (z52_widget_build_top_snapshot(vs, lang, &snap)) {
-            uint32_t vis = (snap.row_count <= entry->capacity) ? (uint32_t)snap.row_count : entry->capacity;
-            if (vis > 0u && !snap.all_disabled && snap.cursor < vis && snap.is_row_disabled &&
-                snap.is_row_disabled(snap.cursor, snap.row_cfg)) {
-                uint32_t fb = find_first_enabled_row(&snap, vis);
-                if (vs->depth > 0u) {
-                    vs->frames[vs->depth - 1u].row = (uint16_t)fb;
-                }
-                snap.cursor = (uint16_t)fb;
-            }
             redraw_active_subpage(n->window, entry, &snap);
         }
     }
@@ -1399,7 +1527,15 @@ static void z52_menu_panel_move(struct z52_nav *n, int dir) {
         return;
     }
     if (vs->edit.mode == Z52_VIEW_EDIT_NUMBER) {
-        /* Lock focus on the actively edited row until user presses OK or MENU/BACK */
+        /* Keep focus on the actively edited row; if touch moved highlight onto another row,
+         * snap highlight back to target_row so interaction can never deadlock. */
+        uint32_t target = (vs->edit.target_row < visible) ? (uint32_t)vs->edit.target_row : 0u;
+        if (cur != target) {
+            vs->frames[vs->depth - 1u].row = (uint16_t)target;
+            (void)z52_widget_build_top_snapshot(vs, z52_ui_ram()->active_lang, &snap);
+            snap.cursor = (uint16_t)target;
+            redraw_active_subpage(n->window, entry, &snap);
+        }
         return;
     }
     if (snap.all_disabled) {
@@ -1407,11 +1543,11 @@ static void z52_menu_panel_move(struct z52_nav *n, int dir) {
         dispatch_subpage_fw_event(n, (dir < 0) ? Z52_FW_EVT_UP : Z52_FW_EVT_DOWN, 0);
         return;
     }
-    uint32_t next = step_enabled_row(&snap, visible, cur, dir);
-    int cur_ok = (cur < visible) && (!snap.is_row_disabled || !snap.is_row_disabled(cur, snap.row_cfg));
-    if (next == cur && cur_ok) {
+    if (visible <= 1u) {
         return;
     }
+    uint32_t base = (cur < visible) ? cur : 0u;
+    uint32_t next = (dir > 0) ? ((base + 1u) % visible) : ((base + visible - 1u) % visible);
     vs->frames[vs->depth - 1u].row = (uint16_t)next;
     (void)z52_widget_build_top_snapshot(vs, z52_ui_ram()->active_lang, &snap);
     snap.cursor = (uint16_t)next;
@@ -1486,12 +1622,7 @@ static void z52_menu_panel_activate(struct z52_nav *n, uint32_t fw_evt) {
     }
     if (visible > 0u && row < visible && snap.is_row_disabled &&
         snap.is_row_disabled(row, snap.row_cfg)) {
-        /* Disabled row tapped or OK'd: surface disabled reason or snap highlight to nearest enabled row */
-        uint32_t fb = find_first_enabled_row(&snap, visible);
-        vs->frames[vs->depth - 1u].row = (uint16_t)fb;
-        (void)z52_widget_build_top_snapshot(vs, z52_ui_ram()->active_lang, &snap);
-        snap.cursor = (uint16_t)fb;
-        redraw_active_subpage(n->window, entry, &snap);
+        /* Disabled row: allow focus to stay cleanly on it, but ignore activation */
         return;
     }
     dispatch_subpage_fw_event(n, fw_evt, 0);

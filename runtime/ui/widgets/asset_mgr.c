@@ -47,7 +47,7 @@ static const z52_bilingual_text_t k_str_deleted_s    = { "已删除 ",          
 static const z52_bilingual_text_t k_str_cfm_del      = { "确认删除 ",        "Confirm delete " };
 static const z52_bilingual_text_t k_str_cfm_rep      = { "确认覆盖 ",        "Confirm replace " };
 static const z52_bilingual_text_t k_str_new_slot     = { "    + 新建",       "    + New" };
-static const z52_bilingual_text_t k_str_in_use_tag   = { " [使用中]",        " [In use]" };
+static const z52_bilingual_text_t k_str_in_use_tag   = { "使用中",           "In use" };
 static const z52_bilingual_text_t k_str_no_card      = { "未插入存储卡",     "No card mounted" };
 
 static const z52_widget_page_t k_am_files_page;
@@ -678,7 +678,7 @@ static void amw_options_build_snapshot(
     } else {
         out->title = z52_ui_tr(&k_str_select_file, lang);
     }
-    if (frame && frame->item_count <= 6u && am && am->has_picked_file) {
+    if (frame && am && am->has_picked_file) {
         z52_ui_file_picker_format_name(am->picked_file.display_name, r->subtitle_buf, sizeof(r->subtitle_buf));
         out->subtitle = r->subtitle_buf;
     } else {
@@ -891,6 +891,37 @@ static int amw_delete_slots_on_commit(
     return amw_slots_on_commit_common(frame, commit, cfg, 1);
 }
 
+static void amw_clamp_utf8_units(char *dst, uint32_t cap, const char *src, uint32_t max_units) {
+    if (!dst || cap == 0u) return;
+    if (!src) { dst[0] = '\0'; return; }
+    uint32_t total = 0u;
+    const char *p = src;
+    while (*p != '\0') {
+        uint32_t cp = z52_ui_utf8_next(&p);
+        total += (cp >= 0x80u) ? 2u : 1u;
+    }
+    if (total <= max_units) {
+        z52_ui_strlcpy(dst, src, cap);
+        return;
+    }
+    uint32_t lim = (max_units > 3u) ? (max_units - 3u) : max_units;
+    uint32_t units = 0u, out = 0u;
+    p = src;
+    while (*p != '\0') {
+        const char *prev = p;
+        uint32_t cp = z52_ui_utf8_next(&p);
+        uint32_t w = (cp >= 0x80u) ? 2u : 1u;
+        uint32_t blen = (uint32_t)(p - prev);
+        if (units + w > lim || out + blen + 4u >= cap) break;
+        for (uint32_t k = 0u; k < blen; k++) dst[out++] = prev[k];
+        units += w;
+    }
+    if (max_units > 3u && out + 3u < cap) {
+        dst[out++] = '.'; dst[out++] = '.'; dst[out++] = '.';
+    }
+    dst[out] = '\0';
+}
+
 static const char *amw_slots_format_row_common(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
     uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg, int deleting) {
@@ -916,14 +947,30 @@ static const char *amw_slots_format_row_common(
         z52_ui_strlcat(buf, z52_ui_tr(&k_str_new_slot, lang), cap);
     } else {
         char name[32] = {0};
+        char short_name[32] = {0};
         if (am->desc->get_slot_info) {
             am->desc->get_slot_info(slot, am->managed_drive, name, sizeof(name), NULL, NULL);
         }
-        z52_ui_strlcat(buf, "    ", cap);
-        z52_ui_strlcat(buf, name, cap);
-        if (amw_slot_is_in_use(am, slot)) {
-            z52_ui_strlcat(buf, z52_ui_tr(&k_str_in_use_tag, lang), cap);
-        }
+        amw_clamp_utf8_units(short_name, sizeof(short_name), name, 24u);
+        z52_ui_strlcat(buf, "  ", cap);
+        z52_ui_strlcat(buf, short_name, cap);
+    }
+    return buf;
+}
+
+static const char *amw_slots_format_row_value(
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
+    (void)frame;
+    (void)cfg;
+    if (!buf || cap == 0u) return "";
+    buf[0] = '\0';
+    const z52_am_home_inst_t *am = amw_find_home_inst(vs);
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    if (!am || row >= r->count) return "";
+    uint32_t slot = (uint32_t)r->slots[row];
+    if (amw_slot_is_in_use(am, slot)) {
+        z52_ui_strlcpy(buf, z52_ui_tr(&k_str_in_use_tag, lang), cap);
     }
     return buf;
 }
@@ -960,7 +1007,7 @@ static void amw_import_slots_build_snapshot(
         ? r->am_status
         : z52_ui_tr(&k_str_save_slot, lang);
 
-    if (frame && frame->item_count <= 6u && am && am->has_picked_file) {
+    if (frame && am && am->has_picked_file) {
         char dtag[24], fname[48];
         z52_ui_format_drive_tag(am->managed_drive, lang, dtag, sizeof(dtag));
         z52_ui_file_picker_format_name(am->picked_file.display_name, fname, sizeof(fname));
@@ -982,7 +1029,7 @@ static void amw_import_slots_build_snapshot(
     out->all_disabled     = all_dis ? 1u : 0u;
     out->format_row       = amw_import_slots_format_row;
     out->is_row_disabled  = amw_slots_row_disabled;
-    out->format_row_value = NULL;
+    out->format_row_value = amw_slots_format_row_value;
     out->get_row_control  = NULL;
     out->row_cfg          = cfg;
 }
@@ -1001,7 +1048,7 @@ static void amw_delete_slots_build_snapshot(
 
     if (all_dis && cnt > 0u) {
         out->subtitle = z52_ui_asset_error_text(Z52_ASSET_ERR_IN_USE, lang);
-    } else if (frame && frame->item_count <= 6u && am && am->managed_drive != '\0') {
+    } else if (frame && am && am->managed_drive != '\0') {
         z52_ui_format_drive_tag(am->managed_drive, lang, r->subtitle_buf, sizeof(r->subtitle_buf));
         out->subtitle = r->subtitle_buf;
     } else {
@@ -1016,7 +1063,7 @@ static void amw_delete_slots_build_snapshot(
     out->all_disabled     = all_dis ? 1u : 0u;
     out->format_row       = amw_delete_slots_format_row;
     out->is_row_disabled  = amw_slots_row_disabled;
-    out->format_row_value = NULL;
+    out->format_row_value = amw_slots_format_row_value;
     out->get_row_control  = NULL;
     out->row_cfg          = cfg;
 }

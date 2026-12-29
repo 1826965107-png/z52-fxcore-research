@@ -569,7 +569,7 @@ void z52_fp_build_snapshot_with_cfg(
         out->title = z52_ui_tr(&k_fp_select_file, lang);
     }
 
-    if (frame && frame->item_count <= 6u && inst && inst->magic == Z52_FP_INST_MAGIC) {
+    if (frame && inst && inst->magic == Z52_FP_INST_MAGIC) {
         z52_ui_file_picker_format_dir(
             inst->bound_drive, inst->root_dir, inst->sub_path,
             r->subtitle_buf, sizeof(r->subtitle_buf));

@@ -1297,7 +1297,9 @@ static void test_dual_card_asset_mgr_ui(void) {
     assert(vs->depth == 2u);
     assert(z52_widget_build_top_snapshot(vs, FW_LANG_ZH, &snap));
     assert(snap.is_row_disabled != NULL && snap.is_row_disabled(0u, snap.row_cfg) == 1u);
-    assert(strstr(snap.format_row(vs, z52_view_current(vs), 0u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "使用中") != NULL);
+    assert(strstr(snap.format_row(vs, z52_view_current(vs), 0u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "使用中") == NULL);
+    assert(snap.format_row_value != NULL);
+    assert(strstr(snap.format_row_value(vs, z52_view_current(vs), 0u, FW_LANG_ZH, buf, sizeof(buf), snap.row_cfg), "使用中") != NULL);
     /* Pressing OK on in-use row MUST NOT enter confirm and MUST NOT delete! */
     {
         z52_ui_action_t act;

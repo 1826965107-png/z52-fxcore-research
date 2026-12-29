@@ -40,6 +40,10 @@
 #define FW_SUB_GEOM_CLEAN_20      0x02C4003A004C0000ULL
 #define FW_SUB_GEOM_CLEAN_28      0x02C4003A004C01E0ULL
 #define FW_SUB_GEOM_CLEAN_30      0x00000000000001E0ULL
+/* Bottom-footer panel/asset-manager geometry: stop list viewport at y1=430 (0x1AE)
+ * so the scrolling list and scrollbar never overlap or clear the y=430..480 footer bar. */
+#define FW_SUB_GEOM_PANEL_28      0x02C4003A004C01AEULL
+#define FW_SUB_GEOM_PANEL_30      0x00000000000001AEULL
 #define FW_PROP_VIDEO_FILE_TYPE   0x06000F06u
 #define FW_PROP_TONE_H265_MP4     0x06000F3Du
 #define FW_PROP_TONE_H265_MOV     0x06000F3Eu

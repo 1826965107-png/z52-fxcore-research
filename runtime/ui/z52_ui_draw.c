@@ -17,7 +17,7 @@
 #define Z52_COL_TRACK_BG_FOCUSED    0xB89820FFu /* Warm muted track on yellow focus bar */
 #define Z52_COL_TRACK_BR_FOCUSED    0x3A3208FFu /* Dark olive border on yellow focus bar */
 
-#define Z52_COL_DIM_FILL            0x4C4C4CFFu /* Disabled / unfocused-while-editing fill */
+#define Z52_COL_DIM_FILL            0x6E6E6EFFu /* Disabled / unfocused-while-editing value fill */
 #define Z52_COL_DIM_BORDER          0x585858FFu /* Disabled border */
 #define Z52_COL_DIM_FOCUSED         0x6B5A18FFu /* Disabled element on yellow focus bar */
 
@@ -89,9 +89,9 @@ void z52_ui_draw_compute_row_layout(
     if (has_val_col) {
         int32_t val_gap = (ctrl_w == 0) ? 0 : ((ctrl_kind == Z52_UI_CTRL_SUBPAGE) ? 8 : ((rw >= 400) ? 12 : 6));
         int32_t vx1     = cx0 - val_gap;
-        int32_t max_vw  = (ctrl_kind == Z52_UI_CTRL_SUBPAGE || ctrl_w == 0) ? 260 : 220;
+        int32_t max_vw  = (ctrl_kind == Z52_UI_CTRL_SUBPAGE || ctrl_w == 0) ? 500 : 220;
         int32_t vx0     = vx1 - max_vw;
-        int32_t min_vx0 = (int32_t)row_rect->x0 + (rw / 3);
+        int32_t min_vx0 = (int32_t)row_rect->x0 + ((ctrl_kind == Z52_UI_CTRL_SUBPAGE || ctrl_w == 0) ? (rw / 4) : (rw / 3));
         if (vx0 < min_vx0) vx0 = min_vx0;
         if (vx0 < vx1) {
             out->val_rect.x0 = (int16_t)vx0;
@@ -209,14 +209,7 @@ static int emit_segments_or_radio(
 
     for (uint32_t i = 0u; i < cnt; i++) {
         int16_t sx = (int16_t)(start_x + (int32_t)i * (seg_w + gap));
-        int lit = 0;
-        if (!disabled) {
-            if (is_radio) {
-                lit = ((int32_t)i == ctrl->value);
-            } else {
-                lit = ((int32_t)i < ctrl->value);
-            }
-        }
+        int lit = is_radio ? ((int32_t)i == ctrl->value) : ((int32_t)i < ctrl->value);
         int rc;
         if (lit) {
             rc = z52_vg_builder_fill_rect(b, sx, by, (int16_t)seg_w, (int16_t)bh, radius, lit_col);
@@ -226,7 +219,9 @@ static int emit_segments_or_radio(
                 int16_t dw = 4, dh = 4;
                 int16_t dx = (int16_t)(sx + (seg_w - dw) / 2);
                 int16_t dy = (int16_t)(by + (bh - dh) / 2);
-                uint32_t dot_col = focused ? 0xF5D242FFu : 0x1A1A1AFFu;
+                uint32_t dot_col = disabled
+                    ? (focused ? Z52_COL_TRACK_BG_FOCUSED : Z52_COL_TRACK_BG_NORMAL)
+                    : (focused ? 0xF5D242FFu : 0x1A1A1AFFu);
                 rc = z52_vg_builder_fill_rect(b, dx, dy, dw, dh, 2u, dot_col);
                 if (rc != Z52_VG_OK) return rc;
             }
@@ -297,7 +292,7 @@ static int emit_slider(
             zero_cx = (int32_t)tx + (int32_t)tw / 2;
         }
         /* Directional fill ONLY when val != 0 (zero value => zero directional fill!) */
-        if (!disabled && val != 0) {
+        if (val != 0) {
             int32_t fx0 = (val > 0) ? zero_cx : thumb_cx;
             int32_t fx1 = (val > 0) ? thumb_cx : zero_cx;
             int32_t fw  = fx1 - fx0;
@@ -319,7 +314,7 @@ static int emit_slider(
         if (rc != Z52_VG_OK) return rc;
     } else {
         /* Unidirectional continuous fill from left edge to thumb */
-        if (!disabled && val > min_v) {
+        if (val > min_v) {
             int32_t fw = thumb_cx - (int32_t)tx;
             if (fw < 4) fw = 4;
             if (fw > (int32_t)tw) fw = (int32_t)tw;

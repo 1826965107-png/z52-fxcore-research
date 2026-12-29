@@ -67,21 +67,21 @@
 | Loader 逻辑槽 | 128 槽 | `release`: 62 槽（109+9 点）；`debug`: 78 槽（147+9 点） | 50–66 槽 | `sd_mount_state` 6 点为 0 槽被动服务；`debug` 含 `70..77`（`h265_opengate`）及 `78..79`（`pcnnp_af`） |
 | Loader 代码洞（`0x408D4000..0x408FFFFF`） | 180,224 B | `release`: 33,124 B；`debug`: 34,932 B | 145,292–147,100 B | `release` 常驻逐字节零漂移；`debug` 需匹配 `0x610d9399` `.bi` |
 | Loader 状态页（`+0xF000`） | 4,096 B | 2,480 B | 1,616 B | `st`/`ticks`/`hooks[128][2]`/`api`/`mount_gen` |
-| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 51,136 B；`debug`: 52,992 B | 0–1,856 B | 含按需 `w5_dec_cb`/`card_cfg`/`file_browse`/`asset_svc`（`debug` 自动溢出至 `patch_ext`）；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
+| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 50,880 B；`debug`: 52,992 B | 0–2,112 B | 含按需 `w5_dec_cb`/`card_cfg`/`file_browse`/`asset_svc`（`debug` 自动溢出至 `patch_ext`）；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
 | 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | 114,688 B | 0 B | `shutter_sound` 96 KiB + `live_photo` 16 KiB；顶 16 KiB（`0x0A1659C000`）为 UI 共享区（C7 物理删除 `dir_items[64]` 释放 5,632 B）与 ViewStack |
 | 补丁扩容 RAM（`0x0A16480000..0x0A1657FFFF`） | 1,024 KiB | `release`: 163,840 B（`ui_pool 64 KiB` + `shutter_work 96 KiB`）；`debug`: 271,616 B（+ `ptp_debug` / `observer` / 溢出槽）+ SD 512 KiB | 功能区 252–360 KiB | 有效代码上限 `1.5 MiB`（`1,572,864 B`），静态上限同步收紧至 `0x40A80000`，零常驻 Loader 修改 |
 | 共享 LUT 池（`0x0A165A0000..0x0A165DFFFF`） | 256 KiB | 192 KiB | 64 KiB | 照片 16 槽 + 拟合区 + 视频当前槽/暂存 + 临时区 |
-| SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 38 bit；`debug`: 41 bit | 11–14 bit | 均为 u8 宿主项，见[持久化](ARCHITECTURE.md#断电持久化) |
+| SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 46 bit；`debug`: 49 bit | 3–6 bit | 均为 u8 宿主项（含 C5 三类资产 3×2-bit 见证位），见[持久化](ARCHITECTURE.md#断电持久化) |
 
 | 模块 | `ram_bytes` | 逻辑槽 | SNOR 位 | 菜单入口 |
 | --- | ---: | --- | --- | --- |
 | `gate` | 1,600 | 17、53 | 管理四字 | 版本页 `0x2ED` |
 | `log` | 3,584 | 43（经 `png_service`） | W1 8–9 | 视频 `0x105 → 0x114` |
 | `false_color` | 64 | 经 `gate` | W1 0–1 | 视频 `0x105` 首屏 |
-| `log_lut` | 1,024 | 43（经 `png_service`）、44、63 | W4 5–9 | 视频 `0x105 → 0x114` |
+| `log_lut` | 1,024 | 43（经 `png_service`）、44、63 | W4 5–9；W1 4–5 | 视频 `0x105 → 0x114` |
 | `ui_zh` | 0 | — | — | — |
-| `shutter_sound` | 98,304 | — | W3 8–12 | 设定 `0x2D5 → 0x2D7` |
-| `photo_lut` | 1,024 | 3、4、7、9、12、13、43、49–52 | W4 0–4；W3 6–7 | 照片 `0x01A → 0x0BC` |
+| `shutter_sound` | 98,304 | — | W3 8–12；W2 5–6 | 设定 `0x2D5 → 0x2D7` |
+| `photo_lut` | 1,024 | 3、4、7、9、12、13、43、49–52 | W4 0–4；W3 6–7；W1 2–3 | 照片 `0x01A → 0x0BC` |
 | `photo_fx` | 256 | 0、1、17、53 | W3 0–5 | 照片 `0x01A → 0x0BC` |
 | `live_photo` | 16,384 | 10、14、15、21、22、23、34、43（经 `png_service`）、46、48、53 | W4 10–12；W2 0–1 | 照片 `0x01A` 子面板 |
 | `nraw_opengate` | 32,592 | 24 槽（含共享槽 37） | W1 6–7/10–11；W2 8–12 | 原生 `0x111`、`0x113` |

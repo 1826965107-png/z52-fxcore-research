@@ -779,10 +779,12 @@ int main(void) {
         """P1-2 regression: pushing a nested ListWidget (get_row_control==NULL, format_row_value!=NULL)
         on top of a VG Panel MUST unpublish the batch AND mark both native_obj and list container dirty."""
         src = (ROOT / "runtime" / "ui" / "z52_menu_kit.c").read_text(encoding="utf-8")
-        # Extract sync_leaf_layout_and_vg + mark_list_container_dirty directly from real source
-        start = src.index("static void mark_list_container_dirty")
-        end = src.index("#else\n\nstatic inline void teardown_gui_overlay")
-        snippet = src[start:end]
+        # Extract utf8_display_units/clamp_leaf_value_utf8/mark_list_container_dirty + sync_leaf_layout_and_vg
+        h_start = src.index("static uint32_t utf8_display_units")
+        h_end = src.index("/* ---- Native GUI Overlay Object")
+        s_start = src.index("static void sync_leaf_layout_and_vg(")
+        s_end = src.index("#else\n\nstatic inline void teardown_gui_overlay")
+        snippet = src[h_start:h_end] + "\n" + src[s_start:s_end]
 
         harness = r"""
 #include <assert.h>

@@ -214,7 +214,8 @@ LUT 池 `0x0A165A0000..0x0A165DFFFF`：照片槽 `01–16` 位于 `0x0A165A0000.
 | 载荷位域 | 宏前缀 | 归属功能 | 取值说明 |
 | --- | --- | --- | --- |
 | `0..1` | `Z52_PERSIST_FC_*` | `false_color` | `0=OFF, 1=ARRI IRE, 2=SmallHD` |
-| `2..5` | *（预留）* | — | 空闲 4 bit |
+| `2..3` | `Z52_PERSIST_PHOTO_WITNESS_*` | `photo_lut` | 2-bit 滚动见证位（与卡配 `CFG0/CFG1` 交叉校验防跨卡旧记录误套用） |
+| `4..5` | `Z52_PERSIST_LOG_WITNESS_*` | `log_lut` | 2-bit 滚动见证位（与卡配 `CFG0/CFG1` 交叉校验防跨卡旧记录误套用） |
 | `6..7` | `Z52_PERSIST_NRAW_TIER_*` | `nraw_opengate` | `0=Normal 1.5, 1=Basic 1.0, 2=Low 0.8, 3=Fine 2.0` |
 | `8..9` | `Z52_PERSIST_LOG_*` | `log` | `0=N-Log, 1=S-Log3, 2=Log3G10` |
 | `10..11` | `Z52_PERSIST_OPENGATE_*` | `nraw_opengate` | `0=4K 16:9, 1=4K 3:2 OG, 2=6K 16:9, 3=6K 3:2 OG` |
@@ -228,7 +229,8 @@ LUT 池 `0x0A165A0000..0x0A165DFFFF`：照片槽 `01–16` 位于 `0x0A165A0000.
 | `1` | *（空闲）* | — | 空闲 1 bit（已退役 `live_photo.shutter_mute_off`，`0x0803`） |
 | `2` | `h265_opengate.mode` | `h265_opengate` (`debug`) | `0=OFF (16:9 UHD), 1=3840×2560 3:2` |
 | `3..4` | `pcnnp_af.mode` | `pcnnp_af` (`debug`) | `0=标准, 1=高敏, 2=防误, 3=SD 只读校验（标准阈值）`，开机恢复选项不会触发扫描 |
-| `5..7` | *（空闲）* | — | 空闲 3 bit |
+| `5..6` | `Z52_PERSIST2_SHUTTER_WITNESS_*` | `shutter_sound` | 2-bit 滚动见证位（与卡配 `CFG0/CFG1` 交叉校验防跨卡旧记录误套用） |
+| `7` | *（空闲）* | — | 空闲 1 bit |
 | `8..12` | `Z52_PERSIST2_NRAW_*` | `nraw_opengate` | 写盘副本中 8–9 为画幅，10–11 为 30/25/24p 索引 0/1/2，12 为有效位 |
 
 ### Word 3：设置项 `0x0F2C`（`FW_PERSIST_WORD3_VA = 0x0A03EA23F8`）

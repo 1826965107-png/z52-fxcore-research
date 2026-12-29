@@ -141,6 +141,10 @@ typedef struct z52_ui_shared_ram {
     z52_ui_obj_handle_t gui_obj_handle;
     uint32_t            gui_handle_gen;
     uint32_t            gui_batch_seq;
+    uint32_t            gui_last_cursor;
+    uint8_t             gui_row_count;
+    uint8_t             _gui_pad[3];
+    int16_t             gui_row_rects[9][4];
     /* 192 B 8-byte-aligned backing for z52_gui_mount_t (owned exclusively by z52_menu_kit.c) */
     uint64_t            gui_mount_storage[24];
     z52_ui_confirm_ctx_t confirm;

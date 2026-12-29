@@ -306,6 +306,45 @@ int z52_gui_obj_notify_batch(z52_gui_mount_t *m, z52_gui_handle_t handle, const 
     return Z52_GUI_OK;
 }
 
+static void restore_container_draw_if_wrapped(z52_gui_mount_t *m, int target_valid) {
+    if (!m || !m->saved_container_draw) return;
+#if FW_BE_BARE_METAL
+    if (target_valid && m->cops == NULL && m->container != NULL) {
+        fw_be_gui_obj_set_draw_cb(m->container, (fw_be_gui_draw_fn_t)m->saved_container_draw);
+        z52_mem_wmb();
+    }
+#else
+    (void)target_valid;
+#endif
+    m->saved_container_draw = NULL;
+}
+
+void z52_gui_obj_install_container_draw_wrap(
+    z52_gui_mount_t *m, z52_gui_handle_t handle, z52_gui_draw_fn_t wrap_fn) {
+    if (!handle_matches(m, handle) || m->state != Z52_GUI_ST_MOUNTED || !wrap_fn) {
+        return;
+    }
+#if FW_BE_BARE_METAL
+    if (m->cops != NULL || !m->container || m->saved_container_draw != NULL) {
+        return;
+    }
+    z52_gui_draw_fn_t cur = *(const volatile z52_gui_draw_fn_t *)((const uint8_t *)m->container + FW_GUI_OBJ_DRAW_V2_OFF);
+    if (cur && cur != wrap_fn) {
+        m->saved_container_draw = cur;
+        z52_mem_wmb();
+        fw_be_gui_obj_set_draw_cb(m->container, (fw_be_gui_draw_fn_t)wrap_fn);
+        z52_mem_wmb();
+    }
+#else
+    (void)wrap_fn;
+#endif
+}
+
+z52_gui_draw_fn_t z52_gui_obj_saved_container_draw(const z52_gui_mount_t *m) {
+    if (!m || m->magic != Z52_GUI_MOUNT_MAGIC) return NULL;
+    return m->saved_container_draw;
+}
+
 int z52_gui_obj_revoke(z52_gui_mount_t *m, z52_gui_handle_t handle) {
     if (!handle_matches(m, handle)) return Z52_GUI_ERR_STALE;
     if (m->state == Z52_GUI_ST_UNMOUNTED) return Z52_GUI_OK;
@@ -333,6 +372,7 @@ int z52_gui_obj_remove_and_reclaim(z52_gui_mount_t *m, z52_gui_handle_t handle, 
     if (m->native_obj) {
         fw_be_gui_obj_mark_dirty(m->native_obj, 0u);
     }
+    restore_container_draw_if_wrapped(m, target_valid);
     z52_mem_wmb();
 
     /* Never remove or free while a draw callback is still executing */
