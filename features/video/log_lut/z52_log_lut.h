@@ -96,6 +96,10 @@ typedef struct z52_log_lut_state {
     uint8_t  active_cid[16];                                           /* +0x37C..+0x38B */
     uint32_t active_payload_crc;                                       /* +0x38C: active user slot va_crc32 */
     char     active_short[Z52_LOG_LUT_SHORT_CAP];                      /* +0x390..+0x397: active label isolated from scan */
+    /* Phase 3C unified panel & pending/active recovery separation (+0x398..+0x3B7; total 952 B <= 1024 B) */
+    char     active_name[Z52_LOG_LUT_NAME_CAP];                        /* +0x398..+0x3AF: active slot full name isolated from scan */
+    uint32_t pending_slot;                                             /* +0x3B0: persisted user slot awaiting recovery (isolated from active mode) */
+    int32_t  last_select_err;                                          /* +0x3B4: last explicit slot selection error code */
 } z52_log_lut_state_t;
 
 _Static_assert(sizeof(z52_log_lut_state_t) <= 1024u, "z52_log_lut_state_t must fit in 1024 B");
@@ -115,10 +119,13 @@ static inline volatile z52_log_lut_state_t *z52_log_lut_state(void) {
 
 void        z52_log_lut_tick(void);
 uint32_t    z52_log_lut_menu_get(void);
-int         z52_log_lut_menu_pick(uint32_t row);
 void        z52_log_lut_menu_open(void);
 const char *z52_log_lut_menu_option_label(uint32_t row);
 const char *z52_log_lut_menu_short_label(uint32_t idx);
+const char *z52_log_lut_select_subtitle(uint32_t lang, char *buf, uint32_t cap);
+const char *z52_log_lut_panel_current_label(uint32_t lang, char *buf, uint32_t cap);
+int         z52_log_lut_pick_slot(uint32_t slot);
+int         z52_log_lut_select_slot(uint32_t row);
 
 void        z52_log_lut_select_png(const z52_png_select_req_t *req, z52_png_select_res_t *res);
 void        z52_log_lut_assist_vis_set_before(uint64_t *regs);

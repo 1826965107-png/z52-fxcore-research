@@ -826,7 +826,7 @@ static void test_info_viewer_widget(void) {
     assert(z52_view_push(vs, &k_fp_a_bind, 0u) == Z52_VIEW_OK);
     assert(z52_view_current(vs)->item_count == 2u && strcmp(g_last_list_dir, "IMPORT\\PHOTO") == 0);
     assert(z52_view_pop(vs) == Z52_VIEW_OK);
-    /* Now open different FilePicker B while r->am_file_count is still 2 from A -> MUST rescan PCNNP! */
+    /* Now open different FilePicker B after popping A -> MUST scan PCNNP fresh in page_arena! */
     assert(z52_view_push(vs, &k_fp_b_bind, 0u) == Z52_VIEW_OK);
     assert(strcmp(g_last_list_dir, "Z52\\PCNNP") == 0);
     assert(z52_view_current(vs)->item_count == 2u); /* fixed_first_item + 1 .pcn file */

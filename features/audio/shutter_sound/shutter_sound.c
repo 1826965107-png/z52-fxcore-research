@@ -18,9 +18,20 @@ static uint64_t z52_shutter_pcm_buf_va(volatile const z52_shutter_sound_ram_t *r
     return (uint64_t)(uintptr_t)&ram->custom_pcm[0];
 }
 
+static void copy_str_vol(volatile char *dst, uint32_t cap, const char *src) {
+    uint32_t i = 0u;
+    if (src) {
+        while (i + 1u < cap && src[i] != '\0') {
+            dst[i] = src[i];
+            i++;
+        }
+    }
+    while (i < cap) dst[i++] = '\0';
+}
+
 static void z52_shutter_sound_init_if_needed(volatile z52_shutter_sound_ram_t *ram) {
     volatile z52_shutter_sound_state_t *st = &ram->state;
-    if (st->magic == Z52_SHUTTER_MAGIC) {
+    if (st->magic == Z52_SHUTTER_MAGIC && st->version == Z52_SHUTTER_VERSION) {
         return;
     }
     st->version             = Z52_SHUTTER_VERSION;
@@ -34,7 +45,7 @@ static void z52_shutter_sound_init_if_needed(volatile z52_shutter_sound_ram_t *r
     st->slots_backed_up     = 0u;
     st->slots_redirected    = 0u;
     st->verify_div          = 0u;
-    ram->saved_ctrl.valid   = 0u;
+    ram->saved_ctrl.valid        = 0u;
     ram->saved_ctrl.shutter_en   = 0u;
     ram->saved_ctrl.shutter_type = 0u;
     ram->saved_ctrl.shutter_vol  = 0u;
@@ -43,6 +54,11 @@ static void z52_shutter_sound_init_if_needed(volatile z52_shutter_sound_ram_t *r
         ram->orig_slots[i].byte_len = 0u;
         ram->orig_slots[i].reserved = 0u;
     }
+    ram->pending_slot      = Z52_SHUTTER_MODE_STOCK;
+    ram->rescan_req        = 0u;
+    ram->last_select_err   = Z52_ASSET_OK;
+    ram->active_file_size  = 0u;
+    copy_str_vol(ram->active_name, 24u, "");
     ram->wav_scanned       = 0u;
     ram->wav_loaded_slot   = 0u;
     ram->active_pcm_bytes  = 0u;
@@ -55,14 +71,14 @@ static void z52_shutter_sound_init_if_needed(volatile z52_shutter_sound_ram_t *r
     ram->active_full_crc   = 0u;
     ram->snor_witness      = 0u;
     for (uint32_t i = 0u; i < 16u; i++) ram->active_cid[i] = 0u;
-    for (uint32_t i = 0u; i < 8u; i++)  ram->active_short[i] = '\0';
+    copy_str_vol(ram->active_short, 8u, "");
     for (uint32_t i = 0u; i < Z52_SHUTTER_WAV_SLOTS; i++) {
         ram->wav_slots[i].present    = 0u;
         ram->wav_slots[i].drive      = 0u;
         ram->wav_slots[i].full_crc32 = 0u;
         ram->wav_slots[i].file_size  = 0u;
-        ram->wav_slots[i].name[0]       = '\0';
-        ram->wav_slots[i].short_name[0] = '\0';
+        copy_str_vol(ram->wav_slots[i].name, 24u, "");
+        copy_str_vol(ram->wav_slots[i].short_name, 8u, "");
     }
     z52_mem_wmb();
     st->magic = Z52_SHUTTER_MAGIC;
@@ -73,7 +89,7 @@ static void z52_shutter_sound_init_if_needed(volatile z52_shutter_sound_ram_t *r
 static int shutter_is_slot_in_use_cb(uint32_t slot, char drive, void *feat_ctx) {
     (void)feat_ctx;
     volatile z52_shutter_sound_ram_t *ram = z52_shutter_sound_ram();
-    if (ram->state.magic != Z52_SHUTTER_MAGIC) return 0;
+    if (ram->state.magic != Z52_SHUTTER_MAGIC || ram->state.version != Z52_SHUTTER_VERSION) return 0;
     char d = z52_browse_norm_drive(drive);
     if (d == '\0') return 0;
     return ((ram->state.mode == slot || ram->state.applied_mode == slot) &&
@@ -128,6 +144,9 @@ static int32_t shutter_validate_buf_cb(
     uint32_t pcm_bytes = 0u;
     int32_t rc = z52_zsm_validate_and_decode(buf, len, &hdr, &pcm_bytes);
     if (rc != Z52_ASSET_OK) return rc;
+    if (pcm_bytes < 4u || pcm_bytes > Z52_SHUTTER_PCM_BUF_BYTES || (pcm_bytes & 3u) != 0u) {
+        return Z52_ASSET_ERR_FORMAT;
+    }
     shutter_fill_meta(buf, len, &hdr, out_meta);
     return Z52_ASSET_OK;
 }
@@ -149,10 +168,11 @@ static const z52_asset_spec_t k_shutter_asset_spec = {
 
 static char shutter_pick_browse_drive(volatile z52_shutter_sound_ram_t *ram, uint32_t *out_gen) {
     if (out_gen) *out_gen = 0u;
-    /* Prefer active card when a verified WAV slot is active so selector matches active state */
+    /* Honor explicit user-selected management volume first (without altering active_drive),
+     * then fall back to active_drive, then first mounted drive. */
     char cand[2] = {
-        (ram->recovery_state == Z52_SHUTTER_REC_VERIFIED) ? (char)ram->active_drive : (char)ram->managed_drive,
-        (ram->recovery_state == Z52_SHUTTER_REC_VERIFIED) ? (char)ram->managed_drive : (char)ram->active_drive,
+        (char)ram->managed_drive,
+        (char)ram->active_drive,
     };
     for (uint32_t i = 0u; i < 2u; i++) {
         char d = z52_browse_norm_drive(cand[i]);
@@ -184,17 +204,19 @@ static void z52_shutter_scan_drive(volatile z52_shutter_sound_ram_t *ram, char d
             ram->wav_slots[i].drive      = 0u;
             ram->wav_slots[i].full_crc32 = 0u;
             ram->wav_slots[i].file_size  = 0u;
-            ram->wav_slots[i].name[0]       = '\0';
-            ram->wav_slots[i].short_name[0] = '\0';
+            copy_str_vol(ram->wav_slots[i].name, 24u, "");
+            copy_str_vol(ram->wav_slots[i].short_name, 8u, "");
         }
         ram->managed_drive     = 0u;
         ram->managed_mount_gen = 0u;
         ram->wav_scanned       = 1u;
+        ram->rescan_req        = 0u;
         z52_mem_wmb();
         return;
     }
 
     if (!z52_lut_scratch_try_lock()) return;
+    /* Strictly use isolated 96 KiB shutter_work buffer: NEVER touches active custom_pcm! */
     uint8_t *work = z52_shutter_work_buf();
 
     for (uint32_t s = Z52_SHUTTER_WAV_MIN; s <= Z52_SHUTTER_WAV_MAX; s++) {
@@ -211,15 +233,15 @@ static void z52_shutter_scan_drive(volatile z52_shutter_sound_ram_t *ram, char d
             ram->wav_slots[idx].drive      = (uint8_t)d;
             ram->wav_slots[idx].full_crc32 = meta.full_crc32;
             ram->wav_slots[idx].file_size  = meta.file_size;
-            for (uint32_t k = 0u; k < 24u; k++) ram->wav_slots[idx].name[k] = meta.name[k];
-            for (uint32_t k = 0u; k < 8u; k++)  ram->wav_slots[idx].short_name[k] = meta.short_name[k];
+            copy_str_vol(ram->wav_slots[idx].name, 24u, meta.name);
+            copy_str_vol(ram->wav_slots[idx].short_name, 8u, meta.short_name);
         } else {
             ram->wav_slots[idx].present    = 0u;
             ram->wav_slots[idx].drive      = 0u;
             ram->wav_slots[idx].full_crc32 = 0u;
             ram->wav_slots[idx].file_size  = 0u;
-            ram->wav_slots[idx].name[0]       = '\0';
-            ram->wav_slots[idx].short_name[0] = '\0';
+            copy_str_vol(ram->wav_slots[idx].name, 24u, "");
+            copy_str_vol(ram->wav_slots[idx].short_name, 8u, "");
         }
     }
 
@@ -227,6 +249,7 @@ static void z52_shutter_scan_drive(volatile z52_shutter_sound_ram_t *ram, char d
     ram->managed_drive     = (uint8_t)d;
     ram->managed_mount_gen = mgen;
     ram->wav_scanned       = 1u;
+    ram->rescan_req        = 0u;
     z52_mem_wmb();
 }
 
@@ -238,12 +261,26 @@ void z52_shutter_sound_sync_from_persist(void) {
         return;
     }
     uint32_t mode = Z52_SHUTTER_MODE_STOCK;
-    if (z52_setting_read_shutter_sound_mode(&mode) == Z52_SETTING_STATUS_VALID) {
+    int rd = z52_setting_read_shutter_sound_mode(&mode);
+    if (rd == Z52_SETTING_STATUS_VALID || rd == Z52_SETTING_STATUS_OUT_OF_RANGE) {
         st->persist_loaded = 1u;
-        st->mode           = mode;
         if (mode >= Z52_SHUTTER_WAV_MIN && mode <= Z52_SHUTTER_WAV_MAX) {
+            /* Separate pending persisted user slot from active mode:
+             * NEVER mark an unverified WAV slot active before identity verification! */
+            st->mode            = Z52_SHUTTER_MODE_STOCK;
+            ram->pending_slot   = mode;
             ram->recovery_state = Z52_SHUTTER_REC_PENDING;
+            z52_gate_arm_from_menu();
+        } else if (mode >= Z52_SHUTTER_MODE_LEICA && mode <= Z52_SHUTTER_MODE_FILM) {
+            /* Built-in presets 1..3 have zero card dependency -> restore directly */
+            st->mode            = mode;
+            ram->pending_slot   = Z52_SHUTTER_MODE_STOCK;
+            ram->recovery_state = Z52_SHUTTER_REC_IDLE;
+            z52_gate_arm_from_menu();
         } else {
+            /* OFF / Stock (or out-of-range fallback) -> restore directly */
+            st->mode            = Z52_SHUTTER_MODE_STOCK;
+            ram->pending_slot   = Z52_SHUTTER_MODE_STOCK;
             ram->recovery_state = Z52_SHUTTER_REC_IDLE;
         }
         uint32_t w = 0u;
@@ -251,9 +288,6 @@ void z52_shutter_sound_sync_from_persist(void) {
             ram->snor_witness = (uint8_t)(w & 3u);
         }
         z52_mem_wmb();
-        if (mode != Z52_SHUTTER_MODE_STOCK) {
-            z52_gate_arm_from_menu();
-        }
     }
 }
 
@@ -372,6 +406,16 @@ static void z52_shutter_restore_fw_controls(volatile z52_shutter_sound_ram_t *ra
     z52_mem_wmb();
 }
 
+static void z52_shutter_restore_stock(volatile z52_shutter_sound_ram_t *ram) {
+    z52_shutter_restore_dynamic_slots(ram);
+    z52_shutter_restore_fw_controls(ram);
+    uint32_t clear_len = ram->active_pcm_bytes ? ram->active_pcm_bytes : Z52_SHUTTER_PCM_BYTES;
+    if (clear_len > Z52_SHUTTER_PCM_BUF_BYTES) clear_len = Z52_SHUTTER_PCM_BUF_BYTES;
+    z52_mem_zero_vol(&ram->custom_pcm[0], clear_len);
+    ram->active_pcm_bytes = 0u;
+    ram->state.active_pcm_crc32 = 0u;
+}
+
 static int z52_shutter_active_volume_alive(volatile const z52_shutter_sound_ram_t *ram) {
     char d = (char)ram->active_drive;
     if (d == '\0') return 0;
@@ -383,6 +427,42 @@ static int z52_shutter_active_volume_alive(volatile const z52_shutter_sound_ram_
         for (uint32_t i = 0u; i < 16u; i++) {
             if (cur_cid[i] != ram->active_cid[i]) return 0;
         }
+    }
+    return 1;
+}
+
+/* Real-time check for active verified WAV slot: immediately invalidates to RESELECT and restores
+ * stock playback on live eject/card swap so UI/label/apply paths never suffer TOCTOU before tick(). */
+static int z52_shutter_verify_active_or_invalidate(volatile z52_shutter_sound_ram_t *ram) {
+    volatile z52_shutter_sound_state_t *st = &ram->state;
+    if (st->mode < Z52_SHUTTER_WAV_MIN || st->mode > Z52_SHUTTER_WAV_MAX) {
+        return 0;
+    }
+    if (ram->recovery_state != Z52_SHUTTER_REC_VERIFIED) {
+        return 0;
+    }
+    if (!z52_shutter_active_volume_alive(ram)) {
+        ram->pending_slot     = st->mode;
+        st->mode              = Z52_SHUTTER_MODE_STOCK;
+        ram->recovery_state   = Z52_SHUTTER_REC_RESELECT;
+        ram->active_drive     = 0u;
+        ram->active_mount_gen = 0u;
+        ram->active_has_cid   = 0u;
+        ram->active_full_crc  = 0u;
+        ram->active_file_size = 0u;
+        for (uint32_t i = 0u; i < 16u; i++) ram->active_cid[i] = 0u;
+        copy_str_vol(ram->active_name, 24u, "");
+        copy_str_vol(ram->active_short, 8u, "");
+        ram->wav_loaded_slot  = 0u;
+        ram->wav_scanned      = 0u;
+        if (st->applied_mode != Z52_SHUTTER_MODE_STOCK) {
+            z52_shutter_restore_stock(ram);
+            st->applied_mode = Z52_SHUTTER_MODE_STOCK;
+            st->restore_count++;
+            st->verify_div = 0u;
+        }
+        z52_mem_wmb();
+        return 0;
     }
     return 1;
 }
@@ -404,7 +484,7 @@ static int z52_shutter_needs_reapply(volatile const z52_shutter_sound_ram_t *ram
             uint32_t got = *(volatile const uint32_t *)(uintptr_t)(buf + off);
             if (got != exp) return 1;
         }
-    } else if (ram->wav_loaded_slot != mode) {
+    } else if (ram->wav_loaded_slot != mode || ram->active_pcm_bytes == 0u) {
         return 1;
     }
 
@@ -424,7 +504,7 @@ static int z52_shutter_needs_reapply(volatile const z52_shutter_sound_ram_t *ram
 }
 
 static int z52_shutter_apply_decoded_pcm(volatile z52_shutter_sound_ram_t *ram, uint32_t pcm_bytes) {
-    if (pcm_bytes == 0u || pcm_bytes > Z52_SHUTTER_PCM_BUF_BYTES) return 0;
+    if (pcm_bytes < 4u || pcm_bytes > Z52_SHUTTER_PCM_BUF_BYTES || (pcm_bytes & 3u) != 0u) return 0;
     ram->active_pcm_bytes = pcm_bytes;
     z52_mem_dcache_clean((const void *)(uintptr_t)&ram->custom_pcm[0], pcm_bytes);
     z52_shutter_sync_slot_backups(ram);
@@ -441,29 +521,65 @@ static int z52_shutter_apply_mode(volatile z52_shutter_sound_ram_t *ram, uint32_
         z52_mem_copy_to_vol(&ram->custom_pcm[0], pcm, Z52_SHUTTER_PCM_BYTES);
         ram->wav_loaded_slot = 0u;
     } else if (mode >= Z52_SHUTTER_WAV_MIN && mode <= Z52_SHUTTER_WAV_MAX) {
-        if (ram->recovery_state != Z52_SHUTTER_REC_VERIFIED) return 0;
-        if (ram->wav_loaded_slot == mode && ram->active_pcm_bytes > 0u) {
+        /* Re-verify live volume (drive, mount_gen, 128-bit CID) BEFORE applying */
+        if (!z52_shutter_verify_active_or_invalidate(ram)) return 0;
+        if (ram->wav_loaded_slot == mode && ram->active_pcm_bytes > 0u &&
+            ram->active_pcm_bytes <= Z52_SHUTTER_PCM_BUF_BYTES) {
             pcm_bytes = ram->active_pcm_bytes;
         } else {
-            if (!z52_shutter_active_volume_alive(ram)) return 0;
+            /* Delayed reload from SD: verify full identity (drive, mount_gen, 128-bit CID,
+             * full_crc32, file_size, header + payload CRC32) in isolated shutter_work BEFORE
+             * touching custom_pcm! */
+            if (z52_fs_is_recording_active()) return 0;
+            char drv = (char)ram->active_drive;
+            if (z52_asset_is_slot_write_locked(
+                    z52_asset_svc_global(), Z52_ASSET_CLASS_SHUTTER_SND, mode, drv)) {
+                return 0;
+            }
             if (!z52_lut_scratch_try_lock()) return 0;
             uint8_t *work = z52_shutter_work_buf();
             uint32_t flen = 0u;
             z52_asset_file_meta_t meta;
             int ok = 0;
             if (z52_asset_read_slot_file(
-                    &k_shutter_asset_spec, (char)ram->active_drive, ram->active_mount_gen,
+                    &k_shutter_asset_spec, drv, ram->active_mount_gen,
                     mode, NULL, work, Z52_SHUTTER_WORK_BYTES, &flen, &meta) == Z52_ASSET_OK &&
-                (ram->active_full_crc == 0u || meta.full_crc32 == ram->active_full_crc)) {
-                if (z52_zsm_validate_and_decode(work, flen, NULL, &pcm_bytes) == Z52_WAV_OK &&
-                    pcm_bytes <= Z52_SHUTTER_PCM_BUF_BYTES) {
+                ram->active_full_crc != 0u && meta.full_crc32 == ram->active_full_crc &&
+                ram->active_file_size != 0u && meta.file_size == ram->active_file_size &&
+                flen == ram->active_file_size &&
+                z52_shutter_active_volume_alive(ram)) {
+                if (z52_zsm_validate_and_decode(work, flen, NULL, &pcm_bytes) == Z52_ASSET_OK &&
+                    pcm_bytes >= 4u && pcm_bytes <= Z52_SHUTTER_PCM_BUF_BYTES &&
+                    (pcm_bytes & 3u) == 0u) {
                     z52_mem_copy_to_vol(&ram->custom_pcm[0], work + Z52_ZSM_HDR_SIZE, pcm_bytes);
                     ram->wav_loaded_slot = mode;
                     ok = 1;
                 }
             }
             z52_lut_scratch_unlock();
-            if (!ok) return 0;
+            if (!ok) {
+                /* File tampered / vanished / card changed during delayed load -> RESELECT */
+                ram->pending_slot     = mode;
+                ram->state.mode       = Z52_SHUTTER_MODE_STOCK;
+                ram->recovery_state   = Z52_SHUTTER_REC_RESELECT;
+                ram->active_drive     = 0u;
+                ram->active_mount_gen = 0u;
+                ram->active_has_cid   = 0u;
+                ram->active_full_crc  = 0u;
+                ram->active_file_size = 0u;
+                for (uint32_t i = 0u; i < 16u; i++) ram->active_cid[i] = 0u;
+                copy_str_vol(ram->active_name, 24u, "");
+                copy_str_vol(ram->active_short, 8u, "");
+                ram->wav_loaded_slot  = 0u;
+                ram->wav_scanned      = 0u;
+                if (ram->state.applied_mode != Z52_SHUTTER_MODE_STOCK) {
+                    z52_shutter_restore_stock(ram);
+                    ram->state.applied_mode = Z52_SHUTTER_MODE_STOCK;
+                    ram->state.restore_count++;
+                }
+                z52_mem_wmb();
+                return 0;
+            }
         }
     } else {
         return 0;
@@ -471,20 +587,11 @@ static int z52_shutter_apply_mode(volatile z52_shutter_sound_ram_t *ram, uint32_
     return z52_shutter_apply_decoded_pcm(ram, pcm_bytes);
 }
 
-static void z52_shutter_restore_stock(volatile z52_shutter_sound_ram_t *ram) {
-    z52_shutter_restore_dynamic_slots(ram);
-    z52_shutter_restore_fw_controls(ram);
-    uint32_t clear_len = ram->active_pcm_bytes ? ram->active_pcm_bytes : Z52_SHUTTER_PCM_BYTES;
-    if (clear_len > Z52_SHUTTER_PCM_BUF_BYTES) clear_len = Z52_SHUTTER_PCM_BUF_BYTES;
-    z52_mem_zero_vol(&ram->custom_pcm[0], clear_len);
-    ram->active_pcm_bytes = 0u;
-    ram->state.active_pcm_crc32 = 0u;
-}
-
 static void z52_shutter_try_recover(volatile z52_shutter_sound_ram_t *ram) {
     if (ram->recovery_state != Z52_SHUTTER_REC_PENDING) return;
-    uint32_t mode = ram->state.mode;
-    if (mode < Z52_SHUTTER_WAV_MIN || mode > Z52_SHUTTER_WAV_MAX) {
+    uint32_t slot = ram->pending_slot;
+    if (slot < Z52_SHUTTER_WAV_MIN || slot > Z52_SHUTTER_WAV_MAX) {
+        ram->pending_slot   = Z52_SHUTTER_MODE_STOCK;
         ram->recovery_state = Z52_SHUTTER_REC_IDLE;
         return;
     }
@@ -501,39 +608,46 @@ static void z52_shutter_try_recover(volatile z52_shutter_sound_ram_t *ram) {
 
     int32_t rrc = z52_asset_recover_selection(
         z52_asset_svc_global(), &k_shutter_asset_spec,
-        mode, ram->snor_witness, NULL,
+        slot, ram->snor_witness, NULL,
         work, Z52_SHUTTER_WORK_BYTES,
         &rec_drv, &rec_gen, rec_cid, &rec_has_cid, &rec_len, &meta);
 
     if (rrc == Z52_ASSET_RECOVER_OK) {
         uint32_t pcm_bytes = 0u;
-        if (z52_zsm_validate_and_decode(work, rec_len, NULL, &pcm_bytes) == Z52_WAV_OK &&
-            pcm_bytes <= Z52_SHUTTER_PCM_BUF_BYTES) {
+        if (z52_zsm_validate_and_decode(work, rec_len, NULL, &pcm_bytes) == Z52_ASSET_OK &&
+            pcm_bytes >= 4u && pcm_bytes <= Z52_SHUTTER_PCM_BUF_BYTES &&
+            (pcm_bytes & 3u) == 0u) {
             z52_mem_copy_to_vol(&ram->custom_pcm[0], work + Z52_ZSM_HDR_SIZE, pcm_bytes);
-            uint32_t widx = mode - Z52_SHUTTER_WAV_MIN;
+            uint32_t widx = slot - Z52_SHUTTER_WAV_MIN;
             ram->wav_slots[widx].present    = 1u;
             ram->wav_slots[widx].drive      = (uint8_t)rec_drv;
             ram->wav_slots[widx].full_crc32 = meta.full_crc32;
             ram->wav_slots[widx].file_size  = meta.file_size;
-            for (uint32_t k = 0u; k < 24u; k++) ram->wav_slots[widx].name[k] = meta.name[k];
-            for (uint32_t k = 0u; k < 8u; k++)  ram->wav_slots[widx].short_name[k] = meta.short_name[k];
+            copy_str_vol(ram->wav_slots[widx].name, 24u, meta.name);
+            copy_str_vol(ram->wav_slots[widx].short_name, 8u, meta.short_name);
 
-            ram->wav_loaded_slot   = mode;
+            ram->state.mode        = slot;
+            ram->pending_slot      = Z52_SHUTTER_MODE_STOCK;
+            ram->wav_loaded_slot   = slot;
             ram->active_pcm_bytes  = pcm_bytes;
             ram->active_drive      = (uint8_t)rec_drv;
             ram->active_mount_gen  = rec_gen;
             ram->active_full_crc   = meta.full_crc32;
+            ram->active_file_size  = meta.file_size;
             ram->active_has_cid    = rec_has_cid;
             for (uint32_t i = 0u; i < 16u; i++) ram->active_cid[i] = rec_has_cid ? rec_cid[i] : 0u;
-            for (uint32_t k = 0u; k < 8u; k++)  ram->active_short[k] = meta.short_name[k];
-            ram->active_short[7]   = '\0';
+            copy_str_vol(ram->active_name, 24u, meta.name);
+            copy_str_vol(ram->active_short, 8u, meta.short_name);
             ram->managed_drive     = (uint8_t)rec_drv;
             ram->managed_mount_gen = rec_gen;
             ram->recovery_state    = Z52_SHUTTER_REC_VERIFIED;
         } else {
+            ram->state.mode     = Z52_SHUTTER_MODE_STOCK;
             ram->recovery_state = Z52_SHUTTER_REC_RESELECT;
         }
     } else if (rrc == Z52_ASSET_RECOVER_RESELECT) {
+        /* Unconfirmed / swapped card: keep pending_slot & SNOR untouched; mode stays STOCK! */
+        ram->state.mode     = Z52_SHUTTER_MODE_STOCK;
         ram->recovery_state = Z52_SHUTTER_REC_RESELECT;
     }
 
@@ -555,26 +669,31 @@ void z52_shutter_sound_tick(void) {
 
     uint32_t target = Z52_SHUTTER_MODE_STOCK;
     if (z52_feature_enabled(Z52_FEAT_SHUTTER_SOUND)) {
+        /* Consume deferred drive rescan requests safely when idle */
+        if (ram->rescan_req != 0u && !z52_fs_is_recording_active()) {
+            uint32_t rgen = 0u;
+            char rdrv = shutter_pick_browse_drive(ram, &rgen);
+            z52_shutter_scan_drive(ram, rdrv, rgen);
+        }
+
+        /* Attempt recovery of persisted user WAV slot (pending_slot isolated from active mode) */
+        if (ram->recovery_state == Z52_SHUTTER_REC_PENDING &&
+            st->mode == Z52_SHUTTER_MODE_STOCK) {
+            z52_shutter_try_recover(ram);
+        }
+
         uint32_t req = st->mode;
         if (req >= Z52_SHUTTER_MODE_LEICA && req <= Z52_SHUTTER_MODE_FILM) {
+            ram->pending_slot   = Z52_SHUTTER_MODE_STOCK;
             ram->recovery_state = Z52_SHUTTER_REC_IDLE;
             target = req;
         } else if (req >= Z52_SHUTTER_WAV_MIN && req <= Z52_SHUTTER_WAV_MAX) {
-            if (ram->recovery_state == Z52_SHUTTER_REC_PENDING) {
-                z52_shutter_try_recover(ram);
-            }
-            if (ram->recovery_state == Z52_SHUTTER_REC_VERIFIED && !z52_shutter_active_volume_alive(ram)) {
-                ram->recovery_state   = Z52_SHUTTER_REC_RESELECT;
-                ram->active_drive     = 0u;
-                ram->active_mount_gen = 0u;
-                ram->active_has_cid   = 0u;
-                ram->active_full_crc  = 0u;
-                for (uint32_t k = 0u; k < 8u; k++) ram->active_short[k] = '\0';
-                ram->wav_loaded_slot  = 0u;
-                ram->wav_scanned      = 0u;
-            }
-            if (ram->recovery_state == Z52_SHUTTER_REC_VERIFIED) {
+            if (z52_shutter_verify_active_or_invalidate(ram)) {
                 target = req;
+            }
+        } else {
+            if (ram->recovery_state == Z52_SHUTTER_REC_VERIFIED) {
+                ram->recovery_state = Z52_SHUTTER_REC_IDLE;
             }
         }
     }
@@ -617,24 +736,34 @@ void z52_shutter_sound_tick(void) {
     }
 }
 
-/* ---- 16-slot selector & Asset Manager callbacks ---- */
+/* ---- 16-slot selector & unified Panel callbacks ---- */
 
-static void z52_shutter_select_mode(uint32_t mode) {
-    if (mode > Z52_SHUTTER_MODE_MAX) mode = Z52_SHUTTER_MODE_STOCK;
+int z52_shutter_sound_pick_slot(uint32_t mode) {
     volatile z52_shutter_sound_ram_t *ram = z52_shutter_sound_ram();
     volatile z52_shutter_sound_state_t *st = &ram->state;
-    if (st->magic != Z52_SHUTTER_MAGIC) z52_shutter_sound_tick();
+    z52_shutter_sound_init_if_needed(ram);
+    z52_shutter_sound_sync_from_persist();
+
+    if (mode > Z52_SHUTTER_MODE_MAX) {
+        ram->last_select_err = Z52_ASSET_ERR_ARG;
+        return Z52_COMMIT_ERR_REJECTED;
+    }
 
     if (mode <= Z52_SHUTTER_MODE_FILM) {
         st->persist_loaded    = 1u;
         st->mode              = mode;
+        ram->pending_slot     = Z52_SHUTTER_MODE_STOCK;
         ram->active_drive     = 0u;
         ram->active_mount_gen = 0u;
         ram->active_has_cid   = 0u;
         ram->active_full_crc  = 0u;
-        for (uint32_t k = 0u; k < 8u; k++) ram->active_short[k] = '\0';
+        ram->active_file_size = 0u;
+        for (uint32_t i = 0u; i < 16u; i++) ram->active_cid[i] = 0u;
+        copy_str_vol(ram->active_name, 24u, "");
+        copy_str_vol(ram->active_short, 8u, "");
         ram->snor_witness     = 0u;
         ram->recovery_state   = Z52_SHUTTER_REC_IDLE;
+        ram->last_select_err  = Z52_ASSET_OK;
         z52_mem_wmb();
 
         if (mode != Z52_SHUTTER_MODE_STOCK) z52_gate_arm_from_menu();
@@ -643,74 +772,138 @@ static void z52_shutter_select_mode(uint32_t mode) {
         (void)z52_setting_set_shutter_sound_mode(mode);
         st->persist_saves++;
         z52_shutter_sound_tick();
-        return;
+        return Z52_COMMIT_OK;
     }
 
     uint32_t widx = mode - Z52_SHUTTER_WAV_MIN;
-    if (!ram->wav_slots[widx].present) return;
-
-    char drive = (char)ram->wav_slots[widx].drive;
-    uint32_t mgen = (drive != '\0' && drive == (char)ram->managed_drive)
-        ? ram->managed_mount_gen
-        : z52_fs_mount_gen(drive);
-    if (drive == '\0' || (mgen & 1u) == 0u) return;
-    if (z52_asset_is_slot_write_locked(z52_asset_svc_global(), Z52_ASSET_CLASS_SHUTTER_SND, mode, drive)) {
-        return;
+    if (!ram->wav_slots[widx].present) {
+        ram->last_select_err = Z52_ASSET_ERR_NOT_FOUND;
+        return Z52_COMMIT_ERR_REJECTED;
     }
 
-    if (!z52_lut_scratch_try_lock()) return;
+    char drive = (char)ram->wav_slots[widx].drive;
+    uint32_t cur_gen = (drive != '\0') ? z52_fs_mount_gen(drive) : 0u;
+    if (drive == '\0' || (cur_gen & 1u) == 0u ||
+        (drive == (char)ram->managed_drive && ram->managed_mount_gen != 0u &&
+         cur_gen != ram->managed_mount_gen)) {
+        ram->last_select_err = Z52_ASSET_ERR_STALE_MOUNT;
+        return Z52_COMMIT_ERR_REJECTED;
+    }
+    if (z52_asset_is_slot_write_locked(z52_asset_svc_global(), Z52_ASSET_CLASS_SHUTTER_SND, mode, drive)) {
+        ram->last_select_err = Z52_ASSET_ERR_BUSY;
+        return Z52_COMMIT_ERR_REJECTED;
+    }
+
+    if (!z52_lut_scratch_try_lock()) {
+        ram->last_select_err = Z52_ASSET_ERR_BUSY;
+        return Z52_COMMIT_ERR_REJECTED;
+    }
+    /* Strictly use isolated 96 KiB shutter_work buffer: NEVER clobbers live custom_pcm! */
     uint8_t *work = z52_shutter_work_buf();
+    uint32_t pre_len = 0u;
+    z52_asset_file_meta_t pre_meta;
+
+    /* 1. Read & validate slot file + CRC/size identity + .ZSM payload BEFORE touching Z52/WL.CFG
+     *    or active playback buffer custom_pcm! */
+    int32_t rrc = z52_asset_read_slot_file(
+        &k_shutter_asset_spec, drive, cur_gen, mode, NULL,
+        work, Z52_SHUTTER_WORK_BYTES, &pre_len, &pre_meta);
+    if (rrc != Z52_ASSET_OK) {
+        z52_lut_scratch_unlock();
+        ram->last_select_err = rrc;
+        return Z52_COMMIT_ERR_REJECTED;
+    }
+    if (ram->wav_slots[widx].full_crc32 != 0u &&
+        (pre_meta.full_crc32 != ram->wav_slots[widx].full_crc32 ||
+         pre_meta.file_size != ram->wav_slots[widx].file_size)) {
+        z52_lut_scratch_unlock();
+        ram->rescan_req      = 1u;
+        ram->last_select_err = Z52_ASSET_ERR_SLOT_CHANGED;
+        return Z52_COMMIT_ERR_REJECTED;
+    }
+    uint32_t pre_pcm_bytes = 0u;
+    if (z52_zsm_validate_and_decode(work, pre_len, NULL, &pre_pcm_bytes) != Z52_ASSET_OK ||
+        pre_pcm_bytes < 4u || pre_pcm_bytes > Z52_SHUTTER_PCM_BUF_BYTES ||
+        (pre_pcm_bytes & 3u) != 0u) {
+        z52_lut_scratch_unlock();
+        ram->last_select_err = Z52_ASSET_ERR_FORMAT;
+        return Z52_COMMIT_ERR_REJECTED;
+    }
+
+    /* 2. All format/identity checks passed -> persist recovery selection to Z52/WL.CFG */
     uint8_t new_witness = 0u;
     z52_asset_file_meta_t meta;
     z52_asset_recovery_rec_t rec;
 
     int32_t crc = z52_asset_confirm_selection(
         z52_asset_svc_global(), &k_shutter_asset_spec,
-        drive, mgen, mode, ram->snor_witness, NULL,
+        drive, cur_gen, mode, ram->snor_witness, NULL,
         work, Z52_SHUTTER_WORK_BYTES, &new_witness, &meta, &rec);
     if (crc != Z52_ASSET_SEL_OK && crc != Z52_ASSET_SEL_PENDING_CFG) {
         z52_lut_scratch_unlock();
-        return;
+        ram->last_select_err = crc;
+        return Z52_COMMIT_ERR_REJECTED;
     }
-
     uint32_t pcm_bytes = 0u;
-    int32_t drc = z52_zsm_validate_and_decode(work, meta.file_size, NULL, &pcm_bytes);
-    if (drc == Z52_WAV_OK && pcm_bytes <= Z52_SHUTTER_PCM_BUF_BYTES) {
-        z52_mem_copy_to_vol(&ram->custom_pcm[0], work + Z52_ZSM_HDR_SIZE, pcm_bytes);
-    } else {
-        drc = Z52_WAV_ERR_FORMAT;
+    if (meta.full_crc32 != pre_meta.full_crc32 || meta.file_size != pre_meta.file_size ||
+        z52_zsm_validate_and_decode(work, meta.file_size, NULL, &pcm_bytes) != Z52_ASSET_OK ||
+        pcm_bytes < 4u || pcm_bytes > Z52_SHUTTER_PCM_BUF_BYTES ||
+        (pcm_bytes & 3u) != 0u) {
+        z52_lut_scratch_unlock();
+        ram->rescan_req      = 1u;
+        ram->last_select_err = Z52_ASSET_ERR_SLOT_CHANGED;
+        return Z52_COMMIT_ERR_REJECTED;
     }
-    z52_lut_scratch_unlock();
-    if (drc != Z52_WAV_OK) return;
 
-    st->persist_loaded        = 1u;
-    st->mode                  = mode;
-    ram->snor_witness         = new_witness;
-    ram->active_drive         = (uint8_t)drive;
-    ram->active_mount_gen     = mgen;
-    ram->active_full_crc      = meta.full_crc32;
-    ram->active_has_cid       = (rec.flags & Z52_ASSET_REC_F_HAS_CID) ? 1u : 0u;
+    /* 3. Safe to switch active playback buffer custom_pcm & publish new active identity */
+    z52_mem_copy_to_vol(&ram->custom_pcm[0], work + Z52_ZSM_HDR_SIZE, pcm_bytes);
+    z52_lut_scratch_unlock();
+
+    st->persist_loaded              = 1u;
+    st->mode                        = mode;
+    ram->pending_slot               = Z52_SHUTTER_MODE_STOCK;
+    ram->snor_witness               = new_witness;
+    ram->active_drive               = (uint8_t)drive;
+    ram->active_mount_gen           = cur_gen;
+    ram->managed_drive              = (uint8_t)drive;
+    ram->managed_mount_gen          = cur_gen;
+    ram->active_full_crc            = meta.full_crc32;
+    ram->active_file_size           = meta.file_size;
+    ram->active_has_cid             = (rec.flags & Z52_ASSET_REC_F_HAS_CID) ? 1u : 0u;
     for (uint32_t i = 0u; i < 16u; i++) ram->active_cid[i] = rec.cid[i];
-    for (uint32_t k = 0u; k < 8u; k++)  ram->active_short[k] = meta.short_name[k];
-    ram->active_short[7]      = '\0';
-    ram->recovery_state       = Z52_SHUTTER_REC_VERIFIED;
-    ram->wav_loaded_slot      = mode;
-    ram->active_pcm_bytes     = pcm_bytes;
+    copy_str_vol(ram->active_name, 24u, meta.name);
+    copy_str_vol(ram->active_short, 8u, meta.short_name);
+    ram->recovery_state             = Z52_SHUTTER_REC_VERIFIED;
+    ram->wav_loaded_slot            = mode;
+    ram->active_pcm_bytes           = pcm_bytes;
     ram->wav_slots[widx].full_crc32 = meta.full_crc32;
     ram->wav_slots[widx].file_size  = meta.file_size;
+    ram->wav_slots[widx].drive      = (uint8_t)drive;
+    copy_str_vol(ram->wav_slots[widx].name, 24u, meta.name);
+    copy_str_vol(ram->wav_slots[widx].short_name, 8u, meta.short_name);
+    ram->last_select_err            = Z52_ASSET_OK;
     z52_mem_wmb();
 
     z52_gate_arm_from_menu();
+    if (z52_feature_enabled(Z52_FEAT_SHUTTER_SOUND) &&
+        z52_shutter_apply_decoded_pcm(ram, pcm_bytes)) {
+        st->applied_mode = mode;
+        st->apply_count++;
+        st->verify_div = 0u;
+        z52_mem_wmb();
+    }
     (void)z52_setting_set_shutter_sound_witness((uint32_t)new_witness);
     (void)z52_setting_set_shutter_sound_mode(mode);
     st->persist_saves++;
     z52_shutter_sound_tick();
+    return Z52_COMMIT_OK;
 }
 
 static uint32_t shutter_pager_get_active(void) {
-    z52_shutter_sound_sync_from_persist();
     volatile z52_shutter_sound_ram_t *ram = z52_shutter_sound_ram();
-    if (ram->state.magic != Z52_SHUTTER_MAGIC) return Z52_SHUTTER_MODE_STOCK;
+    z52_shutter_sound_init_if_needed(ram);
+    z52_shutter_sound_sync_from_persist();
+    (void)z52_shutter_verify_active_or_invalidate(ram);
     uint32_t m = ram->state.mode;
     if (m >= Z52_SHUTTER_WAV_MIN) {
         if (ram->recovery_state != Z52_SHUTTER_REC_VERIFIED) return Z52_SHUTTER_MODE_STOCK;
@@ -751,7 +944,7 @@ static void shutter_pager_format_item(uint32_t item_idx, char *out, uint32_t cap
 static const z52_ui_pager_desc_t k_shutter_pager = {
     .total_items = Z52_SHUTTER_MODE_MAX + 1u,
     .get_active  = shutter_pager_get_active,
-    .on_select   = z52_shutter_select_mode,
+    .on_select   = z52_shutter_sound_pick_slot,
     .format_item = shutter_pager_format_item,
 };
 
@@ -763,13 +956,21 @@ void z52_shutter_sound_menu_open(void) {
     volatile z52_shutter_sound_ram_t *ram = z52_shutter_sound_ram();
     z52_shutter_sound_init_if_needed(ram);
     z52_shutter_sound_sync_from_persist();
+    (void)z52_shutter_verify_active_or_invalidate(ram);
     uint32_t mgen = 0u;
     char drv = shutter_pick_browse_drive(ram, &mgen);
     z52_shutter_scan_drive(ram, drv, mgen);
     z52_ui_pager_open(&k_shutter_pager);
 }
 
-int z52_shutter_sound_menu_pick(uint32_t row) {
+int z52_shutter_sound_select_slot(uint32_t row) {
+    z52_ui_shared_ram_t *r = z52_ui_ram();
+    if (r->pager_owner != &k_shutter_pager || row >= r->count) {
+        volatile z52_shutter_sound_ram_t *ram = z52_shutter_sound_ram();
+        z52_shutter_sound_init_if_needed(ram);
+        ram->last_select_err = Z52_ASSET_ERR_NOT_FOUND;
+        return Z52_COMMIT_ERR_REJECTED;
+    }
     return z52_ui_pager_pick(&k_shutter_pager, row);
 }
 
@@ -777,20 +978,38 @@ const char *z52_shutter_sound_menu_option_label(uint32_t row) {
     return z52_ui_pager_row_label(&k_shutter_pager, row);
 }
 
+/* Selector subpage footer showing active browse volume tag (e.g. "A 卡" / "Card A"). */
+const char *z52_shutter_sound_select_subtitle(uint32_t lang, char *buf, uint32_t cap) {
+    if (!buf || cap == 0u) return "";
+    volatile z52_shutter_sound_ram_t *ram = z52_shutter_sound_ram();
+    z52_shutter_sound_init_if_needed(ram);
+    char d = z52_browse_norm_drive((char)ram->managed_drive);
+    if (d == '\0') {
+        buf[0] = '\0';
+        return buf;
+    }
+    z52_ui_format_drive_tag(d, lang, buf, cap);
+    return buf;
+}
+
+/* Parent Camera Sounds menu right-column short badge:
+ * Unverified/pending/stale user slots uniformly prompt "重选"/"Resel". */
 const char *z52_shutter_sound_menu_short_label(uint32_t idx) {
     (void)idx;
-    z52_shutter_sound_sync_from_persist();
     volatile z52_shutter_sound_ram_t *ram = z52_shutter_sound_ram();
+    z52_shutter_sound_init_if_needed(ram);
+    z52_shutter_sound_sync_from_persist();
+    (void)z52_shutter_verify_active_or_invalidate(ram);
     uint32_t lang = z52_ui_effective_lang();
-    if (ram->state.magic != Z52_SHUTTER_MAGIC) return (lang == FW_LANG_ZH) ? "关" : "OFF";
-    uint32_t m = ram->state.mode;
-    if (m == 0u) return (lang == FW_LANG_ZH) ? "关" : "OFF";
-    if (m == 1u) return "Leica";
-    if (m == 2u) return (lang == FW_LANG_ZH) ? "单反" : "DSLR";
-    if (m == 3u) return "Film";
-    if (ram->recovery_state == Z52_SHUTTER_REC_RESELECT) {
+    if (ram->recovery_state == Z52_SHUTTER_REC_RESELECT ||
+        ram->recovery_state == Z52_SHUTTER_REC_PENDING) {
         return (lang == FW_LANG_ZH) ? "重选" : "Resel";
     }
+    uint32_t m = ram->state.mode;
+    if (m == Z52_SHUTTER_MODE_STOCK) return (lang == FW_LANG_ZH) ? "关" : "OFF";
+    if (m == Z52_SHUTTER_MODE_LEICA) return "Leica";
+    if (m == Z52_SHUTTER_MODE_DSLR)  return (lang == FW_LANG_ZH) ? "单反" : "DSLR";
+    if (m == Z52_SHUTTER_MODE_FILM)  return "Film";
     if (ram->recovery_state != Z52_SHUTTER_REC_VERIFIED) {
         return (lang == FW_LANG_ZH) ? "关" : "OFF";
     }
@@ -798,11 +1017,68 @@ const char *z52_shutter_sound_menu_short_label(uint32_t idx) {
         if (ram->active_short[0] != '\0') {
             return (const char *)(uintptr_t)&ram->active_short[0];
         }
+        char *out = z52_ui_ram()->value_buf;
+        uint32_t cap = (uint32_t)sizeof(z52_ui_ram()->value_buf);
+        char num[8];
+        z52_ui_strlcpy(out, "S", cap);
+        z52_ui_fmt_u32(num, sizeof(num), m, 2u);
+        z52_ui_strlcat(out, num, cap);
+        return out;
     }
     return "WAV";
 }
 
-/* ---- Asset Manager descriptor for "Import shutter WAV" ---- */
+/* Panel Row 0 ("Current Sound" / "当前音效") right-column value:
+ * "OFF"/"关闭", preset name, "Resel"/"重选" when pending/reselect, or "S04 <name>". */
+const char *z52_shutter_sound_panel_current_label(uint32_t lang, char *buf, uint32_t cap) {
+    if (!buf || cap == 0u) return "";
+    volatile z52_shutter_sound_ram_t *ram = z52_shutter_sound_ram();
+    z52_shutter_sound_init_if_needed(ram);
+    z52_shutter_sound_sync_from_persist();
+    (void)z52_shutter_verify_active_or_invalidate(ram);
+
+    if (ram->recovery_state == Z52_SHUTTER_REC_RESELECT ||
+        ram->recovery_state == Z52_SHUTTER_REC_PENDING) {
+        z52_ui_strlcpy(buf, (lang == FW_LANG_ZH) ? "请重新选择" : "Reselect", cap);
+        return buf;
+    }
+    uint32_t m = ram->state.mode;
+    if (m == Z52_SHUTTER_MODE_STOCK) {
+        z52_ui_strlcpy(buf, (lang == FW_LANG_ZH) ? "关闭" : "OFF", cap);
+        return buf;
+    }
+    if (m == Z52_SHUTTER_MODE_LEICA) {
+        z52_ui_strlcpy(buf, "Leica M", cap);
+        return buf;
+    }
+    if (m == Z52_SHUTTER_MODE_DSLR) {
+        z52_ui_strlcpy(buf, (lang == FW_LANG_ZH) ? "机械单反" : "Mech DSLR", cap);
+        return buf;
+    }
+    if (m == Z52_SHUTTER_MODE_FILM) {
+        z52_ui_strlcpy(buf, "Film Click", cap);
+        return buf;
+    }
+    if (ram->recovery_state != Z52_SHUTTER_REC_VERIFIED || m > Z52_SHUTTER_WAV_MAX) {
+        z52_ui_strlcpy(buf, (lang == FW_LANG_ZH) ? "关闭" : "OFF", cap);
+        return buf;
+    }
+    char num[8];
+    char name[24];
+    for (uint32_t k = 0u; k < 24u; k++) name[k] = ram->active_name[k];
+    name[23] = '\0';
+
+    z52_ui_strlcpy(buf, "S", cap);
+    z52_ui_fmt_u32(num, sizeof(num), m, 2u);
+    z52_ui_strlcat(buf, num, cap);
+    if (name[0] != '\0') {
+        z52_ui_strlcat(buf, " ", cap);
+        z52_ui_strlcat(buf, name, cap);
+    }
+    return buf;
+}
+
+/* ---- Asset Manager descriptor for "Manage Shutter Sound" ---- */
 
 static void shutter_mgr_prepare_drive(char drive, uint32_t mount_gen) {
     volatile z52_shutter_sound_ram_t *ram = z52_shutter_sound_ram();
@@ -867,8 +1143,8 @@ static int32_t shutter_mgr_import_file(
             ram->wav_slots[idx].drive      = (uint8_t)slot_ref->drive;
             ram->wav_slots[idx].full_crc32 = meta.full_crc32;
             ram->wav_slots[idx].file_size  = meta.file_size;
-            for (uint32_t k = 0u; k < 24u; k++) ram->wav_slots[idx].name[k] = meta.name[k];
-            for (uint32_t k = 0u; k < 8u; k++)  ram->wav_slots[idx].short_name[k] = meta.short_name[k];
+            copy_str_vol(ram->wav_slots[idx].name, 24u, meta.name);
+            copy_str_vol(ram->wav_slots[idx].short_name, 8u, meta.short_name);
             z52_mem_wmb();
         }
     }
@@ -888,8 +1164,8 @@ static int32_t shutter_mgr_delete_slot(const z52_slot_ref_t *slot_ref) {
             ram->wav_slots[idx].drive      = 0u;
             ram->wav_slots[idx].full_crc32 = 0u;
             ram->wav_slots[idx].file_size  = 0u;
-            ram->wav_slots[idx].name[0]       = '\0';
-            ram->wav_slots[idx].short_name[0] = '\0';
+            copy_str_vol(ram->wav_slots[idx].name, 24u, "");
+            copy_str_vol(ram->wav_slots[idx].short_name, 8u, "");
             z52_mem_wmb();
         }
     }

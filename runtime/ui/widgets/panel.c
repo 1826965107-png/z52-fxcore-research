@@ -99,7 +99,7 @@ static uint8_t row_is_disabled(const z52_panel_row_desc_t *rd) {
 static uint32_t panel_visible_count(const z52_widget_panel_t *w) {
     if (!w || !w->rows) return 0u;
     uint32_t vis = 0u;
-    for (uint32_t i = 0u; i < w->row_count && vis < Z52_UI_MAX_DIR_FILES; i++) {
+    for (uint32_t i = 0u; i < w->row_count && vis < Z52_UI_MAX_ROWS; i++) {
         if (row_is_visible(&w->rows[i])) {
             vis++;
         }
@@ -111,7 +111,7 @@ static const z52_panel_row_desc_t *panel_map_visible_row(
     const z52_widget_panel_t *w, uint32_t vis_row, uint32_t *out_abs_idx) {
     if (!w || !w->rows) return NULL;
     uint32_t vis = 0u;
-    for (uint32_t i = 0u; i < w->row_count && vis < Z52_UI_MAX_DIR_FILES; i++) {
+    for (uint32_t i = 0u; i < w->row_count && vis < Z52_UI_MAX_ROWS; i++) {
         if (!row_is_visible(&w->rows[i])) continue;
         if (vis == vis_row) {
             if (out_abs_idx) *out_abs_idx = i;

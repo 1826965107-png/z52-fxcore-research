@@ -745,7 +745,7 @@ static void photo_lut_pager_format(uint32_t item_idx, char *out, uint32_t cap) {
 static const z52_ui_pager_desc_t k_photo_lut_pager = {
     .total_items = Z52_PHOTO_LUT_SLOTS + 1u,
     .get_active  = photo_lut_pager_active,
-    .on_select   = NULL,
+    .on_select   = z52_photo_lut_pick_slot,
     .format_item = photo_lut_pager_format,
 };
 
@@ -771,7 +771,7 @@ int z52_photo_lut_select_slot(uint32_t row) {
         st->last_select_err = Z52_ASSET_ERR_NOT_FOUND;
         return Z52_COMMIT_ERR_REJECTED;
     }
-    return z52_photo_lut_pick_slot((uint32_t)r->slots[row]);
+    return z52_ui_pager_pick(&k_photo_lut_pager, row);
 }
 
 const char *z52_photo_lut_menu_option_label(uint32_t row) {

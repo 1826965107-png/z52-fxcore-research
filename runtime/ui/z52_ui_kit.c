@@ -41,11 +41,10 @@ void z52_ui_pager_open(const z52_ui_pager_desc_t *desc) {
 
 int z52_ui_pager_pick(const z52_ui_pager_desc_t *desc, uint32_t row) {
     z52_ui_shared_ram_t *r = z52_ui_ram();
-    if (!desc || r->pager_owner != desc || row >= r->count) {
+    if (!desc || !desc->on_select || r->pager_owner != desc || row >= r->count) {
         return Z52_COMMIT_ERR_REJECTED;
     }
-    desc->on_select(r->slots[row]);
-    return Z52_COMMIT_OK;
+    return desc->on_select(r->slots[row]);
 }
 
 const char *z52_ui_pager_row_label(const z52_ui_pager_desc_t *desc, uint32_t row) {

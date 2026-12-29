@@ -130,7 +130,7 @@ class TestMultiMenuAndLogLut(unittest.TestCase):
             )
             gen_h = td_path / "z52_menu_gen.h"
             alloc = generate_menu_tables_header(img, specs, gen_h)
-            self.assertEqual(len(alloc), 7)
+            self.assertEqual(len(alloc), 5)
             hdr = gen_h.read_text(encoding="utf-8")
             self.assertIn("#define Z52_MENU_HAS_PHOTO           1u", hdr)
             self.assertIn("#define Z52_MENU_HAS_VIDEO           1u", hdr)
@@ -138,14 +138,15 @@ class TestMultiMenuAndLogLut(unittest.TestCase):
             self.assertIn("#define Z52_MENU_HAS_CAM_SOUNDS      1u", hdr)
             self.assertIn("#define Z52_MENU_HAS_SETUP           0u", hdr)
             self.assertIn(f"const uint32_t z52_menu_photo_rows[{FW_DATA.STOCK_PHOTO_COUNT + 1}][11]", hdr)
-            self.assertIn(f"const uint32_t z52_menu_rows[{FW_DATA.STOCK_VIDEO_COUNT + 4}][11]", hdr)
-            self.assertIn(f"const uint32_t z52_menu_cam_sounds_rows[{FW_DATA.STOCK_CAMERA_SOUNDS_COUNT + 2}][11]", hdr)
+            self.assertIn(f"const uint32_t z52_menu_rows[{FW_DATA.STOCK_VIDEO_COUNT + 3}][11]", hdr)
+            self.assertIn(f"const uint32_t z52_menu_cam_sounds_rows[{FW_DATA.STOCK_CAMERA_SOUNDS_COUNT + 1}][11]", hdr)
 
-            # 17-option list and nested manager transitions
+            # 17-option nested list and AssetManager subpage transitions
             self.assertIn("z52_log_lut_menu_open", hdr)
+            self.assertIn("z52_log_lut_select_slot", hdr)
             self.assertIn("z52_log_lut_menu_option_label", hdr)
             self.assertIn("z52_log_lut_menu_short_label", hdr)
-            self.assertIn(".capacity            = 17u,", hdr)
+            self.assertRegex(hdr, r"\.capacity\s*=\s*17u,")
             self.assertIn("z52_menu_ev_nested[64]", hdr)
             self.assertIn("z52_menu_back_custom", hdr)
 

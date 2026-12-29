@@ -153,16 +153,14 @@ Z52/
 | 照片拍摄 → `照片 LUT` | 三合一面板（父页短标优先槽号并带强度如 `S01 75%`）：`当前 LUT` 进子页选择 `关闭` 或已导入槽 `01–16`（SNOR Word 4）；`强度` 原地暂存调节 `25%`/`50%`/`75%`/`100%`（SNOR Word 3，主/副拨轮首格即调，`OK` 单次提交、`MENU`/`BACK` 取消零写，关闭或待重选时禁用）；`管理 LUT` 进子页从 `SD:/IMPORT/PHOTO/` 浏览子目录导入 `.cube` 或二段确认删除槽位（不动源文件） |
 | 照片拍摄 → `柔光滤镜` | 两行面板：第一行 `类型` 循环 `关`/`白柔`/`黑柔`，第二行 `强度` 循环 `1/4`、`1/2`、`1`；预览与 JPEG 共用强度，C15/C30 下不显示预览与徽标 |
 | 照片拍摄 → `质感噪点` | 两行面板：第一行 `风格` 循环 `关`/`FUJI400`/`HP5`，第二行 `强度` 循环 `弱`/`中`/`强`；动态颗粒预览随新帧换种子，C15/C30 下不显示预览与徽标 |
-| 照片拍摄 → `动态照片` | 两行面板：第一行 `格式` 循环 `关`/`Apple`/`安卓`/`双模`，第二行 `实况录音` 原厂二值开关（`格式=关` 时灰显跳过；开录音时自动安全暂停电子快门音并在关闭后恢复）；回放带 `◎ LIVE` 徽标，按 `REC` 键机内有声回放 |
+| 照片拍摄 → `动态照片` | 两行面板：第一行 `格式` 循环 `关`/`Apple`/`安卓`/`双模`，第二行 `实况录音` OpenVG 矢量胶囊开关（`格式=关` 时灰显跳过；开录音时自动安全暂停电子快门音并在关闭后恢复）；回放带 `◎ LIVE` 徽标，按 `REC` 键机内有声回放 |
 | 照片拍摄 → 图像品质 + 释放模式 `C15`/`C30` + `d3` | 无新增菜单。C15/C30 下图像品质可选 `RAW+NORMAL` / `RAW` / `NORMAL`，d3 设置预拍时长 |
 | 视频拍摄 → `Log 设置` | `N-Log`、`S-Log3`、`Log3G10` |
-| 视频拍摄 → `视频 Log LUT` | 滚动选择 `关闭`、内置 `01: Rec.709`（硬件 DISP）或已导入槽 `02–16`（SNOR Word 4，17³ 3D LUT），仅 Log 色调生效（SDR/H.264/HLG 自动跳过）；开启伪色时暂停 |
-| 视频拍摄 → `导入视频 LUT` | 从 `SD:/IMPORT/VIDEO/` 浏览 `.cube` 并导入至槽 `02–16`，或二段确认删除已导入槽位 |
+| 视频拍摄 → `视频 Log LUT` | 二合一面板：`当前 LUT` 进子页滚动选择 `关闭`、内置 `01: Rec.709`（硬件 DISP）或已导入槽 `02–16`（SNOR Word 4，17³ 3D LUT，底栏显当前卡标识，仅 Log 色调生效，开启伪色时暂停）；`管理 LUT` 进子页从 `SD:/IMPORT/VIDEO/` 浏览子目录导入 `.cube` 或二段确认删除槽位 |
 | 视频拍摄 → `曝光色彩` | `关闭`、`ARRI IRE`、`SmallHD IRE` |
 | 视频文件类型 → `N-RAW` → 画面尺寸/帧频 | FX `6K`/`4K` 的 `3:2` 与 `16:9`（`30p`/`25p`/`24p`） |
 | 视频拍摄 → `视频品质 (N-RAW)` | `正常`、`基本`、`低`、`精细`，估算见[N-RAW 写入量](docs/reference/SENSOR_VIDEO.md#n-raw-四档写入量估算) |
-| 设定 → 照相机声音 → `自定义快门音` | 滚动选择 `关闭`、内置 `01–03`（`Leica M`/`机械单反`/`Film Click`）或已导入槽 `04–16`（SNOR Word 3）；静音模式自动灰显 |
-| 设定 → 照相机声音 → `导入快门音` | 从 `SD:/IMPORT/SOUND/` 浏览 `.wav` 并导入至槽 `04–16`，或二段确认删除已导入槽位 |
+| 设定 → 照相机声音 → `自定义快门音` | 二合一面板：`当前音效` 进子页滚动选择 `关闭`、内置 `01–03`（`Leica M`/`机械单反`/`Film Click`）或已导入槽 `04–16`（SNOR Word 3，底栏显当前卡标识，静音模式自动灰显）；`管理音效` 进子页从 `SD:/IMPORT/SOUND/` 浏览子目录导入 `.wav`（96 KiB 独立转换区不中断播放）或二段确认删除槽位 |
 | 设定 → 固件版本 | 底部第 4 行显示 `WL`（`Loader v3 + Patch OK (<T>T/<H>H)`、`debug` 档标注 `[DBG]` 等状态）或 `CF`（静态构建） |
 
 ---
@@ -172,7 +170,7 @@ Z52/
 照片 LUT、视频监看 LUT 与自定义快门音均支持**机内直接从 SD 卡导入**，无需电脑端预转换：
 
 1. 将标准 `.cube`（`17³`/`33³`/`65³`）或 `.wav`（8/16/24-bit，单声道/立体声）直接拷贝到 SD 卡对应目录：`IMPORT/PHOTO/`、`IMPORT/VIDEO/`、`IMPORT/SOUND/`。
-2. 在机身菜单进入 `照片 LUT → 管理 LUT`、`导入视频 LUT` 或 `导入快门音`。上下滚动，右键或 OK 进入（支持子目录），左键逐级返回并恢复上一层光标。文件列表最多显示 64 个匹配文件，优先显示文件名。
+2. 在机身菜单进入 `照片 LUT → 管理 LUT`、`视频 Log LUT → 管理 LUT` 或 `自定义快门音 → 管理音效`。上下滚动，右键或 OK 进入（支持子目录与分页），左键逐级返回并恢复上一层光标。
 3. `+ 新建` 使用首个可写空槽。覆盖时直接选已有槽，核对 `确认覆盖 Sxx?` 后再按 OK。左键取消确认。保存至 `Z52/LIB/`，无需先删除。
 4. 照片 LUT 自动注入原生 Neutral（`0x03C2`）Stage-0 完整配方并隔离机身优化校准与云创滤镜。删除槽位采用二段确认，仅删除 `Z52/LIB/` 下的库文件，**不触碰 `IMPORT/` 源文件**。
 
@@ -208,7 +206,7 @@ Z52_CUSTOM_FIRMWARE/
 │   └── crypto.py / package.py / verify.py / cipher_patch.py   解包、重打包、校验与无密钥 .fxpatch
 ├── runtime/                       第二层：相机端公共服务（Pure-RO，零 libc/libm，五子目录职责隔离）
 │   ├── core/                      z52_gate、z52_loader、z52_fwver、z52_ram.h、z52_mem.h
-│   ├── services/                  z52_persist、z52_fs/fs_replace、z52_settings、z52_card_cfg、z52_lut_io、z52_str
+│   ├── services/                  z52_persist、z52_fs、z52_file_browse、z52_asset_svc、z52_settings、z52_card_cfg、z52_lut_io、z52_str、z52_arena.h
 │   ├── drivers/                   z52_lv_pipe/lut3d、z52_disp_va、z52_isp_mipu/still、z52_still、z52_hud、z52_osd、z52_png_service、z52_vg、z52_gui_object
 │   ├── ui/                        z52_menu_kit、z52_ui_kit、z52_ui_memory、z52_ui_draw、z52_view_stack、widgets/*、z52_i18n.h
 │   └── codecs/                    z52_cube_fit（photo/video）、z52_wav_io（按需链接，不依赖 ui/）

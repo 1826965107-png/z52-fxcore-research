@@ -79,7 +79,7 @@ _Static_assert(sizeof(z52_dir_entry_t) == 92u, "z52_dir_entry_t must stay compac
 /*
  * Self-contained verified FileRef copied on user selection.
  * Downstream pages (Options / Slots / Confirm / AssetService) operate exclusively
- * on this verified FileRef and NEVER index dir_items[row] or trust display_name.
+ * on this verified FileRef and NEVER index raw directory arrays or trust display_name.
  */
 typedef struct z52_file_ref {
     char     drive;                                   /* Locked drive: 'A', 'B', or 'Q' */

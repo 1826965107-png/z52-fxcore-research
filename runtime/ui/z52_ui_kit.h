@@ -23,7 +23,7 @@
 #define Z52_UI_ROW_TEXT_CAP         96u
 #define Z52_UI_EXT_TEXT_SLOTS       75u /* slots 105..179: subtitle + 64 list rows + sub_title + 9 opt rows */
 #define Z52_UI_EXT_TEXT_MAX_U16     40u /* 40 UTF-16LE BMP code units + NUL (82 B/slot) */
-#define Z52_UI_MAX_DIR_FILES        64u
+#define Z52_UI_MAX_ROWS             64u
 
 /* ---- 1. Name Sanitization & Middle-Ellipsis Helpers (backed by runtime/services/z52_str) ---- */
 
@@ -56,7 +56,7 @@ static inline void z52_ui_make_short_name(const char *display_name, char *out, u
 typedef struct z52_ui_pager_desc {
     uint32_t    total_items; /* e.g. 17 for OFF + Slots 1..16 */
     uint32_t  (*get_active)(void);
-    void      (*on_select)(uint32_t item_idx);
+    int       (*on_select)(uint32_t item_idx);
     void      (*format_item)(uint32_t item_idx, char *out, uint32_t cap);
 } z52_ui_pager_desc_t;
 
@@ -136,7 +136,6 @@ typedef struct z52_ui_shared_ram {
     const z52_page_binding_t   *am_home_binding; /* Verified ancestor binding for AssetManager POP_TO */
     uint32_t am_home_page_gen;                   /* Verified ancestor page_gen for AssetManager POP_TO */
     uint32_t count, cursor;
-    uint32_t am_selected_file, am_file_count;
     uint32_t home_row, new_slot, option_row;
     uint32_t active_lang;
     z52_ui_obj_handle_t gui_obj_handle;
@@ -153,8 +152,6 @@ typedef struct z52_ui_shared_ram {
     char leaf_val_buf[48];                    /* right-aligned leaf 0x4B19 value formatting buffer */
     char subtitle_buf[Z52_UI_ROW_TEXT_CAP];   /* bilingual subtitle/footer formatting buffer */
     char value_buf[Z52_UI_ROW_TEXT_CAP];      /* bilingual parent right-value buffer */
-    /* Cached directory listing (64 x 88 B = 5,632 B; removed in C7 when last consumer migrates) */
-    z52_fs_dir_item_t dir_items[Z52_UI_MAX_DIR_FILES];
     /* Extended UTF-16LE buffers for sub-page slots 105..179 (75 x 82 B = 6,150 B) */
     uint16_t ext_u16_buf[Z52_UI_EXT_TEXT_SLOTS][Z52_UI_EXT_TEXT_MAX_U16 + 1u];
     /* Dedicated 64 KiB GUI pool control block (tracks page marks, obj blocks, draw batches) */

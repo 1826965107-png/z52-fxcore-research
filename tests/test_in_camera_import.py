@@ -233,7 +233,7 @@ static const z52_asset_io_t k_aio = {
 
 static uint32_t g_active = 0u;
 static uint32_t p_get(void) { return g_active; }
-static void p_sel(uint32_t idx) { g_active = idx; }
+static int p_sel(uint32_t idx) { g_active = idx; return Z52_COMMIT_OK; }
 static void p_fmt(uint32_t idx, char *out, uint32_t cap) {
     if (idx == 3u) { out[0] = 0; return; }
     if (idx == 0u) z52_ui_strlcpy(out, "OFF", cap);

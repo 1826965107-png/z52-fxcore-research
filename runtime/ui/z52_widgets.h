@@ -53,7 +53,7 @@ typedef struct z52_ui_control {
 typedef struct z52_ui_view_snapshot {
     const char *title;           /* UTF-8 title or status banner override */
     const char *subtitle;        /* Optional UTF-8 footer/context/hint line, or NULL */
-    uint16_t    row_count;       /* Visible valid rows (0..Z52_UI_MAX_DIR_FILES) */
+    uint16_t    row_count;       /* Visible valid rows (0..Z52_UI_MAX_ROWS) */
     uint16_t    cursor;          /* Active selected visible row */
     int32_t     checked_row;     /* >= 0 for native checkmark, -1 for none */
     uint8_t     input_caps;      /* Z52_UI_CAP_* bitmask driving native event table selection */
@@ -190,6 +190,7 @@ typedef struct z52_widget_file_picker {
     const z52_page_binding_t *next_binding;     /* Optional declarative next page pushed on pick */
     const void               *user_ctx;
     const z52_browse_io_t    *browse_io;        /* NULL in firmware -> native fw_fs / QSD2 */
+    char                    (*get_drive)(uint32_t *out_mount_gen); /* Optional locked volume provider */
 } z52_widget_file_picker_t;
 
 /* ---- 5. Multi-Layer Asset Manager Orchestrator ---- */

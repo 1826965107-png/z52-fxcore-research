@@ -1,4 +1,4 @@
-"""ZR-Style 8-Slot Customizable Video Log Monitor LUT feature (monitoring-only LiveView OSD)."""
+"""16-Slot Customizable Video Log Monitor LUT feature (monitoring-only LiveView OSD)."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -6,15 +6,21 @@ from pathlib import Path
 from z52patch.builder import Feature, HookSpec, LvPipeRequest, PngOverride, SettingSpec
 from z52patch.image import ROOT
 from z52patch.target import TargetProfile, load_target
-from z52patch.ui_schema import AssetManagerWidget, ListWidget, PageSpec, Text
+from z52patch.ui_schema import (
+    AssetManagerWidget,
+    ListWidget,
+    PageSpec,
+    PanelRowSpec,
+    PanelWidget,
+    SubPageSpec,
+    Text,
+)
 
 FEAT_DIR = Path(__file__).resolve().parent
 
 LOG_LUT_TITLE_EN = "Video Log LUT"
 LOG_LUT_OPTIONS = ("OFF", "01: Rec.709", *(f"S{i:02d}" for i in range(2, 17)))
 LOG_LUT_SHORT_OPTIONS = ("OFF", "709", *(f"S{i:02d}" for i in range(2, 17)))
-LOG_LUT_MGR_OPTIONS = ("Import from SD", "Delete")
-LOG_LUT_MGR_SHORTS = ("0/15",) * 2
 
 
 class VideoLogLutFeature(Feature):
@@ -48,32 +54,56 @@ class VideoLogLutFeature(Feature):
             PageSpec(
                 id="log_lut",
                 title=Text("视频 Log LUT", "Video Log LUT"),
-                widget=ListWidget(
-                    options=(
-                        Text("关闭", "OFF"),
-                        Text("01: Rec.709", "01: Rec.709"),
-                        *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(2, 17)),
-                    ),
-                    short_options=(
-                        Text("关", "OFF"),
-                        Text("709", "709"),
-                        *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(2, 17)),
+                widget=PanelWidget(
+                    rows=(
+                        PanelRowSpec(
+                            id="current_lut",
+                            label=Text("当前 LUT", "Current LUT"),
+                            kind="subpage",
+                            value_label_fn="z52_log_lut_panel_current_label",
+                            sub_page="log_lut_select",
+                        ),
+                        PanelRowSpec(
+                            id="manage",
+                            label=Text("管理 LUT", "Manage LUT"),
+                            kind="subpage",
+                            sub_page="log_lut_manage",
+                        ),
                     ),
                     get_fn="z52_log_lut_menu_get",
-                    pick_fn="z52_log_lut_menu_pick",
-                    on_open_fn="z52_log_lut_menu_open",
-                    get_option_label_fn="z52_log_lut_menu_option_label",
                     get_short_label_fn="z52_log_lut_menu_short_label",
                 ),
-                after_stock_row=7,
-                category="video",
-                target="video",
-            ),
-            PageSpec(
-                id="log_lut_mgr",
-                title=Text("导入视频 LUT", "Import Video LUT"),
-                widget=AssetManagerWidget(
-                    desc_sym="z52_log_lut_mgr_desc",
+                subpages=(
+                    SubPageSpec(
+                        id="log_lut_select",
+                        title=Text("选择视频 LUT", "Select Video LUT"),
+                        widget=ListWidget(
+                            options=(
+                                Text("关闭", "OFF"),
+                                Text("01: Rec.709", "01: Rec.709"),
+                                *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(2, 17)),
+                            ),
+                            short_options=(
+                                Text("关", "OFF"),
+                                Text("709", "709"),
+                                *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(2, 17)),
+                            ),
+                            get_fn="z52_log_lut_menu_get",
+                            pick_fn="z52_log_lut_select_slot",
+                            on_open_fn="z52_log_lut_menu_open",
+                            get_option_label_fn="z52_log_lut_menu_option_label",
+                            get_short_label_fn="z52_log_lut_menu_short_label",
+                            get_subtitle_fn="z52_log_lut_select_subtitle",
+                        ),
+                    ),
+                    SubPageSpec(
+                        id="log_lut_manage",
+                        title=Text("管理视频 LUT", "Manage Video LUT"),
+                        widget=AssetManagerWidget(
+                            desc_sym="z52_log_lut_mgr_desc",
+                        ),
+                        uses_ui_pool=True,
+                    ),
                 ),
                 after_stock_row=7,
                 category="video",

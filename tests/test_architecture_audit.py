@@ -1155,6 +1155,78 @@ int main(void) {{
             photo_lut_menus = [m for m in p_full.menus if m.feature == "photo_lut"]
             self.assertEqual([m.spec.id for m in photo_lut_menus], ["photo_lut"])
 
+    def test_c7_full_migration_zero_legacy_residuals_and_isolation(self) -> None:
+        """C7 (Phase 3C) hard guard: 2->1 log_lut/shutter_sound, FilePicker pcnnp_af, dir_items[64] deleted."""
+        from features import PRESETS, REGISTRY
+        from z52patch.plan import plan_build
+        from z52patch.target import Z52_C120_PROFILE
+
+        # 1. Consolidated root PageSpecs: log_lut (1), shutter_sound (1), pcnnp_af (1 with FilePicker subpage)
+        self.assertEqual([s.id for s in REGISTRY["log_lut"]().menu_items()], ["log_lut"])
+        self.assertEqual(REGISTRY["log_lut"]().menu_items()[0].widget_kind, "panel")
+        self.assertEqual([s.id for s in REGISTRY["shutter_sound"]().menu_items()], ["shutter_sound"])
+        self.assertEqual(REGISTRY["shutter_sound"]().menu_items()[0].widget_kind, "panel")
+        pcnnp_specs = REGISTRY["pcnnp_af"]().menu_items()
+        self.assertEqual([s.id for s in pcnnp_specs], ["pcnnp_af"])
+        self.assertEqual([sp.id for sp in pcnnp_specs[0].subpages], ["pcnnp_af_model"])
+        self.assertEqual(pcnnp_specs[0].subpages[0].widget_kind, "file_picker")
+
+        all_ids = [s.id for cls in REGISTRY.values() for s in cls().menu_items()]
+        for removed_id in ("photo_lut_strength", "photo_lut_mgr", "log_lut_mgr", "shutter_sound_mgr"):
+            self.assertNotIn(removed_id, all_ids)
+
+        # 2. Zero residue of deleted fixed-RAM directory table, private model page, and legacy pick callbacks
+        forbidden_tokens = (
+            "dir_items",
+            "am_file_count",
+            "am_selected_file",
+            "Z52_UI_MAX_DIR_FILES",
+            '"log_lut_mgr"',
+            '"shutter_sound_mgr"',
+            "shutter_sound_mgr",
+            "k_z52_pcnnp_model_binding",
+            "z52_log_lut_menu_pick",
+            "z52_shutter_sound_menu_pick",
+        )
+        for scan_root in (ROOT / "features", ROOT / "runtime", ROOT / "z52patch"):
+            for p in scan_root.rglob("*"):
+                if p.suffix not in (".c", ".h", ".py"):
+                    continue
+                txt = p.read_text(encoding="utf-8", errors="ignore")
+                for tok in forbidden_tokens:
+                    self.assertNotIn(tok, txt, f"Removed legacy token '{tok}' leaked in {p.relative_to(ROOT)}")
+
+        # 3. Single-feature isolation for log_lut, shutter_sound, and pcnnp_af
+        for prof in ("release", "debug"):
+            p_log = plan_build(["gate", "log", "log_lut"], mode="dynamic", profile=prof, target=Z52_C120_PROFILE)
+            self.assertEqual([m.spec.id for m in p_log.menus], ["log", "log_lut"])
+            log_srcs = {s.path.name for s in p_log.sources if s.status == "linked"}
+            for banned in ("photo_lut.c", "shutter_sound.c", "z52_isp_mipu.c", "z52_wav_io.c"):
+                self.assertNotIn(banned, log_srcs)
+
+            p_sht = plan_build(["gate", "shutter_sound"], mode="dynamic", profile=prof, target=Z52_C120_PROFILE)
+            self.assertEqual([m.spec.id for m in p_sht.menus], ["shutter_sound"])
+            sht_srcs = {s.path.name for s in p_sht.sources if s.status == "linked"}
+            for banned in ("photo_lut.c", "z52_log_lut.c", "z52_isp_mipu.c", "z52_cube_fit.c"):
+                self.assertNotIn(banned, sht_srcs)
+
+        p_pcn = plan_build(["gate", "pcnnp_af"], mode="dynamic", profile="debug", target=Z52_C120_PROFILE)
+        self.assertEqual([m.spec.id for m in p_pcn.menus], ["pcnnp_af"])
+        pcn_srcs = {s.path.name for s in p_pcn.sources if s.status == "linked"}
+        self.assertIn("file_picker.c", pcn_srcs)
+        self.assertIn("z52_file_browse.c", pcn_srcs)
+        for banned in ("z52_asset_svc.c", "asset_mgr.c", "z52_card_cfg.c"):
+            self.assertNotIn(banned, pcn_srcs)
+
+        # 4. Full preset menu counts: release=9, debug=11
+        p_rel = plan_build(list(PRESETS["full"]), mode="dynamic", profile="release", target=Z52_C120_PROFILE)
+        self.assertEqual(len(p_rel.menus), 9)
+        p_dbg = plan_build(
+            [*PRESETS["full"], "pcnnp_af", "h265_opengate", "ptp_debug", "observer"],
+            mode="dynamic", profile="debug", target=Z52_C120_PROFILE,
+        )
+        self.assertEqual(len(p_dbg.menus), 11)
+
 
 if __name__ == "__main__":
     unittest.main()

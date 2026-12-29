@@ -9,6 +9,8 @@
 #include "z52_settings.h"
 #include "z52_mem.h"
 #include "z52_fs.h"
+#include "z52_file_browse.h"
+#include "z52_view_stack.h"
 #include "z52_crc32.h"
 #include "z52_rtos.h"
 #include "z52_cam_state.h"
@@ -31,13 +33,16 @@
 #define Z52_PCNNP_RUNNING            3u
 #define Z52_PCNNP_SCAN_WAIT_MS       8000u
 #define Z52_PCNNP_CALLS              4u
-#define Z52_PCNNP_MAX_LIST_FILES     16u
-#define Z52_PCNNP_NAME_CAP           64u
+#define Z52_PCNNP_ROOT_DIR           "Z52\\PCNNP"
+#define Z52_PCNNP_REL_PATH_CAP       Z52_FILE_REF_PATH_MAX
+#define Z52_PCNNP_NAME_CAP           Z52_FILE_REF_NAME_MAX
 
 int z52_pcnnp_ensure_worker(void);
 char z52_pcnnp_patch_drive(uint32_t *generation);
 void z52_pcnnp_scan_pending(void);
 void z52_pcnnp_notify_and_wait(uint32_t timeout_ms);
+uint32_t z52_pcnnp_build_model_path(
+    char *out, uint32_t cap, char drive, const char *rel_path);
 
 /* Phase-2 NPU model loading contract: passed to z52_pcnnp_npu_apply_verified()
  * strictly on scan_task after full read-only validation, CRC/padding check,
@@ -78,6 +83,8 @@ typedef struct z52_pcnnp_ram {
     _Alignas(64) uint8_t header[Z52_PCNNP_HEADER_BYTES];
     _Alignas(64) uint8_t chunk[Z52_PCNNP_CHUNK_BYTES];
     _Alignas(64) uint8_t stack[4096];
+    _Alignas(64) char selected_rel_path[Z52_PCNNP_REL_PATH_CAP];
+    _Alignas(64) char selected_short_rel[Z52_PCNNP_REL_PATH_CAP];
     _Alignas(64) char selected_name[Z52_PCNNP_NAME_CAP];
 } z52_pcnnp_ram_t;
 
@@ -109,17 +116,16 @@ uint32_t z52_pcnnp_apply_xm6_tables(
 uint32_t z52_pcnnp_npu_apply_verified(const z52_pcnnp_verified_model_t *verified);
 void z52_pcnnp_npu_restore_stock(void);
 
-struct z52_page_binding;
-
 void z52_pcnnp_init(void);
 void z52_pcnnp_tick(void);
 uint32_t z52_pcnnp_menu_get(void);
 uint32_t z52_pcnnp_sens_get(void);
 int z52_pcnnp_sens_set(uint32_t step);
 
-/* SD model nested file-selector subpage (pushed from PanelWidget row 1). */
+/* SD model declarative FilePicker subpage callbacks (PanelWidget row 1). */
 const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap);
-extern const struct z52_page_binding k_z52_pcnnp_model_binding;
+z52_view_result_t z52_pcnnp_model_on_pick(
+    uint32_t idx, const z52_file_ref_t *ref, const void *user_ctx);
 
 void z52_pcnnp_load_before(uint64_t *regs);
 void z52_pcnnp_load_after(uint64_t *regs);

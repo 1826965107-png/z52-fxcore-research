@@ -1,6 +1,6 @@
 #include "pcnnp_af.h"
 #include "z52_i18n.h"
-#include "z52_widgets.h"
+#include "z52_ui_kit.h"
 
 #define F32_0_20 0x3E4CCCCDu
 #define F32_0_30 0x3E99999Au
@@ -93,8 +93,11 @@ static void pcnnp_init_if_needed(volatile z52_pcnnp_af_state_t *st) {
         st->version == Z52_PCNNP_VERSION) {
         return;
     }
+    z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
     z52_mem_zero_vol(st, sizeof(*st));
-    z52_mem_zero(z52_pcnnp_ram()->selected_name, Z52_PCNNP_NAME_CAP);
+    z52_mem_zero(ram->selected_rel_path, sizeof(ram->selected_rel_path));
+    z52_mem_zero(ram->selected_short_rel, sizeof(ram->selected_short_rel));
+    z52_mem_zero(ram->selected_name, sizeof(ram->selected_name));
     st->version = Z52_PCNNP_VERSION;
     st->mode = Z52_PCNNP_MODE_STOCK;
     st->applied_mode = Z52_PCNNP_MODE_STOCK;
@@ -326,7 +329,7 @@ static uint64_t pcnnp_rom_slot(uint32_t slot, uint32_t *cap) {
 }
 
 typedef struct pcnnp_source {
-    char path[96];
+    char path[Z52_FILE_REF_FULL_MAX];
     uint32_t request;
     char drive;
     uint32_t kind;
@@ -353,22 +356,43 @@ static uint32_t pcnnp_path_eq_ci(const volatile char *a, const char *b, uint32_t
     return 0u;
 }
 
-static uint32_t pcnnp_build_model_path(char *out, uint32_t cap, char drive, const char *name) {
-    static const char k_mid[] = ":\\Z52\\PCNNP\\";
-    if (!out || !name || name[0] == '\0' || cap < sizeof(k_mid) + 2u) return 0u;
-    if (drive != 'A' && drive != 'B' && drive != 'Q') return 0u;
-    out[0] = drive;
-    uint32_t pos = 1u;
-    for (uint32_t i = 0u; k_mid[i] != '\0'; ++i) {
-        out[pos++] = k_mid[i];
+static uint32_t pcnnp_qsd2_path_eq(const volatile char *vfs_rel, const char *target_rel) {
+    /* Strip optional "Q:" and leading separators on QSD2 entry to match fb_enum_qsd2(). */
+    uint32_t off = 0u;
+    if (vfs_rel[0] != '\0' && vfs_rel[1] == ':') off = 2u;
+    while (off < Z52_QEMU_VFS_PATH_MAX && (vfs_rel[off] == '\\' || vfs_rel[off] == '/')) {
+        off++;
     }
-    for (uint32_t i = 0u; name[i] != '\0'; ++i) {
-        const char c = name[i];
-        if (c == '/' || c == '\\' || c == ':' || pos + 1u >= cap) return 0u;
-        if (c == '.' && name[i + 1u] == '.') return 0u;
-        out[pos++] = c;
+    if (off >= Z52_QEMU_VFS_PATH_MAX) return 0u;
+    return pcnnp_path_eq_ci(vfs_rel + off, target_rel, Z52_QEMU_VFS_PATH_MAX - off);
+}
+
+/* Strictly confine model paths to "<drive>:\\Z52\\PCNNP\\<rel_path>" (including nested
+ * subdirectories), rejecting traversal, drive prefixes, >127 B relative paths, and truncation. */
+uint32_t z52_pcnnp_build_model_path(
+    char *out, uint32_t cap, char drive, const char *rel_path) {
+    if (!out || !rel_path || rel_path[0] == '\0' || cap < 15u) return 0u;
+    const char drv = z52_browse_norm_drive(drive);
+    if (drv == '\0') return 0u;
+
+    char norm_rel[Z52_FILE_REF_PATH_MAX];
+    if (!z52_path_validate_rel(rel_path, norm_rel, (uint32_t)sizeof(norm_rel)) ||
+        norm_rel[0] == '\0') {
+        return 0u;
     }
-    out[pos] = '\0';
+    char full_rel[Z52_FILE_REF_PATH_MAX];
+    if (!z52_path_join_bounded(Z52_PCNNP_ROOT_DIR, norm_rel, full_rel, (uint32_t)sizeof(full_rel))) {
+        return 0u;
+    }
+    uint32_t rlen = 0u;
+    while (full_rel[rlen] != '\0') rlen++;
+    if (rlen + 4u > cap) return 0u;
+    out[0] = drv;
+    out[1] = ':';
+    out[2] = '\\';
+    for (uint32_t i = 0u; i <= rlen; ++i) {
+        out[3u + i] = full_rel[i];
+    }
     return 1u;
 }
 
@@ -376,7 +400,7 @@ static uint32_t scan_error(uint32_t request) {
     volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
     if (z52_cam_is_recording()) return Z52_PCNNP_ERR_RECORDING;
     if (__atomic_load_n(&st->sd_request, __ATOMIC_ACQUIRE) != request ||
-        z52_pcnnp_ram()->selected_name[0] == '\0')
+        z52_pcnnp_ram()->selected_rel_path[0] == '\0')
         return Z52_PCNNP_ERR_CANCELLED;
     return Z52_PCNNP_ERR_OK;
 }
@@ -400,7 +424,7 @@ static uint32_t pcnnp_source_current(const pcnnp_source_t *source) {
             (e->flags & Z52_QEMU_VFS_FLAG_DISABLED) == 0u &&
             e->payload_va == source->payload_va &&
             e->payload_size == source->size &&
-            pcnnp_path_eq_ci(e->rel_path, source->path + 3u, sizeof(e->rel_path)) != 0u) ? 1u : 0u;
+            pcnnp_qsd2_path_eq(e->rel_path, source->path + 3u) != 0u) ? 1u : 0u;
 }
 
 static uint32_t pcnnp_pick_qsd2(pcnnp_source_t *source, const char *rel) {
@@ -415,7 +439,7 @@ static uint32_t pcnnp_pick_qsd2(pcnnp_source_t *source, const char *rel) {
         volatile const z52_qemu_vfs_entry_t *e = &vfs->entries[i];
         if ((e->flags & Z52_QEMU_VFS_FLAG_VALID) == 0u ||
             (e->flags & Z52_QEMU_VFS_FLAG_DISABLED) != 0u ||
-            !pcnnp_path_eq_ci(e->rel_path, rel, sizeof(e->rel_path))) continue;
+            !pcnnp_qsd2_path_eq(e->rel_path, rel)) continue;
         source->kind = PCNNP_SOURCE_QSD2;
         source->drive = 'Q';
         source->generation = generation;
@@ -430,23 +454,40 @@ static uint32_t pcnnp_pick_qsd2(pcnnp_source_t *source, const char *rel) {
 
 /* Pin the volume and its mount generation at the user's explicit file pick. */
 static int pcnnp_select_file_source(
-    pcnnp_source_t *source, const char *name, uint32_t request, char drive, uint32_t gen) {
+    pcnnp_source_t *source,
+    const char *rel_path,
+    const char *short_rel_path,
+    uint32_t request,
+    char drive,
+    uint32_t gen) {
     z52_mem_zero(source, sizeof(*source));
     source->request = request;
     source->drive = drive;
     source->generation = gen;
     source->fd = -1;
-    if (!pcnnp_build_model_path(source->path, (uint32_t)sizeof(source->path), drive, name)) {
+    if (!z52_pcnnp_build_model_path(source->path, (uint32_t)sizeof(source->path), drive, rel_path)) {
         return -1;
     }
     if (scan_error(request) || !(gen & 1u) || z52_fs_mount_gen(drive) != gen) return -1;
     if (drive == 'Q') {
-        if (!pcnnp_pick_qsd2(source, source->path + 3)) return 0;
+        if (!pcnnp_pick_qsd2(source, source->path + 3u)) return 0;
         return (source->generation == gen && pcnnp_source_current(source)) ? 1 : -1;
     }
     int32_t rc = z52_fs_stat_size(source->path, &source->size);
     if (!pcnnp_source_current(source)) return -1;
-    return rc == Z52_FS_OK ? 1 : (rc == Z52_FS_ERR_STAT ? 0 : -1);
+    if (rc == Z52_FS_OK) return 1;
+    /* FAT32 LFN open fallback: try ONLY confirmed 8.3 short_rel_path on the SAME locked volume. */
+    if (rc == Z52_FS_ERR_STAT && short_rel_path && short_rel_path[0] != '\0' &&
+        !pcnnp_path_eq_ci(short_rel_path, rel_path, Z52_PCNNP_REL_PATH_CAP)) {
+        if (!z52_pcnnp_build_model_path(source->path, (uint32_t)sizeof(source->path), drive, short_rel_path)) {
+            return -1;
+        }
+        if (scan_error(request) || z52_fs_mount_gen(drive) != gen) return -1;
+        rc = z52_fs_stat_size(source->path, &source->size);
+        if (!pcnnp_source_current(source)) return -1;
+        if (rc == Z52_FS_OK) return 1;
+    }
+    return (rc == Z52_FS_ERR_STAT) ? 0 : -1;
 }
 
 static uint32_t pcnnp_source_open(pcnnp_source_t *source) {
@@ -637,13 +678,15 @@ static uint32_t verify_selected_file(volatile z52_pcnnp_af_state_t *st, uint32_t
     z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
     const char drive = (char)st->sd_drive;
     const uint32_t gen = st->sd_mount_gen;
-    char name[Z52_PCNNP_NAME_CAP];
-    z52_ui_strlcpy(name, ram->selected_name, sizeof(name));
+    char rel_path[Z52_PCNNP_REL_PATH_CAP];
+    char short_rel[Z52_PCNNP_REL_PATH_CAP];
+    z52_ui_strlcpy(rel_path, ram->selected_rel_path, (uint32_t)sizeof(rel_path));
+    z52_ui_strlcpy(short_rel, ram->selected_short_rel, (uint32_t)sizeof(short_rel));
 
     pcnnp_source_t src;
-    int found = pcnnp_select_file_source(&src, name, request, drive, gen);
+    int found = pcnnp_select_file_source(&src, rel_path, short_rel, request, drive, gen);
     uint32_t slot = 0u;
-    const int fn_slot = z52_pcnnp_parse_filename_slot(name);
+    const int fn_slot = z52_pcnnp_parse_filename_slot(rel_path);
     if (fn_slot >= 0) slot = (uint32_t)fn_slot;
 
     uint32_t rc = Z52_PCNNP_ERR_IO_FAIL;
@@ -661,7 +704,7 @@ static uint32_t verify_selected_file(volatile z52_pcnnp_af_state_t *st, uint32_t
                 rc = pcnnp_read_exact(&src, ram->header, (uint32_t)sizeof(ram->header), n);
                 if (!rc) {
                     uint64_t rom_va = 0ULL;
-                    rc = resolve_model_slot(name, ram->header, n, src.size, &slot, &rom_va, &model);
+                    rc = resolve_model_slot(rel_path, ram->header, n, src.size, &slot, &rom_va, &model);
                     if (!rc) {
                         rc = check_model_body(&src, (const uint8_t *)(uintptr_t)rom_va, &model, n, &stock);
                     }
@@ -723,7 +766,97 @@ void z52_pcnnp_scan_pending(void) {
     __atomic_store_n(&st->sd_busy, 0u, __ATOMIC_RELEASE);
 }
 
-static void request_file_scan(volatile z52_pcnnp_af_state_t *st, const char *filename) {
+static const char *pcnnp_basename(const char *path) {
+    if (!path) return "";
+    const char *base = path;
+    for (const char *p = path; *p != '\0'; ++p) {
+        if (*p == '\\' || *p == '/') base = p + 1;
+    }
+    return base;
+}
+
+static int pcnnp_extract_open_paths(
+    const z52_file_ref_t *ref,
+    char *open_rel, uint32_t open_cap,
+    char *short_rel, uint32_t short_cap,
+    char *disp_name, uint32_t disp_cap) {
+    if (!ref || (ref->flags & Z52_FREF_F_DIR) != 0u) return 0;
+
+    char norm_root[Z52_FILE_REF_ROOT_MAX];
+    if (!z52_path_validate_rel(ref->root_dir, norm_root, (uint32_t)sizeof(norm_root)) ||
+        !pcnnp_path_eq_ci(norm_root, Z52_PCNNP_ROOT_DIR, (uint32_t)sizeof(norm_root))) {
+        return 0;
+    }
+
+    const char *primary = ref->rel_path;
+    const char *fallback = ((ref->flags & Z52_FREF_F_HAS_SHORT) != 0u) ? ref->short_rel_path : "";
+    if ((ref->flags & Z52_FREF_F_UNOPENABLE_LFN) != 0u) {
+        if ((ref->flags & Z52_FREF_F_HAS_SHORT) == 0u || ref->short_rel_path[0] == '\0') {
+            return 0;
+        }
+        primary = ref->short_rel_path;
+        fallback = "";
+    }
+
+    if (!primary || primary[0] == '\0') return 0;
+    if (!z52_path_validate_rel(primary, open_rel, open_cap) || open_rel[0] == '\0') {
+        return 0;
+    }
+    char full_probe[Z52_FILE_REF_FULL_MAX];
+    if (!z52_pcnnp_build_model_path(full_probe, (uint32_t)sizeof(full_probe), ref->drive, open_rel)) {
+        return 0;
+    }
+
+    short_rel[0] = '\0';
+    if (fallback && fallback[0] != '\0') {
+        if (z52_path_validate_rel(fallback, short_rel, short_cap) && short_rel[0] != '\0') {
+            if (!z52_pcnnp_build_model_path(full_probe, (uint32_t)sizeof(full_probe), ref->drive, short_rel)) {
+                short_rel[0] = '\0';
+            }
+        } else {
+            short_rel[0] = '\0';
+        }
+    }
+
+    const char *dn = (ref->display_name[0] != '\0')
+        ? pcnnp_basename(ref->display_name)
+        : pcnnp_basename(open_rel);
+    if (!dn || dn[0] == '\0') dn = pcnnp_basename(open_rel);
+    z52_ui_strlcpy(disp_name, dn, disp_cap);
+    return 1;
+}
+
+static void pcnnp_restore_stock_selection(
+    volatile z52_pcnnp_af_state_t *st, z52_pcnnp_ram_t *ram) {
+    if (__atomic_load_n(&st->sd_busy, __ATOMIC_ACQUIRE) != 0u) {
+        __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
+        z52_pcnnp_notify_and_wait(500u);
+    }
+    uint32_t idle = 0u;
+    if (!__atomic_compare_exchange_n(&st->sd_busy, &idle, Z52_PCNNP_PREPARING,
+                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        /* Worker still draining slow I/O: signal cancel & restore without racing on state. */
+        ram->selected_rel_path[0] = '\0';
+        ram->selected_short_rel[0] = '\0';
+        ram->selected_name[0] = '\0';
+        __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
+        z52_pcnnp_npu_restore_stock();
+        return;
+    }
+    z52_mem_zero(ram->selected_rel_path, sizeof(ram->selected_rel_path));
+    z52_mem_zero(ram->selected_short_rel, sizeof(ram->selected_short_rel));
+    z52_mem_zero(ram->selected_name, sizeof(ram->selected_name));
+    clear_results(st);
+    st->last_error = 0u;
+    st->sd_finished = 0u;
+    st->sd_drive = 0u;
+    st->sd_mount_gen = 0u;
+    z52_pcnnp_npu_restore_stock();
+    __atomic_store_n(&st->sd_busy, 0u, __ATOMIC_RELEASE);
+}
+
+static void request_file_scan_ref(
+    volatile z52_pcnnp_af_state_t *st, const z52_file_ref_t *ref) {
     z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
     if (__atomic_load_n(&st->sd_busy, __ATOMIC_ACQUIRE) != 0u) {
         __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
@@ -735,17 +868,46 @@ static void request_file_scan(volatile z52_pcnnp_af_state_t *st, const char *fil
     clear_results(st);
     st->last_error = 0u;
     st->sd_slot = 0u;
-    z52_ui_strlcpy(ram->selected_name, filename, Z52_PCNNP_NAME_CAP);
+    z52_mem_zero(ram->selected_rel_path, sizeof(ram->selected_rel_path));
+    z52_mem_zero(ram->selected_short_rel, sizeof(ram->selected_short_rel));
+    z52_mem_zero(ram->selected_name, sizeof(ram->selected_name));
+
     uint32_t req = __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
     st->sd_queued_request = req;
-    uint32_t gen = 0u;
-    char drive = z52_pcnnp_patch_drive(&gen);
-    st->sd_drive = (uint32_t)(uint8_t)drive;
-    st->sd_mount_gen = gen;
-    uint32_t rc = scan_error(req);
-    if (!rc && (!(gen & 1u) || z52_fs_mount_gen(drive) != gen))
+
+    uint32_t patch_gen = 0u;
+    const char patch_drive = z52_pcnnp_patch_drive(&patch_gen);
+    const char ref_drive = ref ? z52_browse_norm_drive(ref->drive) : '\0';
+    st->sd_drive = (uint32_t)(uint8_t)patch_drive;
+    st->sd_mount_gen = patch_gen;
+
+    uint32_t rc = Z52_PCNNP_ERR_OK;
+    if (z52_cam_is_recording()) {
+        rc = Z52_PCNNP_ERR_RECORDING;
+    } else if (!patch_drive || !(patch_gen & 1u) ||
+               !ref || ref_drive != patch_drive ||
+               ref->mount_gen != patch_gen ||
+               z52_fs_mount_gen(patch_drive) != patch_gen) {
         rc = Z52_PCNNP_ERR_STALE_MOUNT;
-    if (!rc && z52_pcnnp_ensure_worker() != 0) rc = Z52_PCNNP_ERR_WORKER;
+    } else if (!pcnnp_extract_open_paths(
+                   ref,
+                   ram->selected_rel_path, (uint32_t)sizeof(ram->selected_rel_path),
+                   ram->selected_short_rel, (uint32_t)sizeof(ram->selected_short_rel),
+                   ram->selected_name, (uint32_t)sizeof(ram->selected_name))) {
+        z52_mem_zero(ram->selected_rel_path, sizeof(ram->selected_rel_path));
+        z52_mem_zero(ram->selected_short_rel, sizeof(ram->selected_short_rel));
+        z52_mem_zero(ram->selected_name, sizeof(ram->selected_name));
+        rc = Z52_PCNNP_ERR_IO_FAIL;
+    } else {
+        rc = scan_error(req);
+        if (!rc && z52_fs_mount_gen(patch_drive) != patch_gen) {
+            rc = Z52_PCNNP_ERR_STALE_MOUNT;
+        }
+        if (!rc && z52_pcnnp_ensure_worker() != 0) {
+            rc = Z52_PCNNP_ERR_WORKER;
+        }
+    }
+
     if (rc) {
         if (rc == Z52_PCNNP_ERR_RECORDING) st->sd_rec_skips++;
         st->last_error = rc;
@@ -826,79 +988,26 @@ const char *z52_pcnnp_short_label(uint32_t idx) {
     return NULL;
 }
 
-/* ---- Nested SD Model File Selector (pushed from PanelWidget Row 1) ---- */
+/* ---- Declarative FilePicker Callback & Row 1 Value Formatter ---- */
 
-static void model_menu_open(void) {
+z52_view_result_t z52_pcnnp_model_on_pick(
+    uint32_t idx, const z52_file_ref_t *ref, const void *user_ctx) {
+    (void)idx;
+    (void)user_ctx;
     volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
     z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
     pcnnp_init_if_needed(st);
 
-    z52_ui_shared_ram_t *r = z52_ui_ram();
-    r->count = 1u;
-    r->cursor = 0u;
-    r->am_file_count = 0u;
-    r->am_drive = '\0';
-
-    if (z52_cam_is_recording()) return;
-
-    uint32_t gen = 0u;
-    const char drive = z52_pcnnp_patch_drive(&gen);
-    if (!drive || !(gen & 1u) || z52_fs_mount_gen(drive) != gen) return;
-
-    char dir_path[16];
-    static const char k_dir[] = "A:\\Z52\\PCNNP";
-    z52_mem_copy_to_vol(dir_path, k_dir, sizeof(k_dir));
-    dir_path[0] = drive;
-
-    uint32_t cnt = 0u;
-    char out_drv = '\0';
-    if (z52_fs_list_dir(dir_path, ".pcn", r->dir_items, Z52_PCNNP_MAX_LIST_FILES, &cnt, &out_drv) != Z52_FS_OK) {
-        return;
-    }
-    if (cnt > Z52_PCNNP_MAX_LIST_FILES) cnt = Z52_PCNNP_MAX_LIST_FILES;
-    r->am_file_count = cnt;
-    r->am_drive = drive;
-    r->count = 1u + cnt;
-    for (uint32_t i = 0u; i < cnt; ++i) {
-        if (ram->selected_name[0] != '\0' &&
-            pcnnp_path_eq_ci(r->dir_items[i].name, ram->selected_name, Z52_PCNNP_NAME_CAP)) {
-            r->cursor = 1u + i;
-        }
-    }
-}
-
-static void model_menu_pick(uint32_t row) {
-    volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
-    z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
-    pcnnp_init_if_needed(st);
-
-    if (row == 0u) {
-        if (__atomic_load_n(&st->sd_busy, __ATOMIC_ACQUIRE) != 0u) {
-            __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
-            z52_pcnnp_notify_and_wait(500u);
-        }
-        uint32_t idle = 0u;
-        if (!__atomic_compare_exchange_n(&st->sd_busy, &idle, Z52_PCNNP_PREPARING,
-                                         0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            /* Worker still draining slow I/O: signal cancel & restore without racing on state. */
-            ram->selected_name[0] = '\0';
-            __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
-            z52_pcnnp_npu_restore_stock();
-            return;
-        }
-        z52_mem_zero(ram->selected_name, Z52_PCNNP_NAME_CAP);
-        clear_results(st);
-        st->last_error = 0u;
-        st->sd_finished = 0u;
-        z52_pcnnp_npu_restore_stock();
-        __atomic_store_n(&st->sd_busy, 0u, __ATOMIC_RELEASE);
-        return;
+    if (!ref) {
+        pcnnp_restore_stock_selection(st, ram);
+    } else {
+        request_file_scan_ref(st, ref);
     }
 
-    z52_ui_shared_ram_t *r = z52_ui_ram();
-    const uint32_t idx = row - 1u;
-    if (idx >= r->am_file_count || r->dir_items[idx].name[0] == '\0') return;
-    request_file_scan(st, r->dir_items[idx].name);
+    z52_view_result_t res = {0};
+    res.op = Z52_VIEW_RES_POP;
+    res.dirty_mask = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
+    return res;
 }
 
 const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap) {
@@ -909,7 +1018,7 @@ const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap) {
     if (__atomic_load_n(&st->sd_busy, __ATOMIC_ACQUIRE)) {
         return zh ? "校验中" : "Checking";
     }
-    if (ram->selected_name[0] == '\0' || !st->sd_finished) {
+    if (!st->sd_finished) {
         return zh ? "内置默认" : "Stock";
     }
     if (st->last_error == Z52_PCNNP_ERR_RECORDING) return zh ? "录制中" : "REC";
@@ -918,6 +1027,9 @@ const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap) {
         st->sd_drive == 0u || !(st->sd_mount_gen & 1u) ||
         z52_fs_mount_gen((char)st->sd_drive) != st->sd_mount_gen) {
         return zh ? "卡已变更" : "Card Changed";
+    }
+    if (ram->selected_name[0] == '\0') {
+        return st->last_error ? (zh ? "无效路径" : "Invalid") : (zh ? "内置默认" : "Stock");
     }
     z52_ui_format_name(ram->selected_name, buf, cap, 16u, 1);
     if (st->sd_reject_mask || st->last_error) {
@@ -931,104 +1043,6 @@ const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap) {
     }
     return buf;
 }
-
-static int model_subpage_on_enter(z52_view_stack_t *vs, z52_view_frame_t *frame, const void *cfg) {
-    (void)vs;
-    (void)cfg;
-    if (!frame) return Z52_VIEW_ERR_ARG;
-    model_menu_open();
-    z52_ui_shared_ram_t *r = z52_ui_ram();
-    const uint16_t cnt = (uint16_t)r->count;
-    const uint16_t cur = (cnt > 0u && r->cursor < cnt) ? (uint16_t)r->cursor : 0u;
-    z52_view_frame_set_list(frame, cnt, cur, (uint32_t)cur + 1u, 0u);
-    return Z52_VIEW_OK;
-}
-
-static z52_view_result_t model_subpage_on_event(
-    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    const z52_ui_action_t *act, const void *cfg) {
-    (void)vs;
-    (void)cfg;
-    z52_view_result_t res = {0};
-    if (!frame || !act) return res;
-    if (act->kind == Z52_UI_ACT_CONFIRM || act->kind == Z52_UI_ACT_MOVE_RIGHT) {
-        model_menu_pick((uint32_t)frame->row);
-        res.op = Z52_VIEW_RES_POP;
-        res.dirty_mask = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
-        return res;
-    }
-    if (act->kind == Z52_UI_ACT_BACK || act->kind == Z52_UI_ACT_MOVE_LEFT) {
-        res.op = Z52_VIEW_RES_POP;
-        res.dirty_mask = Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE;
-        return res;
-    }
-    res.op = Z52_VIEW_RES_DEFAULT;
-    return res;
-}
-
-static const char *model_subpage_format_row(
-    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
-    (void)vs;
-    (void)frame;
-    (void)cfg;
-    if (row == 0u) return (lang == FW_LANG_ZH) ? "内置默认" : "Stock (ROM)";
-    z52_ui_shared_ram_t *r = z52_ui_ram();
-    const uint32_t idx = row - 1u;
-    if (idx >= r->am_file_count || !buf || cap == 0u) return "";
-    z52_ui_format_name(r->dir_items[idx].name, buf, cap, 36u, 1);
-    return buf;
-}
-
-static void model_subpage_build_snapshot(
-    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
-    uint32_t lang, const void *cfg, z52_ui_view_snapshot_t *out) {
-    (void)vs;
-    (void)cfg;
-    out->title           = (lang == FW_LANG_ZH) ? "SD模型" : "SD Model";
-    out->subtitle        = (lang == FW_LANG_ZH) ? "← 返回  [OK] 确认" : "L Back  [OK] Select";
-    out->row_count       = frame ? frame->item_count : 1u;
-    out->cursor          = frame ? frame->row : 0u;
-    out->checked_row     = -1;
-    out->input_caps      = Z52_UI_CAP_STAY_ON_PICK | Z52_UI_CAP_BACK;
-    out->show_chevrons   = 0u;
-    out->all_disabled    = 0u;
-    out->format_row      = model_subpage_format_row;
-    out->is_row_disabled = NULL;
-    out->format_row_value = NULL;
-    out->get_row_control  = NULL;
-    out->row_cfg         = NULL;
-}
-
-static const z52_widget_page_t k_z52_pcnnp_model_page = {
-    .base = {
-        .flags            = Z52_VIEW_PAGE_F_CARD_BOUND | Z52_VIEW_PAGE_F_IMMEDIATE,
-        .viewport_rows    = 6u,
-        .on_enter         = model_subpage_on_enter,
-        .on_pause         = NULL,
-        .on_resume        = NULL,
-        .on_exit          = NULL,
-        .on_refresh       = NULL,
-        .on_event         = model_subpage_on_event,
-        .on_preview       = NULL,
-        .on_cancel        = NULL,
-        .on_commit        = NULL,
-        .on_retry_save    = NULL,
-        .get_state_ver    = NULL,
-        .resolve_item_row = NULL,
-    },
-    .build_snapshot = model_subpage_build_snapshot,
-};
-
-const z52_page_binding_t k_z52_pcnnp_model_binding = {
-    .page         = &k_z52_pcnnp_model_page.base,
-    .config       = NULL,
-    .feature_id   = 0u,
-    .page_id      = 12u,
-    .commit_nav   = Z52_NAV_POP,
-    .flags        = 0u,
-    .arena_budget = 0u,
-};
 
 /* ABI v3 call trampolines pass the same stack frame to both callbacks.
  * Store the address as an opaque key only. A full table drops the sample. */

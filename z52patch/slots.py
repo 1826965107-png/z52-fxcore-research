@@ -78,7 +78,7 @@ def format_mask128(mask: int) -> str:
 
 
 # Canonical explicit full-path resident loader source manifest (no directory globs;
-# patch-only policy & z52_fs_replace.c are strictly excluded from resident builds).
+# patch-only policy, z52_file_browse.c & z52_asset_svc.c are strictly excluded from resident builds).
 RESIDENT_LOADER_SOURCES: tuple[Path, ...] = (
     ROOT / "runtime" / "core" / "z52_gate.c",
     ROOT / "runtime" / "services" / "z52_persist.c",

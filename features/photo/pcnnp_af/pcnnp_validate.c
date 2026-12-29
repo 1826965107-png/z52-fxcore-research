@@ -241,15 +241,19 @@ static char ascii_upper(char c) {
 
 int z52_pcnnp_parse_filename_slot(const char *name) {
     if (!name) return -1;
+    const char *base = name;
+    for (const char *p = name; *p != '\0'; ++p) {
+        if (*p == '\\' || *p == '/') base = p + 1;
+    }
     static const char k_prefix[5] = {'S', 'L', 'O', 'T', '0'};
     static const char k_suffix[5] = {'.', 'P', 'C', 'N', '\0'};
     for (uint32_t i = 0u; i < 5u; ++i) {
-        if (ascii_upper(name[i]) != k_prefix[i]) return -1;
+        if (ascii_upper(base[i]) != k_prefix[i]) return -1;
     }
-    const char d = name[5];
+    const char d = base[5];
     if (d < '0' || d > '9') return -1;
     for (uint32_t i = 0u; i < 5u; ++i) {
-        if (ascii_upper(name[6u + i]) != k_suffix[i]) return -1;
+        if (ascii_upper(base[6u + i]) != k_suffix[i]) return -1;
     }
     return (int)(d - '0');
 }

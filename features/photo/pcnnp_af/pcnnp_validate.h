@@ -71,8 +71,9 @@ int z52_pcnnp_detect_z8m1_slot(
     uint32_t available,
     uint32_t *out_slot);
 
-/* Parse slot index [0..9] from canonical "SLOT0d.PCN" filename (case-insensitive);
- * returns 0..9 on match, or -1 for arbitrary user filenames (e.g. "FURSUIT_V33C.PCN"). */
+/* Parse slot index [0..9] from canonical "SLOT0d.PCN" filename or relative path
+ * (extracts basename after last '\\' or '/', case-insensitive); returns 0..9 on match,
+ * or -1 for arbitrary user filenames (e.g. "SUB\\FURSUIT_V33C.PCN"). */
 int z52_pcnnp_parse_filename_slot(const char *name);
 
 #endif /* Z52_FEAT_PCNNP_VALIDATE_H */

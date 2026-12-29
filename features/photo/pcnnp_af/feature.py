@@ -8,7 +8,14 @@ from z52patch.builder import Feature, SettingSpec
 from z52patch.hooks import HookSpec
 from z52patch.image import ROOT
 from z52patch.target import TargetProfile, load_target
-from z52patch.ui_schema import PageSpec, PanelRowSpec, PanelWidget, Text
+from z52patch.ui_schema import (
+    FilePickerWidget,
+    PageSpec,
+    PanelRowSpec,
+    PanelWidget,
+    SubPageSpec,
+    Text,
+)
 
 FEAT_DIR = Path(__file__).resolve().parent
 
@@ -32,7 +39,7 @@ class PcnnpAfFeature(Feature):
     )
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_pcnnp_tick"
-    ram_bytes = 5696  # state + aligned I/O + 4 KiB worker stack + 64 B selected model name
+    ram_bytes = 5952  # state + aligned I/O + 4 KiB worker stack + rel/short/display model paths
     ram_align = 64
 
     def settings(self) -> tuple[SettingSpec, ...]:
@@ -73,7 +80,7 @@ class PcnnpAfFeature(Feature):
                             label=Text("SD模型", "SD Model"),
                             kind="subpage",
                             value_label_fn="z52_pcnnp_model_row_value",
-                            sub_page_sym="k_z52_pcnnp_model_binding",
+                            sub_page="pcnnp_af_model",
                         ),
                     ),
                     get_fn="z52_pcnnp_menu_get",
@@ -84,6 +91,20 @@ class PcnnpAfFeature(Feature):
                         Text("标准", "STD"),
                     ),
                     get_short_label_fn="z52_pcnnp_short_label",
+                ),
+                subpages=(
+                    SubPageSpec(
+                        id="pcnnp_af_model",
+                        title=Text("SD模型", "SD Model"),
+                        widget=FilePickerWidget(
+                            root_dir="Z52\\PCNNP",
+                            extensions=(".pcn",),
+                            fixed_first_item=Text("内置默认", "Stock (ROM)"),
+                            on_pick_fn="z52_pcnnp_model_on_pick",
+                            get_drive_fn="z52_pcnnp_patch_drive",
+                        ),
+                        uses_ui_pool=True,
+                    ),
                 ),
                 after_stock_row=9,
                 category="photo",

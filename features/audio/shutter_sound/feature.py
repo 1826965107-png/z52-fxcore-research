@@ -5,7 +5,15 @@ from pathlib import Path
 
 from z52patch.builder import Feature, SettingSpec
 from z52patch.image import ROOT
-from z52patch.ui_schema import AssetManagerWidget, ListWidget, PageSpec, Text
+from z52patch.ui_schema import (
+    AssetManagerWidget,
+    ListWidget,
+    PageSpec,
+    PanelRowSpec,
+    PanelWidget,
+    SubPageSpec,
+    Text,
+)
 
 FEAT_DIR = Path(__file__).resolve().parent
 
@@ -70,46 +78,66 @@ class ShutterSoundFeature(Feature):
     MENU_ITEM_ID = 12183
     MENU_LABEL_EN = "Shutter sound"
     MENU_LABEL_ZH = "自定义快门音"
-    MENU_OPTIONS = ("OFF", "Leica M", "Mech DSLR", "Film Click", *(f"S{i:02d}" for i in range(4, 17)))
-    MENU_SHORT_OPTIONS = ("OFF", "Leica", "DSLR", "Film", *(f"S{i:02d}" for i in range(4, 17)))
-    MGR_OPTIONS = ("Import from SD", "Delete")
-    MGR_SHORT_OPTIONS = ("0/13",) * 2
 
     def menu_items(self) -> list[PageSpec]:
         return [
             PageSpec(
                 id="shutter_sound",
                 title=Text("自定义快门音", "Shutter sound"),
-                widget=ListWidget(
-                    options=(
-                        Text("关闭", "OFF"),
-                        Text("Leica M", "Leica M"),
-                        Text("机械单反", "Mech DSLR"),
-                        Text("Film Click", "Film Click"),
-                        *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(4, 17)),
-                    ),
-                    short_options=(
-                        Text("关", "OFF"),
-                        Text("Leica", "Leica"),
-                        Text("单反", "DSLR"),
-                        Text("Film", "Film"),
-                        *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(4, 17)),
+                widget=PanelWidget(
+                    rows=(
+                        PanelRowSpec(
+                            id="current_sound",
+                            label=Text("当前音效", "Current Sound"),
+                            kind="subpage",
+                            value_label_fn="z52_shutter_sound_panel_current_label",
+                            sub_page="shutter_sound_select",
+                        ),
+                        PanelRowSpec(
+                            id="manage",
+                            label=Text("管理音效", "Manage Sound"),
+                            kind="subpage",
+                            sub_page="shutter_sound_manage",
+                        ),
                     ),
                     get_fn="z52_shutter_sound_menu_get",
-                    pick_fn="z52_shutter_sound_menu_pick",
-                    on_open_fn="z52_shutter_sound_menu_open",
-                    get_option_label_fn="z52_shutter_sound_menu_option_label",
                     get_short_label_fn="z52_shutter_sound_menu_short_label",
                 ),
-                after_stock_row=2,
-                category="audio",
-                target="camera_sounds",
-            ),
-            PageSpec(
-                id="shutter_sound_mgr",
-                title=Text("导入快门音", "Import shutter WAV"),
-                widget=AssetManagerWidget(
-                    desc_sym="z52_shutter_mgr_desc",
+                subpages=(
+                    SubPageSpec(
+                        id="shutter_sound_select",
+                        title=Text("选择快门音", "Select Shutter Sound"),
+                        widget=ListWidget(
+                            options=(
+                                Text("关闭", "OFF"),
+                                Text("Leica M", "Leica M"),
+                                Text("机械单反", "Mech DSLR"),
+                                Text("Film Click", "Film Click"),
+                                *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(4, 17)),
+                            ),
+                            short_options=(
+                                Text("关", "OFF"),
+                                Text("Leica", "Leica"),
+                                Text("单反", "DSLR"),
+                                Text("Film", "Film"),
+                                *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(4, 17)),
+                            ),
+                            get_fn="z52_shutter_sound_menu_get",
+                            pick_fn="z52_shutter_sound_select_slot",
+                            on_open_fn="z52_shutter_sound_menu_open",
+                            get_option_label_fn="z52_shutter_sound_menu_option_label",
+                            get_short_label_fn="z52_shutter_sound_menu_short_label",
+                            get_subtitle_fn="z52_shutter_sound_select_subtitle",
+                        ),
+                    ),
+                    SubPageSpec(
+                        id="shutter_sound_manage",
+                        title=Text("管理快门音", "Manage Shutter Sound"),
+                        widget=AssetManagerWidget(
+                            desc_sym="z52_shutter_mgr_desc",
+                        ),
+                        uses_ui_pool=True,
+                    ),
                 ),
                 after_stock_row=2,
                 category="audio",

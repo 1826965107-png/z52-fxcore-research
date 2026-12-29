@@ -31,10 +31,10 @@ runtime/drivers/z52_vg.c              ← 同步 GRAPHIC 任务 OpenVG IPC 批�
 | --- | --- | --- | --- |
 | `ChoiceWidget` | `widgets/choice.c` | 1–9 项静态单选（如 Log、伪色） | `OK`/右键立即选中并返回；支持可选 `confirm_prompt` 弹原厂 `0x021` 是/否弹窗 |
 | `ToggleWidget` | `widgets/panel.c` + `z52_ui_draw.c` | 独立 2 态开关 | 原生 OpenVG 圆角胶囊开关（ON/OFF 及置灰态），行文案与右值列自动省略「开/关」字样；`←` 返回上级，右键/`OK`/拨轮原地切换 |
-| `PanelWidget` + `PanelRowSpec` | `widgets/panel.c` | 1–64 行参数面板（超 9 行或含子页自动走 64 槽滚动池；照片 LUT、柔光、颗粒、N-RAW 码率、实况照片、AI 识别增强） | 支持 7 类行控件：`stepper`/`radio`/`toggle`/`subpage`/`number`/`action`/`info`，支持 `visible_if` 稳定 `row_id` 焦点恢复与只读说明行。全站统一**暂存浏览/编辑两态**：浏览态 `←` 返回上级、`OK`/右键进入暂存编辑/切开关/进子页/执行动作，主/副拨轮首格进入编辑并步进 1 格（零写入）；编辑态右侧方块条原地不变宽并展开 `◀ … ▶`、其余行置灰锁定 `↑/↓`、右对齐底栏切换为「`←→调节 [OK]存 [MENU]取消`」，`MENU`/`BACK` 零写入取消回浏览态，`OK` 仅在变值时提交一次（支持失败保留草稿与延迟保存重试） |
+| `PanelWidget` + `PanelRowSpec` | `widgets/panel.c` | 1–64 行参数面板（超 9 行或含子页自动走 64 槽滚动池；照片 LUT、视频 Log LUT、自定义快门音、柔光、颗粒、N-RAW 码率、实况照片、AI 识别增强） | 支持 7 类行控件：`stepper`/`radio`/`toggle`/`subpage`/`number`/`action`/`info`，支持 `visible_if` 稳定 `row_id` 焦点恢复与只读说明行。全站统一**暂存浏览/编辑两态**：浏览态 `←` 返回上级、`OK`/右键进入暂存编辑/切开关/进子页/执行动作，主/副拨轮首格进入编辑并步进 1 格（零写入）；编辑态右侧方块条原地不变宽并展开 `◀ … ▶`、其余行置灰锁定 `↑/↓`、右对齐底栏切换为「`←→调节 [OK]存 [MENU]取消`」，`MENU`/`BACK` 零写入取消回浏览态，`OK` 仅在变值时提交一次（支持失败保留草稿与延迟保存重试） |
 | `InfoViewerWidget` | `widgets/info_viewer.c` | 只读长文说明/诊断分页 | 按像素宽度与 UTF-16 容量自动折行并分页，支持上下翻页与返回 |
-| `ListWidget` | `widgets/list.c` | 1–17 项动态滚动单选（16 槽 LUT / 快门音） | 支持 `on_open_fn` 懒扫描 SD 与动态行文案 |
-| `FilePickerWidget` | `widgets/file_picker.c` | 独立 SD 卡子目录文件选择页 | 声明 `root_dir`/`ext_filter`/`on_pick_fn`，页内 `ui_pool.page_arena` 支持子目录逐段进退、目录优先自然排序、`FileRef` 身份锁定与卷代次绑定 |
+| `ListWidget` | `widgets/list.c` | 1–17 项动态滚动单选（16 槽 LUT / 快门音子页） | 支持 `on_open_fn` 懒扫描 SD、动态行文案与可选 `get_subtitle_fn` 卷标识底栏 |
+| `FilePickerWidget` | `widgets/file_picker.c` | 独立 SD 卡子目录文件选择页（如 `pcnnp_af` Row 1「SD模型」） | 声明 `root_dir`/`extensions`/`fixed_first_item`/`on_pick_fn` 及可选 `get_drive_fn`（锁定补丁来源卷），页内 `ui_pool.page_arena` 支持子目录逐段进退、目录优先自然排序、`FileRef` 身份锁定与卷代次绑定，只读按需链接不引入写事务 |
 | `AssetManagerWidget` | `widgets/asset_mgr.c` | 4 层双卡导入/删除管理器 | 显式卷切换 + `FilePicker` + 可选选项页 + 槽位页（含在用置灰拦截）+ `confirm.c`（`0x021` 弹窗），经 `z52_asset_svc` 同卷事务提交 |
 | `Confirm`（辅助服务） | `widgets/confirm.c` | 任意破坏性/覆盖操作二次确认 | 调 `z52_ui_confirm_set_prompt()` + 返回 `Z52_VIEW_RES_BEGIN_CONFIRM` 即自动弹出原厂 `0x021` 弹窗（默认高亮「否」） |
 

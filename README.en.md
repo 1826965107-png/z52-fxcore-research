@@ -150,16 +150,14 @@ Z52/
 | Photo shooting → `Photo LUT` | Unified 3-in-1 panel (parent short label shows slot + strength, e.g. `S01 75%`): `Current LUT` opens the selector for `OFF` or imported slots `01–16` (SNOR Word 4); `Strength` uses in-place staged editing for `25%`/`50%`/`75%`/`100%` (SNOR Word 3; Main/Sub dial 1st-click enters edit & steps, `OK` commits once, `MENU`/`BACK` cancels with zero writes, disabled when OFF or awaiting reselect); `Manage LUT` browses `SD:/IMPORT/PHOTO/` subdirectories to import `.cube` files or 2-tap confirm delete slots (source untouched). |
 | Photo shooting → `Mist filter` | Two-row panel: `Type` cycles `OFF`/`White`/`Black`; `Strength` cycles `1/4`, `1/2`, `1`. Preview and JPEG share the strength values; C15/C30 hides the preview and badge. |
 | Photo shooting → `Film grain` | Two-row panel: `Style` cycles `OFF`/`Fuji 400`/`HP5`; `Strength` cycles `Low`/`Med`/`High`. Dynamic grain preview changes seed per frame; C15/C30 hides the preview and badge. |
-| Photo shooting → `Live Photo` | Two-row panel: `Format` cycles `OFF`/`Apple`/`Android`/`Both`; `Audio Rec` uses a native 4-state stock toggle switch (greyed out and skipped when `Format` is `OFF`; electronic shutter sound pauses automatically while audio recording is active and restores when stopped). Playback shows an `◎ LIVE` badge and plays with audio via `REC`. |
+| Photo shooting → `Live Photo` | Two-row panel: `Format` cycles `OFF`/`Apple`/`Android`/`Both`; `Audio Rec` uses an OpenVG vector capsule toggle switch (greyed out and skipped when `Format` is `OFF`; electronic shutter sound pauses automatically while audio recording is active and restores when stopped). Playback shows an `◎ LIVE` badge and plays with audio via `REC`. |
 | Photo shooting → Image quality, release mode `C15`/`C30` and `d3` | Use the existing menus. Select `RAW+NORMAL`, `RAW` or `NORMAL` in C15/C30 and set the pre-release duration with d3. |
 | Video recording → `Log settings` | `N-Log`, `S-Log3`, `Log3G10` |
-| Video recording → `Video Log LUT` | Scrolling selector for `OFF`, built-in `01: Rec.709` (hardware DISP) or imported slots `02–16` (SNOR Word 4, 17³ 3D LUT). Active in Log tone only (SDR/H.264/HLG bypassed). False color pauses the LUT. |
-| Video recording → `Import Video LUT` | Browse `SD:/IMPORT/VIDEO/*.cube` to import into slots `02–16`, or 2-tap confirm delete an imported slot. |
+| Video recording → `Video Log LUT` | Unified 2-in-1 panel: `Current LUT` opens the selector for `OFF`, built-in `01: Rec.709` (hardware DISP) or imported slots `02–16` (SNOR Word 4, 17³ 3D LUT; footer shows browse card, active in Log tone only, paused by False color); `Manage LUT` browses `SD:/IMPORT/VIDEO/` subdirectories to import `.cube` files or 2-tap confirm delete slots. |
 | Video recording → `False color` | `OFF`, `ARRI IRE`, `SmallHD IRE` |
 | Video file type → `N-RAW` → Frame size/frame rate | FX `6K`/`4K`, `3:2` or `16:9`, at `30p`/`25p`/`24p` |
 | Video recording → `Video quality (N-RAW)` | `Normal`, `Basic`, `Low`, `Fine`. See [estimated write rates](docs/reference/SENSOR_VIDEO.md#n-raw-四档写入量估算). |
-| Setup → Camera sounds → `Shutter sound` | Scrolling selector for `OFF`, built-in `01–03` (`Leica M`, `Mech DSLR`, `Film Click`) or imported slots `04–16` (SNOR Word 3). Unavailable in silent mode. |
-| Setup → Camera sounds → `Import shutter WAV` | Browse `SD:/IMPORT/SOUND/*.wav` to import into slots `04–16`, or 2-tap confirm delete an imported slot. |
+| Setup → Camera sounds → `Shutter sound` | Unified 2-in-1 panel: `Current Sound` opens the selector for `OFF`, built-in `01–03` (`Leica M`, `Mech DSLR`, `Film Click`) or imported slots `04–16` (SNOR Word 3; footer shows browse card, unavailable in silent mode); `Manage Sound` browses `SD:/IMPORT/SOUND/` subdirectories to import `.wav` files (isolated 96 KiB conversion workspace) or 2-tap confirm delete slots. |
 | Setup → Firmware version | The fourth line from the bottom shows `WL` with status such as `Loader v3 + Patch OK (<T>T/<H>H)` (`[DBG]` for debug builds), or `CF` for static builds. |
 
 ---
@@ -169,7 +167,7 @@ Z52/
 Photo LUTs, video monitoring LUTs and custom shutter sounds are **imported directly on-camera from the SD card** without host-side pre-conversion:
 
 1. Copy standard `.cube` (`17³`/`33³`/`65³`) or `.wav` (8/16/24-bit, mono/stereo) files to `IMPORT/PHOTO/`, `IMPORT/VIDEO/` or `IMPORT/SOUND/` on the SD card.
-2. Open `Photo LUT → Manage LUT`, `Import Video LUT` or `Import shutter WAV` in the camera menu. Scroll with Up and Down. Right or OK opens the highlighted item (including subdirectories). Left restores the previous list and cursor. The browser lists up to 64 matching files.
+2. Open `Photo LUT → Manage LUT`, `Video Log LUT → Manage LUT` or `Shutter sound → Manage Sound` in the camera menu. Scroll with Up and Down. Right or OK opens the highlighted item (including subdirectories and pagination). Left restores the previous list and cursor.
 3. Choose `+ New` for the first free slot or select an existing slot and confirm replacement with OK. Left cancels confirmation. The camera saves the converted file under `Z52/LIB/`.
 4. Photo LUTs automatically inject the native Neutral (`0x03C2`) Stage-0 recipe and isolate active Picture Controls and Cloud Recipes. Deleting a slot uses a 2-tap confirmation and removes only the library file under `Z52/LIB/`, **leaving `IMPORT/` source files untouched**.
 
@@ -205,7 +203,7 @@ Z52_CUSTOM_FIRMWARE/
 │   └── crypto.py / package.py / verify.py / cipher_patch.py   Unpacking, repacking, verification and keyless .fxpatch
 ├── runtime/                        Layer 2. Read-only camera services without libc or libm (5 role subdirs)
 │   ├── core/                       z52_gate, z52_loader, z52_fwver, z52_ram.h, z52_mem.h
-│   ├── services/                   z52_persist, z52_fs/fs_replace, z52_settings, z52_card_cfg, z52_lut_io, z52_str
+│   ├── services/                   z52_persist, z52_fs, z52_file_browse, z52_asset_svc, z52_settings, z52_card_cfg, z52_lut_io, z52_str, z52_arena.h
 │   ├── drivers/                    z52_lv_pipe/lut3d, z52_disp_va, z52_isp_mipu/still, z52_still, z52_hud, z52_osd, z52_png_service, z52_vg, z52_gui_object
 │   ├── ui/                         z52_menu_kit, z52_ui_kit, z52_ui_memory, z52_ui_draw, z52_view_stack, widgets/*, z52_i18n.h
 │   └── codecs/                     z52_cube_fit (photo/video), z52_wav_io (on-demand, zero dependency on ui/)
