@@ -71,7 +71,7 @@ PATCH_EXT_RAM_SIZE: int = int(_PEXT["size"])
 PATCH_EXT_RAM_LIMIT_VA: int = EXT_RAM_VA
 PATCH_EXT_RAM_VA: int = PATCH_EXT_RAM_LIMIT_VA - PATCH_EXT_RAM_SIZE
 PATCH_EXT_RAM_CODE_VA: int = CAVE_CODE_LIMIT - PATCH_EXT_RAM_SIZE
-SD_STAGING_RAM_SIZE: int = int(_PEXT.get("debug_staging_size", 0x10000))
+SD_STAGING_RAM_SIZE: int = int(_PEXT["staging_pool_size"])
 SD_STAGING_RAM_VA: int = PATCH_EXT_RAM_LIMIT_VA - SD_STAGING_RAM_SIZE
 SD_CHUNK_SIZE: int = int(_PEXT.get("sd_chunk_size", 0x40000))
 PATCH_EXT_ALLOC_LIMIT_VA: int = SD_STAGING_RAM_VA
@@ -96,7 +96,7 @@ def _validate_layout() -> None:
         raise ValueError(f"ram.patch_ext.size must be 4 KiB aligned: {PATCH_EXT_RAM_SIZE:#x}")
     if (SD_STAGING_RAM_SIZE & 0xFFF) != 0 or SD_STAGING_RAM_SIZE > PATCH_EXT_RAM_SIZE:
         raise ValueError(
-            f"ram.patch_ext.debug_staging_size ({SD_STAGING_RAM_SIZE:#x}) must be 4 KiB aligned "
+            f"ram.patch_ext.staging_pool_size ({SD_STAGING_RAM_SIZE:#x}) must be 4 KiB aligned "
             f"and <= ram.patch_ext.size ({PATCH_EXT_RAM_SIZE:#x})"
         )
     if PATCH_EXT_RAM_CODE_VA <= WL_LOAD_VA:

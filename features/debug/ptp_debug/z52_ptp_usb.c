@@ -137,7 +137,7 @@ static uint32_t ptp_cb_submit_exec(void *ctx, void *cmd) {
         uint32_t bulk_sz = hdr.body_len - hdr_sz;
         fxp2_fs_write_req_t wreq;
         z52_mem_copy64(&wreq, payload + sizeof(fxp2_req_hdr_t), hdr_sz);
-        if (__atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE) != Z52_PTP_STAGE_OWNER_FS ||
+        if (z52_staging_owner_load() != Z52_STAGE_OWNER_PTP_FS ||
             __atomic_load_n(&st->fs_pipe_err, __ATOMIC_ACQUIRE) != 0u ||
             __atomic_load_n(&st->fs_close_pending, __ATOMIC_ACQUIRE) != 0u ||
             !ptp_write_is_authorized(st, cur_sid) ||
@@ -193,7 +193,7 @@ static uint32_t ptp_cb_submit_exec(void *ctx, void *cmd) {
     }
     /* C1: Never overwrite ptp_sd_staging_slot(0) while async write slots, read prefetch, or screenshot owns it */
     if (is_bulk_write &&
-        (__atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE) != Z52_PTP_STAGE_OWNER_FS ||
+        (z52_staging_owner_load() != Z52_STAGE_OWNER_PTP_FS ||
          __atomic_load_n(&st->fs_pipe_slot_st[0], __ATOMIC_ACQUIRE) != 0u ||
          __atomic_load_n(&st->fs_pipe_slot_st[1], __ATOMIC_ACQUIRE) != 0u ||
          __atomic_load_n(&st->fs_rd_pre_busy, __ATOMIC_ACQUIRE) != 0u)) {

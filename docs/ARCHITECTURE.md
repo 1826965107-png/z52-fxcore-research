@@ -134,7 +134,7 @@ flowchart LR
 
 **槽号规则**
 
-- 槽 ID 保持稳定，不随列表顺序重排；新增槽优先填空洞。当前 `70..77` 已分配给 `h265_opengate`、`78..79` 已分配给 `pcnnp_af`（均仅 `--profile debug`，`release` 常驻零漂移）：槽 78 用同一次调用的寄存器保存区地址配对 PCNNP 加载前后步骤，仅统计从小于 15 到 15 的转换；槽 79 跟踪 XM6 ELF 加载，嵌套返回后才处理待更新的 AI 表。
+- 槽 ID 保持稳定，不随列表顺序重排；新增槽优先填空洞。当前 `70..77` 已分配给 `h265_opengate`、`78..87` 已分配给 `pcnnp_af`（均已转正进 `release` 档，仅 `64..69` 保留给 `--profile debug` 的 `ptp_debug`）：槽 78 跟踪 PCNNP 加载步进转换，槽 79 跟踪 XM6 ELF 加载，槽 `80..87` 承载 IPU 准入/排空门控（`fw_ipu_ready` 准入与探测、`fw_ipu_take`/`fw_ipu_post`/`fw_ipu_drv_{submit,complete,reset}` 与 `fw_pcnnp_dma` 观测），另以 0 槽 CAS 包装 `0x0A02FBAA58` 处的 `ipu_service` 回调指针。
 - 槽 19 仍为 `0x4103BB48 → 0x4103E540` 原厂选择器，槽 62 仍为 `0x40FE6AB8 → 0x40D6F958` 通用设置保存。常驻 Loader 不含业务策略。
 - 区分上限 128、活跃数和最大 ID。`z52_loader_api_t`（`struct_size = 192 B`）通过只读双 64 位位图 `slot_valid_mask[2]` 与 `before_only_mask[2]` 校验注册，先判 `< 128` 再查位。
 - 常驻每槽每阶段采用单入口函数指针（`hooks[128][2]`，拒绝重复注册）；多订阅由补丁侧静态分发函数按确定顺序调用。Loader 最多 16 个周期函数。新增逻辑槽或修改跳板/构建档案（`--profile`）会改变 `loader_id`，需要重刷匹配的 `eg2270_loader.bi`。
@@ -148,7 +148,7 @@ flowchart LR
 
 **为什么需要 `b_cond_skip`**　RAW 预拍需在 P1（`0x40E765DC`）与 P5（`0x40E719F0`）按条件跳过原指令以阻止提前释放，普通 `call` 跳板必定调原目标且看不到 `x19`/`x23`；`b_cond_skip` 保持零策略，细节见[静照专题](reference/STILL_CAPTURE.md)。
 
-**双视图 W^X 内存布局**　全目标 13 个内存分区由 [layout.toml](../firmware/z52_c120/layout.toml) 统一定义并在构建期执行无重叠校验（`python3 patch.py --show-layout`）。动态补丁 RX 视图 `0x40900000..0x40B7FFFF`、RW 别名 `0x0A16300000..0x0A1657FFFF`（总容量 `2.5 MiB`，尾部静态借出 `1 MiB` `ram.patch_ext`，有效代码上限锁定 `1.5 MiB` `0x40900000..0x40A7FFFF`，静态构建代码上限同步收紧至 `0x40A80000` 并由 `z52_static_early_reset_trampoline` 在冷启/暖唤醒清零已分配 `patch_ext` 槽，格式见 [FIRMWARE_FORMAT](reference/FIRMWARE_FORMAT.md#启动挂点与动态加载)）。常驻代码位于 `0x408D4000..0x408FFFFF`，状态页在 `+0xF000`（`2,480 B / 4,096 B`，见 [z52_loader.h](../runtime/core/z52_loader.h)）。
+**双视图 W^X 内存布局**　全目标 13 个内存分区由 [layout.toml](../firmware/z52_c120/layout.toml) 统一定义并在构建期执行无重叠校验（`python3 patch.py --show-layout`）。动态补丁 RX 视图 `0x40900000..0x40B7FFFF`、RW 别名 `0x0A16300000..0x0A1657FFFF`（总容量 `2.5 MiB`，尾部静态借出 `1,808 KiB` `ram.patch_ext`，有效代码上限锁定 `752 KiB` `0x40900000..0x409BBFFF`，静态构建代码上限同步收紧至 `0x409BC000` 并由 `z52_static_early_reset_trampoline` 在冷启/暖唤醒清零已分配 `patch_ext` 槽，格式见 [FIRMWARE_FORMAT](reference/FIRMWARE_FORMAT.md#启动挂点与动态加载)）。常驻代码位于 `0x408D4000..0x408FFFFF`，状态页在 `+0xF000`（`2,480 B / 4,096 B`，见 [z52_loader.h](../runtime/core/z52_loader.h)）。
 
 ### 从伪色菜单到第一帧
 
@@ -162,7 +162,7 @@ flowchart LR
 `runtime/` 按职责拆分为五个无反向依赖的子目录，所有代码保持 `data = 0 B, bss = 0 B` 且零 libc/libm：
 
 - `runtime/core/`：开机门控、暖唤醒清零、FXCore 常驻 Loader（ABI v3）、版本页 `0x2ED`、RAM 分区，以及依托 `firmware/<target>/fw_platform_backend.h` 实现的跨 E6/E7 内存/Cache/屏障/计时原语与轻量 RTOS 任务/同步封装（`z52_gate`、`z52_loader`、`z52_fwver`、`z52_ram.h`、`z52_mem.h`、`z52_rtos.h`；严格限定任务上下文，禁在真硬件 ISR 调阻塞/唤醒原语）。
-- `runtime/services/`：持久化、文件系统、页内目录浏览与 128-bit SD CID 辅助、受管双阶段资产事务与单一所有者卡配置恢复服务、机身运行态、类型化设置、卡上双副本配置、统一流式 IEEE CRC32（64 B 4-bit 查表）、局部有界线性 Arena 原语、LUT 暂存区锁与 UTF-8 字符串工具（`z52_persist`、`z52_fs`、`z52_file_browse`、`z52_asset_svc`、`z52_cam_state.h`、`z52_settings`、`z52_card_cfg`、`z52_crc32`、`z52_arena.h`、`z52_lut_io.h`、`z52_str`）。
+- `runtime/services/`：持久化、文件系统、页内目录浏览与 128-bit SD CID 辅助、受管双阶段资产事务与单一所有者卡配置恢复服务、机身运行态、类型化设置、卡上双副本配置、统一流式 IEEE CRC32（64 B 4-bit 查表）、局部有界线性 Arena 原语、LUT 暂存区锁、共享暂存池原子属主仲裁与 UTF-8 字符串工具（`z52_persist`、`z52_fs`、`z52_file_browse`、`z52_asset_svc`、`z52_cam_state.h`、`z52_settings`、`z52_card_cfg`、`z52_crc32`、`z52_arena.h`、`z52_lut_io.h`、`z52_staging_pool.h`、`z52_str`）。
 - `runtime/drivers/`：取景仲裁与视频 3D LUT、DISP VA、MIPU_LV/Still、静照预拍、IMB 缓冲借用/释放（显式分离 `.pa`/`.va`）、Wave5 硬件 HEVC 与 MoviePlay 解码回调多属主仲裁、WM8962 拍照录音、HUD、常驻 OSD 与按需左栏固定槽位 OSD 徽标引擎、槽 43 PNG 服务（`z52_lv_pipe`、`z52_lv_lut3d`、`z52_disp_va`、`z52_isp_mipu`、`z52_isp_mipu_still`、`z52_still`、`z52_imb.h`、`z52_wave5`、`z52_w5_dec_cb`、`z52_audio_rec`、`z52_hud`、`z52_osd`、`z52_osd_badge`、`z52_png_service`）。
 - `runtime/ui/`：原生菜单适配、列表/字体、加强版 8 层 ViewStack、双语字典与声明式控件（`z52_menu_kit`、`z52_ui_kit`、`z52_view_stack`、`z52_widgets`、`z52_i18n.h`）。
 - `runtime/codecs/`：按需链接的 `.cube` 拟合（照片/视频）、`.wav` 重采样转码、AAC-LC 编码与 Live Photo 双格式混流（`z52_cube_fit*`、`z52_wav_io`、`z52_aac_enc`、`z52_live_mux*`），仅依赖 `z52_mem.h` 与底层服务（`z52_str.h`、`z52_crc32.h`、`z52_lut_io.h`），严禁依赖 `runtime/ui/`。
@@ -187,7 +187,7 @@ flowchart LR
 
 | 地址范围（含末字节） | 用途 |
 | --- | --- |
-| 0x0A16480000–0x0A1657FFFF | 1 MiB 补丁扩容 RAM（`ram.patch_ext`，代码洞物理别名 `0x40A80000..0x40B7FFFF`）：从 `WL.PATCH` 2.5 MiB 末尾静态划出并锁定 `WL_EFFECTIVE_CODE_MAX = 1.5 MiB`（`1,572,864 B`；零常驻 Loader 修改，动态模式由 `z52_wl_entry.c` 自动清零，静态模式代码上限收紧至 `0x40A80000` 并由 `z52_static_early_reset_trampoline` 在冷启与暖唤醒自动清零）；低 512 KiB（`0x0A16480000..0x0A164FFFFF`）供 `RamAllocator` 显式预留与三级溢出（`debug full` 档 `ptp_debug` 占 37 KiB + `observer` 占 64 KiB），顶 512 KiB（`0x0A16500000..0x0A1657FFFF`）预留为 `debug` 档 2×256 KiB 异步乒乓/预读 SD 流式暂存区（`Z52_SD_STAGING_VA`） |
+| 0x0A163BC000–0x0A1657FFFF | 1,808 KiB 补丁扩容 RAM（`ram.patch_ext`，代码洞物理别名 `0x409BC000..0x40B7FFFF`）：从 `WL.PATCH` 2.5 MiB 末尾静态划出并锁定 `WL_EFFECTIVE_CODE_MAX = 752 KiB`（`770,048 B`；零常驻 Loader 修改，动态模式由 `z52_wl_entry.c` 自动清零，静态模式代码上限收紧至 `0x409BC000` 并由 `z52_static_early_reset_trampoline` 在冷启与暖唤醒自动清零）；低 288 KiB（`0x0A163BC000..0x0A16403FFF`）供 `RamAllocator` 显式预留与三级溢出（`debug full` 档含 `ui_pool 64 KiB`、`shutter_work 96 KiB`、`ptp_debug 37 KiB`、`observer 64 KiB`、`staging_arb 64 B` 等），顶 1,520 KiB（`0x0A16404000..0x0A1657FFFF`）为 `Z52_SD_STAGING_VA` 共享暂存池，由 [z52_staging_pool.h](../runtime/services/z52_staging_pool.h) 原子互斥仲裁供 PTP 2×256 KiB SD 流、静态菜单截图 V1 与 PCNNP NPU 载荷两段暂存复用 |
 | 0x0A16580000–0x0A1659FFFF | 128 KiB 扩展功能区 RAM：`0x0A16580000..0x0A1659BFFF`（112 KiB）供 `RamAllocator` 溢出分配（含按需 2,048 B `card_cfg` 槽，无卡上设置时不分配）；`0x0A1659C000..0x0A1659FFFF`（16 KiB）为 Layer-2 `z52_ui_shared_ram_t`（内嵌 8 层 `z52_view_stack_t`、75×40 字符 UTF-16LE 槽与双语字库缓存，冷启动与暖唤醒自动清零） |
 | 0x0A165A0000–0x0A165DFFFF | 共享 LUT 池 |
 | 0x0A165E0000–0x0A165EFFFF | QEMU 文件邮箱，QSD1 从区首开始，QSD2 目录在 +0xF000 |
@@ -227,8 +227,8 @@ LUT 池 `0x0A165A0000..0x0A165DFFFF`：照片槽 `01–16` 位于 `0x0A165A0000.
 | --- | --- | --- | --- |
 | `0` | `live_photo.audio_off` | `live_photo` | `0=实况录音开（默认）, 1=关` |
 | `1` | *（空闲）* | — | 空闲 1 bit（已退役 `live_photo.shutter_mute_off`，`0x0803`） |
-| `2` | `h265_opengate.mode` | `h265_opengate` (`debug`) | `0=OFF (16:9 UHD), 1=3840×2560 3:2` |
-| `3..4` | `pcnnp_af.mode` | `pcnnp_af` (`debug`) | `0=标准, 1=高敏, 2=防误, 3=SD 只读校验（标准阈值）`，开机恢复选项不会触发扫描 |
+| `2` | `h265_opengate.mode` | `h265_opengate` | `0=OFF (16:9 UHD), 1=3840×2560 3:2` |
+| `3..4` | `pcnnp_af.mode` | `pcnnp_af` | `0=标准, 1=高敏, 2=防误, 3=预留（标准阈值）`，开机恢复选项不会触发扫描 |
 | `5..6` | `Z52_PERSIST2_SHUTTER_WITNESS_*` | `shutter_sound` | 2-bit 滚动见证位（与卡配 `CFG0/CFG1` 交叉校验防跨卡旧记录误套用） |
 | `7` | *（空闲）* | — | 空闲 1 bit |
 | `8..12` | `Z52_PERSIST2_NRAW_*` | `nraw_opengate` | 写盘副本中 8–9 为画幅，10–11 为 30/25/24p 索引 0/1/2，12 为有效位 |

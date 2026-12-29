@@ -14,8 +14,7 @@ FEAT_DIR = Path(__file__).resolve().parent
 class H265OpengateFeature(Feature):
     name = "h265_opengate"
     domain = "video"
-    description = "H.265 8/10-bit 3:2 OpenGate (3840x2560 24/25/30p) with Pool 0x50 4-slot ring & NCTG (--profile debug)"
-    debug_only = True
+    description = "H.265 8/10-bit 3:2 OpenGate (3840x2560 24/25/30p) with Pool 0x50 4-slot ring & NCTG"
     supported_targets = ("z52_c120",)
     required_capabilities = ("native_menu", "c120_og_h265", "snor_settings")
     requires = ("gate",)

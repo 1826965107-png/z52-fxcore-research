@@ -5,6 +5,7 @@
 #include <stdint.h>
 #include "fw_api.h"
 #include "z52_gate.h"
+#include "z52_staging_pool.h"
 
 #define Z52_SHUTTER_MAGIC         0x5A353253u  /* "Z52S" */
 #define Z52_SHUTTER_VERSION       3u
@@ -21,8 +22,8 @@
 
 /* Target hardware shutter volume (1..5; 5 = maximum gain for small body speaker) */
 #define Z52_SHUTTER_DEFAULT_VOL   5u
-#define Z52_SHUTTER_PCM_BUF_BYTES 96000u /* Up to 500 ms @ 48 kHz 16-bit stereo */
-#define Z52_SHUTTER_WORK_BYTES    98304u /* Isolated 96 KiB conversion/staging workspace */
+#define Z52_SHUTTER_PCM_BUF_BYTES 96000u  /* Up to 500 ms @ 48 kHz 16-bit stereo */
+#define Z52_SHUTTER_WORK_BYTES    131072u /* 128 KiB slice of shared staging pool (96 KiB .ZSM + 16 KiB WAV stream) */
 
 #define Z52_SHUTTER_REC_IDLE      0u /* Stock / Builtin 1..3 (no card dependency) */
 #define Z52_SHUTTER_REC_PENDING   1u /* Waiting for card mount / idle to verify WAV recovery */
@@ -163,19 +164,10 @@ static inline volatile z52_shutter_sound_ram_t *z52_shutter_sound_ram(void) {
     return (volatile z52_shutter_sound_ram_t *)(uintptr_t)Z52_RAM_SHUTTER_SOUND_VA;
 }
 
-#ifndef Z52_RAM_SHUTTER_WORK_VA
-#  error "Z52_RAM_SHUTTER_WORK_VA must be provided by generated z52_ram_slots.h"
-#endif
-#ifdef Z52_RAM_SHUTTER_WORK_SIZE
 _Static_assert(
-    Z52_SHUTTER_WORK_BYTES <= Z52_RAM_SHUTTER_WORK_SIZE,
-    "Z52_SHUTTER_WORK_BYTES exceeds allocated shutter_work RAM slot"
+    Z52_SHUTTER_WORK_BYTES <= Z52_SD_STAGING_SIZE,
+    "Z52_SHUTTER_WORK_BYTES exceeds shared Z52_SD_STAGING_SIZE"
 );
-#endif
-
-static inline uint8_t *z52_shutter_work_buf(void) {
-    return (uint8_t *)(uintptr_t)Z52_RAM_SHUTTER_WORK_VA;
-}
 
 static inline volatile z52_shutter_sound_state_t *z52_shutter_sound_state(void) {
     return &z52_shutter_sound_ram()->state;

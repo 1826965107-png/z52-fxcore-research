@@ -35,10 +35,8 @@ class ShutterSoundFeature(Feature):
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_shutter_sound_tick"
     uses_asset_svc = True
+    staging_owners = ("SHUTTER",)
     ram_bytes = 98304  # z52_shutter_sound_ram_t (96 KiB: up to 500 ms PCM + 13-slot WAV metadata)
-    extra_ram_slots = (
-        ("shutter_work", 98304, 64, "patch_ext"),  # Isolated 96 KiB WAV import/staging buffer
-    )
 
     def settings(self) -> tuple[SettingSpec, ...]:
         return (

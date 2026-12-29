@@ -34,7 +34,7 @@ STOCK_MAIN_BI = ROOT / "local" / "unpacked_z52" / "eg2270_0120i0.bi"
 
 
 class TestPtpDebugArchitectureAndReleaseZeroDrift(unittest.TestCase):
-    """Verify release zero-drift (loader_id=0xa0ec6e4a), Pure-RO, 5-dir runtime, and RAM budget."""
+    """Verify release isolation (loader_id=0x23bca089, zero debug slots), Pure-RO, 5-dir runtime, and RAM budget."""
 
     def test_feature_metadata_and_runtime_dir_contract(self) -> None:
         self.assertIn("ptp_debug", REGISTRY)
@@ -53,15 +53,16 @@ class TestPtpDebugArchitectureAndReleaseZeroDrift(unittest.TestCase):
 
         rel_slots = slots_for_profile("release")
         dbg_slots = slots_for_profile("debug")
-        self.assertEqual(len(rel_slots), 62)
-        self.assertEqual(len(dbg_slots), 78)
+        self.assertEqual(len(rel_slots), 80)
+        self.assertEqual(len(dbg_slots), 86)
         self.assertEqual(
-            [s.id for s in dbg_slots if s.id >= 64],
-            [64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79],
+            [s.id for s in dbg_slots if "release" not in s.profiles],
+            [64, 65, 66, 67, 68, 69],
         )
         for s in rel_slots:
             self.assertNotIn("ptp", s.name)
             self.assertNotIn("rtos_printf", s.name)
+            self.assertNotIn("rtos_mod", s.name)
 
         # Ensure z52_vbar_vec.S uses semantic fw_vbar_slot_* symbols (zero original_40168xxx)
         vbar_asm = (PTP_DIR / "z52_vbar_vec.S").read_text(encoding="utf-8")
@@ -76,15 +77,17 @@ class TestPtpDebugArchitectureAndReleaseZeroDrift(unittest.TestCase):
             doc = json.loads((out_dir / "loader_manifest.json").read_text(encoding="utf-8"))
             self.assertEqual(doc["profile"], "release")
             self.assertEqual(int(doc["loader_id"], 16), RELEASE_LOADER_ID)
-            self.assertEqual(doc["slot_count"], 62)
-            self.assertEqual(doc["physical_site_count"], 109)
+            self.assertEqual(doc["slot_count"], 80)
+            self.assertEqual(doc["physical_site_count"], 167)
             for s in doc["slots"]:
-                self.assertLess(s["id"], 64)
+                self.assertNotIn(s["id"], range(64, 70))
                 self.assertNotIn("ptp", s["name"])
-                self.assertNotIn("obs", s["name"])
+                self.assertNotIn("rtos_printf", s["name"])
+                self.assertNotIn("rtos_mod", s["name"])
             for sym in doc["symbols"]:
                 self.assertNotIn("ptp", sym)
-                self.assertNotIn("obs", sym)
+                self.assertNotIn("rtos_printf", sym)
+                self.assertNotIn("rtos_mod", sym)
 
     @unittest.skipUnless(shutil.which("clang"), "clang required")
     def test_ptp_debug_c_is_aarch64_pure_ro_zero_libc(self) -> None:
@@ -102,7 +105,8 @@ class TestPtpDebugArchitectureAndReleaseZeroDrift(unittest.TestCase):
                 PTP_DIR / "z52_vbar_vec.S",
             ],
             include_dirs=[FW_DIR, PTP_DIR, *RUNTIME_INCLUDE_DIRS],
-            ram_slots={"ptp_debug": (0x0A16580000, 0x9400)},
+            ram_slots={"ptp_debug": (0x0A16580000, 0x9400), "staging_arb": (0x0A1658B000, 64)},
+            staging_owners=((1, "PTP_FS"), (2, "PTP_SNAP")),
         )
 
     @unittest.skipUnless(shutil.which("clang"), "clang required")
@@ -110,7 +114,11 @@ class TestPtpDebugArchitectureAndReleaseZeroDrift(unittest.TestCase):
         """Verify 2 KiB VBAR_EL1 alignment, all 16 vector offsets, and zero FP/SIMD regs in rtos_log."""
         with tempfile.TemporaryDirectory() as td:
             td_p = prepare_target_gen_dir(Path(td))
-            write_mock_ram_slots(td_p, {"ptp_debug": (0x0A16581700, 0x9400)})
+            write_mock_ram_slots(
+                td_p,
+                {"ptp_debug": (0x0A16581700, 0x9400), "staging_arb": (0x0A1658B000, 64)},
+                staging_owners=((1, "PTP_FS"), (2, "PTP_SNAP")),
+            )
             stub_c = td_p / "entry_stub.c"
             stub_c.write_text(
                 "void z52_ptp_debug_init(void);\nvoid wl_patch_init(void) { z52_ptp_debug_init(); }\n",
@@ -191,17 +199,15 @@ class TestPtpDebugArchitectureAndReleaseZeroDrift(unittest.TestCase):
             # Compile z52_rtos_log.c alone and verify zero SIMD/FP register usage via llvm-objdump-21
             objdump = shutil.which("llvm-objdump-21") or shutil.which("llvm-objdump")
             if objdump:
-                obj = td_p / "rtos_log.o"
-                subprocess.check_call(
-                    [
-                        "clang", "--target=aarch64-none-elf", "-O2", "-mcmodel=large",
-                        "-ffreestanding", "-fno-pic", "-Wall", "-Wextra", "-Werror",
-                        f"-I{td_p}", f"-I{FW_DIR}", f"-I{PTP_DIR}",
-                        *(f"-I{d}" for d in RUNTIME_INCLUDE_DIRS),
-                        "-c", str(PTP_DIR / "z52_rtos_log.c"), "-o", str(obj),
-                    ]
+                obj_dir = td_p / "_rtos_log"
+                assert_aarch64_pure_ro(
+                    self,
+                    [PTP_DIR / "z52_rtos_log.c"],
+                    include_dirs=[td_p, FW_DIR, PTP_DIR, *RUNTIME_INCLUDE_DIRS],
+                    extra_flags=("-mcmodel=large",),
+                    out_dir=obj_dir,
                 )
-                dis = subprocess.check_output([objdump, "-d", str(obj)], text=True)
+                dis = subprocess.check_output([objdump, "-d", str(obj_dir / "z52_rtos_log.o")], text=True)
                 fp_reg_re = re.compile(r"(?<!0x)(?<!x)\b[qvds](?:[0-9]|[12][0-9]|3[01])\b")
                 for line in dis.splitlines():
                     if "\t" not in line:
@@ -229,6 +235,7 @@ class TestPtpDebugHostCStateMachine(unittest.TestCase):
 
 static uint8_t  g_ptp_ram[0x9400] __attribute__((aligned(64)));
 static uint8_t  g_loader_ram[0x1000] __attribute__((aligned(64)));
+static uint8_t  g_staging_arb[64] __attribute__((aligned(64)));
 static uint8_t  g_sd_staging[0x80000] __attribute__((aligned(64)));
 static uint32_t g_fw_session = 0u;
 static uint64_t g_fw_last_desc = 0ULL;
@@ -251,10 +258,15 @@ static uint8_t  g_target_normal_mem[4096] __attribute__((aligned(4096)));
 static uint8_t  g_target_device_mem[4096] __attribute__((aligned(4096)));
 static uint32_t g_dcache_clean_cnt = 0u;
 
-#define Z52_RAM_PTP_DEBUG_VA   ((uint64_t)(uintptr_t)g_ptp_ram)
-#define Z52_RAM_PTP_DEBUG_SIZE 0x9400u
-#define Z52_RAM_LOADER_VA      ((uint64_t)(uintptr_t)g_loader_ram)
-#define Z52_PTP_SD_STAGING_VA  ((uint64_t)(uintptr_t)g_sd_staging)
+#define Z52_RAM_PTP_DEBUG_VA     ((uint64_t)(uintptr_t)g_ptp_ram)
+#define Z52_RAM_PTP_DEBUG_SIZE   0x9400u
+#define Z52_RAM_STAGING_ARB_VA   ((uint64_t)(uintptr_t)g_staging_arb)
+#define Z52_RAM_STAGING_ARB_SIZE 64u
+#define Z52_STAGE_OWNER_PTP_FS   1u
+#define Z52_STAGE_OWNER_PTP_SNAP 2u
+#define Z52_STAGE_OWNER_PCNNP    3u
+#define Z52_RAM_LOADER_VA        ((uint64_t)(uintptr_t)g_loader_ram)
+#define Z52_SD_STAGING_VA        ((uint64_t)(uintptr_t)g_sd_staging)
 
 #include "fw_api.h"
 #undef FW_PTP_SESSION_VA
@@ -995,7 +1007,7 @@ int main(void) {
     z52_ptp_session_clear_after(NULL);
     z52_ptp_poll();
     assert(g_mock_sd_open == 0);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
 
     /* 11. Stage 1 Display Diagnostics, Screenshot V1, Staging Mutex & Audited RTOS Whitelist */
     g_fw_session = 4u;
@@ -1021,7 +1033,7 @@ int main(void) {
     /* 11b. Screenshot V1 rejections (unverified EVF unit 0 & DISP1 out_mode=1, unknown format, layer1, multi-slot, non-menu) */
     fxp2_disp_snap_req_t sreq = { FXP2_SNAP_OP_BEGIN, FXP2_SNAP_UNIT_EVF, 0u, 0u, 0u, 0u };
     assert(run_fxp2(d_sub, d_fetch, 201u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_UNSUPPORTED);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
 
     sreq.unit = FXP2_SNAP_UNIT_LCD;
     g_mock_disp_outmode[1] = 1u; /* Z5 II EVF on DISP1 */
@@ -1048,10 +1060,10 @@ int main(void) {
     fo.mode = FXP2_FS_OPEN_MODE_RDONLY;
     fo.flags = 0u;
     assert(run_fxp2(d_sub, d_fetch, 207u, 4u, h.generation, FXP2_CMD_FS_OPEN, &fo, sizeof(fo), out, &out_len) == FXP2_ST_OK);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_FS);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_PTP_FS);
     assert(run_fxp2(d_sub, d_fetch, 208u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_BUSY);
     assert(run_fxp2(d_sub, d_fetch, 209u, 4u, h.generation, FXP2_CMD_FS_CLOSE, NULL, 0u, out, &out_len) == FXP2_ST_OK);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
 
     /* 11d. Staging mutex: DISP_SNAP(BEGIN) blocks FS_OPEN and FS_CRC32 with ERR_BUSY, then streams & verifies triple-CRC32 */
     assert(run_fxp2(d_sub, d_fetch, 210u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_OK);
@@ -1059,7 +1071,7 @@ int main(void) {
     memcpy(&sresp, out, sizeof(sresp));
     assert(sresp.active == 1u && sresp.width == MOCK_DISP_W && sresp.height == MOCK_DISP_H);
     assert(sresp.total_bytes == sizeof(g_mock_color_plane) + sizeof(g_mock_alpha_plane));
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_SNAP);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_PTP_SNAP);
 
     assert(run_fxp2(d_sub, d_fetch, 211u, 4u, h.generation, FXP2_CMD_FS_OPEN, &fo, sizeof(fo), out, &out_len) == FXP2_ST_ERR_BUSY);
     assert(run_fxp2(d_sub, d_fetch, 212u, 4u, h.generation, FXP2_CMD_FS_CRC32, &fcrq, sizeof(fcrq), out, &out_len) == FXP2_ST_ERR_BUSY);
@@ -1093,7 +1105,7 @@ int main(void) {
            (FXP2_SNAP_CONS_DESC_STABLE | FXP2_SNAP_CONS_MENU_STABLE | FXP2_SNAP_CONS_PRE_EQ_STREAM |
             FXP2_SNAP_CONS_POST_EQ_PRE | FXP2_SNAP_CONS_STATIC_MENU | FXP2_SNAP_CONS_LAYER_REQ_ZERO |
             FXP2_SNAP_CONS_DIRECT_INACTIVE | FXP2_SNAP_CONS_ALPHA_OPAQUE));
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
 
     /* 11e. Mid-transfer pixel mutation MUST be detected by triple-CRC32 consistency */
     assert(run_fxp2(d_sub, d_fetch, 216u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_OK);
@@ -1106,7 +1118,7 @@ int main(void) {
     memcpy(&sresp, out, sizeof(sresp));
     assert((sresp.consistency_flags & FXP2_SNAP_CONS_PRE_EQ_STREAM) == 0u);
     assert((sresp.consistency_flags & FXP2_SNAP_CONS_POST_EQ_PRE) == 0u);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
 
     /* 11e2. P-DBG-04 real EXPEED 7 hardware steady l0_layer_req=3 + direct_ctrl=3/direct_fmt=0 succeeds,
      * while mid-transfer l0_layer_req change (3 -> 1) aborts with ERR_CHANGED */
@@ -1127,38 +1139,38 @@ int main(void) {
             FXP2_SNAP_CONS_POST_EQ_PRE | FXP2_SNAP_CONS_STATIC_MENU | FXP2_SNAP_CONS_DIRECT_INACTIVE |
             FXP2_SNAP_CONS_ALPHA_OPAQUE));
     assert((sresp.consistency_flags & FXP2_SNAP_CONS_LAYER_REQ_ZERO) == 0u);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
 
     assert(run_fxp2(d_sub, d_fetch, 233u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_OK);
     memcpy(&sresp, out, sizeof(sresp));
     g_mock_disp_lreq[1] = 1u; /* simulate mid-transfer layer_req change */
     rreq.capture_id = sresp.capture_id; rreq.offset = 0u; rreq.max_len = sresp.total_bytes;
     assert(run_fxp2(d_sub, d_fetch, 234u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &rreq, sizeof(rreq), big_out, &out_len) == FXP2_ST_ERR_CHANGED);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
     g_mock_disp_lreq[1] = 0u;
     g_mock_disp_direct[1] = 0u;
 
     /* 11f. CANCEL automatically releases borrowed staging slot */
     assert(run_fxp2(d_sub, d_fetch, 219u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_OK);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_SNAP);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_PTP_SNAP);
     make_cmd(cmd, FXP2_CTRL_CANCEL, 0u, 0u);
     d_ctrl->execute_fn(NULL, cmd);
     assert(g_last_rc == FW_PTP_RC_OK);
     h.generation = g_last_params[1];
     z52_ptp_poll();
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
 
     /* 11f2. Orphaned SNAP in persistent session (e.g. killed --wpd client) is cleanly reclaimed on next BEGIN */
     assert(run_fxp2(d_sub, d_fetch, 235u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_OK);
     memcpy(&sresp, out, sizeof(sresp));
     uint32_t orphan_id = sresp.capture_id;
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_SNAP);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_PTP_SNAP);
     assert(run_fxp2(d_sub, d_fetch, 236u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_OK);
     memcpy(&sresp, out, sizeof(sresp));
     assert(sresp.capture_id == orphan_id + 1u);
     fxp2_disp_snap_req_t abreq = { FXP2_SNAP_OP_ABORT, FXP2_SNAP_UNIT_LCD, sresp.capture_id, 0u, 0u, 0u };
     assert(run_fxp2(d_sub, d_fetch, 237u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &abreq, sizeof(abreq), out, &out_len) == FXP2_ST_OK);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
 
     /* 11f3. WL.DBG gate drop while req_state == READY & stage_owner == SNAP releases mailbox + SNAP without spin */
     fxp2_req_hdr_t shdr = { FXP2_MAGIC, 238u, 4u, h.generation, FXP2_CMD_DISP_SNAP, 0u, (uint32_t)sizeof(sreq) };
@@ -1170,14 +1182,14 @@ int main(void) {
     assert(g_last_rc == FW_PTP_RC_OK);
     z52_ptp_poll(); /* worker completes BEGIN -> req_state == READY, stage_owner == SNAP (host never FETCHes) */
     assert(ptp_ram()->req_state == Z52_PTP_REQ_READY);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_SNAP);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_PTP_SNAP);
     g_dbg_file_exists = 0;
     for (uint32_t t = 0u; t <= Z52_PTP_GATE_POLL_PERIOD; t++) {
         z52_ptp_poll();
     }
     assert(ptp_ram()->dbg_gate_active == 0u);
     assert(ptp_ram()->req_state == Z52_PTP_REQ_IDLE);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
     assert(ptp_ram()->snap_release_pending == 0u);
     assert(z52_ptp_has_immediate_work(ptp_ram()) == 0);
     g_dbg_file_exists = 1;
@@ -1190,10 +1202,10 @@ int main(void) {
     uint64_t saved_cbus = g_mock_color_bus;
     g_mock_color_bus = (0x0A1EB00000ULL + 0x400000000ULL); /* attr = 0xFF WB, not 0x44 NC */
     assert(run_fxp2(d_sub, d_fetch, 239u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_FAULT);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
     g_mock_color_bus = (0x0A1EAFFC00ULL + 0x400000000ULL); /* page 0 = 0x44 NC, page 1 = 0xFF WB */
     assert(run_fxp2(d_sub, d_fetch, 240u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_FAULT);
-    assert(ptp_ram()->stage_owner == Z52_PTP_STAGE_OWNER_NONE);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
     g_mock_color_bus = saved_cbus;
 
     /* 11g. Audited RTOS_DIAG whitelist: read-only ops, unknown rejection, unlock gating, truncation & busy guard */
@@ -1233,6 +1245,27 @@ int main(void) {
     assert(run_fxp2(d_sub, d_fetch, 226u, 4u, h.generation, FXP2_CMD_RTOS_DIAG, &dreq, sizeof(dreq), out, &out_len) == FXP2_ST_ERR_BUSY);
     ptp_ram()->diag_busy = 0u;
 
+    /* Shared staging arbitration: while PCNNP holds the pool, real PTP RPCs MUST get ERR_BUSY
+     * and neither PTP session disconnect nor WL.DBG drop may release PCNNP's ownership! */
+    assert(z52_staging_try_acquire(Z52_STAGE_OWNER_PCNNP) == 1);
+    assert(run_fxp2(d_sub, d_fetch, 227u, 4u, h.generation, FXP2_CMD_DISP_SNAP, &sreq, sizeof(sreq), out, &out_len) == FXP2_ST_ERR_BUSY);
+    assert(run_fxp2(d_sub, d_fetch, 228u, 4u, h.generation, FXP2_CMD_FS_OPEN, &fo, sizeof(fo), out, &out_len) == FXP2_ST_ERR_BUSY);
+    assert(run_fxp2(d_sub, d_fetch, 229u, 4u, h.generation, FXP2_CMD_FS_CRC32, &fcrq, sizeof(fcrq), out, &out_len) == FXP2_ST_ERR_BUSY);
+    /* DISP_INFO must report stage_owner == 3 (PCNNP) */
+    assert(run_fxp2(d_sub, d_fetch, 230u, 4u, h.generation, FXP2_CMD_DISP_INFO, NULL, 0u, out, &out_len) == FXP2_ST_OK);
+    memcpy(&dinfo, out, sizeof(dinfo));
+    assert(dinfo.stage_owner == Z52_STAGE_OWNER_PCNNP);
+    /* Session disconnect & WL.DBG drop MUST NOT steal/release PCNNP's staging lock */
+    g_fw_session = 0u;
+    z52_ptp_session_clear_after(NULL);
+    g_dbg_file_exists = 0;
+    for (uint32_t t = 0u; t <= Z52_PTP_GATE_POLL_PERIOD; t++) {
+        z52_ptp_poll();
+    }
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_PCNNP);
+    z52_staging_release(Z52_STAGE_OWNER_PCNNP);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
+
     printf("FXP2_HOST_C_ALL_OK\n");
     return 0;
 }
@@ -1259,8 +1292,11 @@ int main(void) {
 
 #include "z52_ptp_bb.h"
 static uint8_t g_ram_buf[Z52_PTP_CORE_SIZE + Z52_PTP_BB_SIZE + Z52_PTP_LOG_SIZE];
+static uint8_t g_arb_buf[64];
 #define Z52_RAM_PTP_DEBUG_VA ((uint64_t)(uintptr_t)g_ram_buf)
 #define Z52_RAM_PTP_DEBUG_SIZE ((uint32_t)sizeof(g_ram_buf))
+#define Z52_RAM_STAGING_ARB_VA ((uint64_t)(uintptr_t)g_arb_buf)
+#define Z52_RAM_STAGING_ARB_SIZE ((uint32_t)sizeof(g_arb_buf))
 
 void z52_ptp_vbar_ensure_local(void) {}
 

@@ -1243,7 +1243,7 @@ class DebugCommandsMixin:
                 print(json.dumps(sd.__dict__, indent=2))
                 return
             from .proto import format_stage_owner
-            owner = format_stage_owner(sd.stage_owner)
+            owner = format_stage_owner(sd.stage_owner, self.syms.staging_owners)
             print(
                 f"{self.st.bold_cyan('SD Slots:')} active={sd.active_slot}  "
                 f"A:(mounted={sd.slot0_mounted} mgen={sd.slot0_mount_gen} rc={sd.slot0_rc:#x})  "

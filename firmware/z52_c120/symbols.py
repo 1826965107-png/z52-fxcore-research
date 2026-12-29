@@ -288,9 +288,16 @@ FW_FUNCS: dict[str, int] = {
     "fw_hv_rate":                     0x402FCEAC,  # H.264/H.265 36B rate-row selector (key, dst)
     "fw_hv_nctg_101":                 0x406DB824,  # NCTG tag 0x101 getter (stock .data ptr @ 0x0A02987EF0)
 
-    # PCNNP AI Subject Detection & CEVA-XM6 ELF loader verified ROM callees (--profile debug; Slots 78..79)
+    # PCNNP AI Subject Detection, IPU Admission Gate & CEVA-XM6 ELF loader verified ROM callees (--profile debug; Slots 78..87)
     "fw_pcnnp_load":                  0x40C9B680,  # PCNNP model DMA loader (steps 0..14)
     "fw_xm6_elf_load":                0x40C92E64,  # CEVA-XM6 ELF loader (elf_rom, int_dst, ext_dst)
+    "fw_ipu_ready":                   0x40C9AE28,  # Pure read-only IPU model readiness check (kind, id) -> 0/1
+    "fw_ipu_take":                    0x40C9AAE0,  # Allocate IPU service node from 0x0A02FBAAC8 free pool -> node | NULL
+    "fw_ipu_post":                    0x40C9AB84,  # Enqueue IPU service node onto service queue
+    "fw_ipu_drv_submit":              0x40C0C3F0,  # Submit IPU driver command (cmd, desc, len, svc_node) -> rc
+    "fw_ipu_drv_complete":            0x40C0C34C,  # Unlink & return completed IPU driver node to 0x0A02DAF0F8 free pool
+    "fw_ipu_drv_reset":               0x40C0C194,  # IPU driver recovery / reset
+    "fw_pcnnp_dma":                   0x40CABFB8,  # Stock PCNNP ROM->NPU DRAM DMA helper (ch, dst, src, len)
 
     # Verified EXPEED 7 GRAPHIC-task synchronous OpenVG IPC wrappers & native GUI container/rect APIs (G1/C4)
     "fw_vg_get_surface_info":         0x402F0AD8,  # void (uint32_t kind, uint64_t *out): kind=2 -> (h<<16)|w (8B store!)
@@ -482,10 +489,50 @@ FW_HOOKS: dict[
     "hv_rate_1":        (0x402FDCA8, FW_FUNCS["fw_hv_rate"], "bl"),
     "hv_rate_2":        (0x402FE454, FW_FUNCS["fw_hv_rate"], "bl"),
     "hv_rate_3":        (0x40300A58, FW_FUNCS["fw_hv_rate"], "bl"),
-    # Verified PCNNP AI Subject Detection & CEVA-XM6 ELF loader hook sites (--profile debug; Slots 78..79; 3 sites)
+    # Verified PCNNP AI Subject Detection, IPU Admission Gate & CEVA-XM6 ELF loader hook sites (--profile debug; Slots 78..87; 35 sites)
     "pcnnp_load_0":     (0x40C9ADB8, FW_FUNCS["fw_pcnnp_load"], "bl"),
     "pcnnp_load_1":     (0x40C9B580, FW_FUNCS["fw_pcnnp_load"], "bl"),
     "xm6_elf_load":     (0x40C92CC4, FW_FUNCS["fw_xm6_elf_load"], "bl"),
+    # Slot 80: IPU readiness acquiring checks (9 BL sites; all non-probe callers of 0x40C9AE28)
+    "ipu_ready_acq_0":  (0x40C88C20, FW_FUNCS["fw_ipu_ready"], "bl"),
+    "ipu_ready_acq_1":  (0x40C88F14, FW_FUNCS["fw_ipu_ready"], "bl"),
+    "ipu_ready_acq_2":  (0x40C891F0, FW_FUNCS["fw_ipu_ready"], "bl"),
+    "ipu_ready_acq_3":  (0x40C89528, FW_FUNCS["fw_ipu_ready"], "bl"),
+    "ipu_ready_acq_4":  (0x40C89D00, FW_FUNCS["fw_ipu_ready"], "bl"),
+    "ipu_ready_acq_5":  (0x40C8A06C, FW_FUNCS["fw_ipu_ready"], "bl"),
+    "ipu_ready_acq_6":  (0x40C8A3CC, FW_FUNCS["fw_ipu_ready"], "bl"),
+    "ipu_ready_acq_7":  (0x40C8A654, FW_FUNCS["fw_ipu_ready"], "bl"),
+    "ipu_ready_acq_8":  (0x40C8A7F8, FW_FUNCS["fw_ipu_ready"], "bl"),
+    # Slot 81: IPU readiness paired probe check (never reserves; 1st of paired 9518/9528)
+    "ipu_ready_probe":  (0x40C89518, FW_FUNCS["fw_ipu_ready"], "bl"),
+    # Slot 82: IPU service-node take (all 8 callers of 0x40C9AAE0)
+    "ipu_take_0":       (0x40C88C2C, FW_FUNCS["fw_ipu_take"], "bl"),
+    "ipu_take_1":       (0x40C88F20, FW_FUNCS["fw_ipu_take"], "bl"),
+    "ipu_take_2":       (0x40C891FC, FW_FUNCS["fw_ipu_take"], "bl"),
+    "ipu_take_3":       (0x40C89534, FW_FUNCS["fw_ipu_take"], "bl"),
+    "ipu_take_4":       (0x40C89D10, FW_FUNCS["fw_ipu_take"], "bl"),
+    "ipu_take_5":       (0x40C8A07C, FW_FUNCS["fw_ipu_take"], "bl"),
+    "ipu_take_6":       (0x40C8A3D8, FW_FUNCS["fw_ipu_take"], "bl"),
+    "ipu_take_7":       (0x40C8A8A0, FW_FUNCS["fw_ipu_take"], "bl"),
+    # Slot 83: IPU service-node post (all 8 callers of 0x40C9AB84; 7 BL + 1 tail B)
+    "ipu_post_0":       (0x40C88C58, FW_FUNCS["fw_ipu_post"], "bl"),
+    "ipu_post_1":       (0x40C88F4C, FW_FUNCS["fw_ipu_post"], "bl"),
+    "ipu_post_2":       (0x40C89228, FW_FUNCS["fw_ipu_post"], "bl"),
+    "ipu_post_3":       (0x40C89564, FW_FUNCS["fw_ipu_post"], "bl"),
+    "ipu_post_4":       (0x40C89D3C, FW_FUNCS["fw_ipu_post"], "bl"),
+    "ipu_post_5":       (0x40C8A0A8, FW_FUNCS["fw_ipu_post"], "bl"),
+    "ipu_post_6":       (0x40C8A404, FW_FUNCS["fw_ipu_post"], "bl"),
+    "ipu_post_7":       (0x40C8A8E4, FW_FUNCS["fw_ipu_post"], "b_call"),
+    # Slot 84: IPU driver job submit (event 4/8 paths in ipu_service)
+    "ipu_drv_submit_0": (0x40C9A878, FW_FUNCS["fw_ipu_drv_submit"], "bl"),
+    "ipu_drv_submit_1": (0x40C9A8C4, FW_FUNCS["fw_ipu_drv_submit"], "bl"),
+    # Slot 85: IPU driver job completion (returns drv node & retires associated svc node)
+    "ipu_drv_complete": (0x40C9A4A4, FW_FUNCS["fw_ipu_drv_complete"], "bl"),
+    # Slot 86: IPU driver reset / recovery
+    "ipu_drv_reset":    (0x40C9A694, FW_FUNCS["fw_ipu_drv_reset"], "bl"),
+    # Slot 87: Stock PCNNP ROM->NPU DRAM DMA sites (boot + late reload)
+    "pcnnp_dma_0":      (0x40C9BC90, FW_FUNCS["fw_pcnnp_dma"], "bl"),
+    "pcnnp_dma_1":      (0x40C9B940, FW_FUNCS["fw_pcnnp_dma"], "bl"),
 }
 
 OG_PLAN_EXTRA_SITES: tuple[tuple[int, str], ...] = ((FW_HOOKS["og_plan_1"][0], "b_call"),)

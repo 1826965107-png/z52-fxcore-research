@@ -54,10 +54,13 @@ def main() -> int:
     loader_bi = ROOT / "build" / "loader_debug" / "eg2270_loader.bi"
     loader_manifest = ROOT / "build" / "loader_debug" / "loader_manifest.json"
     wl_patch = ROOT / "build" / "sd_card_debug" / "Z52" / "WL.PATCH"
-    for p in (loader_bi, loader_manifest, wl_patch):
+    patch_manifest = ROOT / "build" / "sd_card_debug" / "patch_manifest.json"
+    for p in (loader_bi, loader_manifest, wl_patch, patch_manifest):
         if not p.is_file():
             raise SystemExit(f"Missing debug build artifact: {p}")
     expected_loader_id = int(json.loads(loader_manifest.read_text(encoding="utf-8"))["loader_id"], 16)
+    patch_doc = json.loads(patch_manifest.read_text(encoding="utf-8"))
+    staging_owners = {int(k): str(v) for k, v in patch_doc.get("staging_owners", {}).items()}
 
     usbip_sock = DEFAULT_USBIP_SOCK
     log_path = RUN_DIR / "z52_ptp_e2e.log"
@@ -92,7 +95,7 @@ def main() -> int:
             assert len(di_on.operations) == 134, f"Expected 134 ops, got {len(di_on.operations)}"
             assert all(op in di_on.operations for op in (0x95E0, 0x95E1, 0x95E2, 0x95E3))
 
-            c = Fxp2Client(tr)
+            c = Fxp2Client(tr, staging_owners=staging_owners)
             h = c.hello()
             assert h.gate_active and h.task_running and not h.write_unlocked
             assert h.loader_id == expected_loader_id
@@ -314,9 +317,9 @@ def main() -> int:
             print("[+] [Stage 2B] Live fw_rtos_printf (0x40C05710) AAPCS64 va_list capture verified!")
 
             # --- Phase 4 (C2): Staging Mutex + EN & ZH Menu Screenshot V1 vs QMP screendump ---
-            # 4a. Staging mutex: BEGIN holds Slot 0 (stage_owner=SNAP) and blocks FS_CRC32 with ERR_BUSY
+            # 4a. Staging mutex: BEGIN holds Slot 0 (stage_owner=PTP_SNAP) and blocks FS_CRC32 with ERR_BUSY
             b_resp, _ = c.disp_snap(FXP2_SNAP_OP_BEGIN, unit=1)
-            assert b_resp.active and c.disp_info().stage_owner_name == "SNAP"
+            assert b_resp.active and c.disp_info().stage_owner_name == "PTP_SNAP"
             try:
                 c.fs_crc32("A:\\Z52\\WL.PATCH")
                 raise AssertionError("Expected FS_CRC32 to fail with ERR_BUSY while screenshot holds staging")

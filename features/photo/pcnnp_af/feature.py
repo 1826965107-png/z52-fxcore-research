@@ -1,4 +1,4 @@
-"""Debug-only XM6 threshold tuning and PCNNP/Z8M1 model verification."""
+"""Debug-only XM6 threshold tuning and gated PCNNP/Z8M1 NPU hot-loading."""
 
 from __future__ import annotations
 
@@ -24,23 +24,25 @@ class PcnnpAfFeature(Feature):
     name = "pcnnp_af"
     domain = "photo"
     description = (
-        "CEVA-XM6 AI subject-detection threshold tuning and SD PCNNP/Z8M1 "
-        "read-only model verification (--profile debug)"
+        "CEVA-XM6 AI subject-detection threshold tuning and IPU-gated SD PCNNP/Z8M1 "
+        "NPU hot-loading with ROM rollback"
     )
-    debug_only = True
     supported_targets = ("z52_c120",)
     required_capabilities = ("native_menu", "c120_pcnnp_af", "snor_settings")
     requires = ("gate",)
     c_sources = (
         FEAT_DIR / "pcnnp_af.c",
+        FEAT_DIR / "pcnnp_ipu_gate.c",
         FEAT_DIR / "pcnnp_validate.c",
         FEAT_DIR / "pcnnp_worker.c",
         ROOT / "runtime" / "services" / "z52_crc32.c",
     )
     include_dirs = (FEAT_DIR,)
+    patch_init_fn = "z52_pcnnp_init"
     tick_fn = "z52_pcnnp_tick"
-    ram_bytes = 5952  # state + aligned I/O + 4 KiB worker stack + rel/short/display model paths
+    ram_bytes = 6400  # v5 state (+IPU gate telemetry) + aligned I/O + 4 KiB worker stack + paths
     ram_align = 64
+    staging_owners = ("PCNNP",)
 
     def settings(self) -> tuple[SettingSpec, ...]:
         return (
@@ -97,11 +99,10 @@ class PcnnpAfFeature(Feature):
                         id="pcnnp_af_model",
                         title=Text("SD模型", "SD Model"),
                         widget=FilePickerWidget(
-                            root_dir="Z52\\PCNNP",
+                            root_dir="IMPORT\\PCNNP",
                             extensions=(".pcn",),
                             fixed_first_item=Text("内置默认", "Stock (ROM)"),
                             on_pick_fn="z52_pcnnp_model_on_pick",
-                            get_drive_fn="z52_pcnnp_patch_drive",
                         ),
                         uses_ui_pool=True,
                     ),
@@ -119,38 +120,41 @@ class PcnnpAfFeature(Feature):
 
         # Slot 78: PCNNP model DMA loader, two physical sites.
         for key in ("pcnnp_load_0", "pcnnp_load_1"):
-            specs.append(
-                t.make_hook(
-                    key,
-                    "z52_pcnnp_load_before",
-                    stage="before",
-                    feature=self.name,
-                )
-            )
-            specs.append(
-                t.make_hook(
-                    key,
-                    "z52_pcnnp_load_after",
-                    stage="after",
-                    feature=self.name,
-                )
-            )
+            specs.append(t.make_hook(key, "z52_pcnnp_load_before", stage="before", feature=self.name))
+            specs.append(t.make_hook(key, "z52_pcnnp_load_after", stage="after", feature=self.name))
 
         # Slot 79: CEVA-XM6 AI ELF loader, one physical site.
-        specs.append(
-            t.make_hook(
-                "xm6_elf_load",
-                "z52_pcnnp_xm6_elf_before",
-                stage="before",
-                feature=self.name,
-            )
-        )
-        specs.append(
-            t.make_hook(
-                "xm6_elf_load",
-                "z52_pcnnp_xm6_elf_after",
-                stage="after",
-                feature=self.name,
-            )
-        )
+        specs.append(t.make_hook("xm6_elf_load", "z52_pcnnp_xm6_elf_before", stage="before", feature=self.name))
+        specs.append(t.make_hook("xm6_elf_load", "z52_pcnnp_xm6_elf_after", stage="after", feature=self.name))
+
+        # Slot 80: IPU readiness acquiring checks (9 BL sites).
+        for i in range(9):
+            specs.append(t.make_hook(f"ipu_ready_acq_{i}", "z52_pcnnp_ipu_ready_acq_after", stage="after", feature=self.name))
+
+        # Slot 81: IPU readiness probe-only check (0x40C89518).
+        specs.append(t.make_hook("ipu_ready_probe", "z52_pcnnp_ipu_ready_probe_after", stage="after", feature=self.name))
+
+        # Slot 82: IPU service-node take (8 BL sites).
+        for i in range(8):
+            specs.append(t.make_hook(f"ipu_take_{i}", "z52_pcnnp_ipu_take_after", stage="after", feature=self.name))
+
+        # Slot 83: IPU service-node post (7 BL + 1 tail B).
+        for i in range(8):
+            specs.append(t.make_hook(f"ipu_post_{i}", "z52_pcnnp_ipu_post_after", stage="after", feature=self.name))
+
+        # Slot 84: IPU driver job submit (2 BL sites).
+        for i in range(2):
+            specs.append(t.make_hook(f"ipu_drv_submit_{i}", "z52_pcnnp_ipu_submit_after", stage="after", feature=self.name))
+
+        # Slot 85: IPU driver job completion (1 BL site).
+        specs.append(t.make_hook("ipu_drv_complete", "z52_pcnnp_ipu_complete_before", stage="before", feature=self.name))
+        specs.append(t.make_hook("ipu_drv_complete", "z52_pcnnp_ipu_complete_after", stage="after", feature=self.name))
+
+        # Slot 86: IPU driver reset / recovery (1 BL site).
+        specs.append(t.make_hook("ipu_drv_reset", "z52_pcnnp_ipu_reset_before", stage="before", feature=self.name))
+
+        # Slot 87: Stock PCNNP ROM->NPU DRAM DMA sites (2 BL sites).
+        for i in range(2):
+            specs.append(t.make_hook(f"pcnnp_dma_{i}", "z52_pcnnp_dma_obs_before", stage="before", feature=self.name))
+
         return specs

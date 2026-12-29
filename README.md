@@ -13,7 +13,7 @@
 [![Runtime](https://img.shields.io/badge/Patch-Pure--RO%20(data%3D0%2C%20bss%3D0)-16A34A?style=flat-square)](#)
 [![Project](https://img.shields.io/badge/Nature-Non--Profit%20%2F%20Research-EA580C?style=flat-square)](#公益性质与免责声明)
 
-[主要功能](#主要功能features) · [快速开始](#快速开始) · [构建模式](#构建模式) · [机身菜单](#机身菜单速查) · [功能清单](docs/FEATURE_STATUS.md) · [文档索引](docs/README.md) · [开发规范](AGENTS.md)
+[参考项目](#参考项目) · [主要功能](#主要功能features) · [快速开始](#快速开始) · [构建模式](#构建模式) · [机身菜单](#机身菜单速查) · [功能清单](docs/FEATURE_STATUS.md) · [文档索引](docs/README.md) · [开发规范](AGENTS.md)
 
 </div>
 
@@ -24,6 +24,18 @@
 > - 本仓库**不包含**任何尼康原厂固件、密钥、私人转储或版权资产，所有原厂材料须由用户自行合法准备。
 > - 默认固件包保留 `.DO_NOT_FLASH` 后缀。`.bi` 为 EXPEED 7 MAIN 镜像，可直接用于 QEMU。打包校验通过仅说明文件结构与预期一致，**不保证刷机安全**。
 > - 动态模式要求机身 Loader 与 `WL.PATCH` 的 `loader_id` 严格一致；Loader 的 ABI 或槽表变化后需要重刷匹配的 `eg2270_loader.bi`。
+
+---
+
+## 参考项目
+
+本项目在架构设计、固件分析与功能探索中参考了以下开源项目，特此致谢：
+
+- **[WonderLantern/Fenestra](https://github.com/WonderLantern/Fenestra)**：参考其模块化相机运行时架构、共享核心与扩展模块分层、跨机型移植文档思路，以及 EXPEED 7 固件研究与 SD 卡动态补丁加载（`WL.PATCH` / `WL.SKIP`）机制。
+- **[z63patch](https://github.com/RdWing/z63patch)**：参考尼康 Z 系列补丁构建工具链组织方式与部分底层逆向思路。
+- **[NikonFirmwarePatch](https://github.com/XinmiaoZhao/NikonFirmwarePatch)**：参考尼康固件解包、重打包与校验相关研究。
+- **[Z63-Ultra](https://github.com/J-X-C-Z/Z63-Ultra)**：参考同代 EXPEED 7 机型的视频与机身功能扩展思路。
+- **[FurryKON](https://github.com/ye602a/FurryKON)**：参考 Nikon Z5 II / EXPEED 7 NPU（`PCNNP v2.01` / `Z8M1`）AI 识别模型格式、IPU 排空门控与安全热加载研究。
 
 ---
 
@@ -38,6 +50,8 @@
 | **视频曲线** | **Multi-Log (`log`)** | 在原生 N-Log 基础上新增 **S-Log3** 与 **Log3G10** 录制曲线（经 40 色卡校准） |
 | **视频监看** | **16 槽视频监看 LUT (`log_lut`)** | 内置 `01: Rec.709`（零 CPU 占用硬件还原）；槽 `02–16` 支持直接在机内从 `SD:/IMPORT/VIDEO/` 导入 `.cube` 文件并覆盖或删除，仅在 Log 模式下生效 |
 | **视频拍摄** | **N-RAW OpenGate (`nraw_opengate`)** | 解锁 FX 全画幅 `6K`/`4K` 的 `3:2` 片门全开（OpenGate）与 `16:9` N-RAW（`24p`/`25p`/`30p`），提供 4 档画质码率并修正 MP4 代理显示比例 |
+| **视频拍摄** | **H.265 3:2 OpenGate (`h265_opengate`)** | 解锁 FX 全画幅 `3840×2560` 3:2 OpenGate H.265（8/10-bit `24p`/`25p`/`30p`），含无闪屏 3:2 待机预览 |
+| **AI 对焦** | **AI 识别增强 (`pcnnp_af`)** | 提供动物/车辆 XM6 检测灵敏度调节（低/中/高）与 IPU 门控 NPU 模型热加载：直接从 `SD:/IMPORT/PCNNP/` 校验并热切全 10 槽 `.PCN`/Z8M1 模型，支持一键回退原厂 ROM 与热拔卡自动回滚 |
 | **照片调色** | **16 槽照片 3D LUT (`photo_lut`)** | 在单一「照片 LUT」面板内完成选槽（`关闭` + `01–16`）、4 档强度实时预览与调节（`25%`/`50%`/`75%`/`100%`，`OK` 保存、`BACK`/`MENU` 取消不写入）以及机内子目录导入/删除 `.cube`；取景与成片均走硬件调色，自动隔离原厂优化校准并显示 `[PC] LUT` 图标 |
 | **照片效果** | **柔光与胶片颗粒 (`photo_fx`)** | 提供白柔/黑柔（`1/4`、`1/2`、`1`）与胶片颗粒（Fuji 400 / HP5，弱/中/强），支持取景实时预览、单拍 JPEG 直出与屏幕 `(MIST)`/`(GRN)`/`(M+G)` 提示；高速连拍 `C15`/`C30` 下自动暂停，切回常规模式恢复 |
 | **实况照片** | **连续实况照片 (`live_photo`，测试性功能)** | 硬件实时缓存快门前后约 3 秒高清视频与 48 kHz 立体声（支持 Apple `.MOV`、Android 动态照片或双格式，录音时自动静默电子快门并在结束后恢复）；集中存放在隐藏目录，回放显示 `◎ LIVE` 徽标，按 `REC` 键机内有声播放 |
@@ -70,7 +84,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/selftest.py
 | `base` | `gate` | 核心门控、持久化、版本页与取景帧基础设施 |
 | `log` | `base` + `log` | Multi-Log 录制曲线（N-Log / S-Log3 / Log3G10） |
 | `default` | `log` + `ui_zh` | 加简体中文界面与字库修正（仅静态构建生效） |
-| `full` | 全部 11 个已实现模块 | 含 `gate`、`log`、`false_color`、`log_lut`、`ui_zh`、`shutter_sound`、`photo_lut`、`photo_fx`、`nraw_opengate`、`raw_precapture`、`live_photo` |
+| `full` | 全部 13 个已实现模块 | 含 `gate`、`log`、`false_color`、`log_lut`、`ui_zh`、`shutter_sound`、`photo_lut`、`photo_fx`、`nraw_opengate`、`h265_opengate`、`raw_precapture`、`live_photo`、`pcnnp_af` |
 
 单模块验证可用 `python3 patch.py --features log_lut --dry-run`，依赖解析器会自动补齐 `gate`、`log` 并校验 RAM 与镜像编辑范围。
 
@@ -125,7 +139,8 @@ python3 tools/z52_patcher.py apply Z5_2_0120.bin Z5_2_0120_loader.fxpatch
 IMPORT/                     用户放入的原始文件（机内只读，导入和删除均不修改源文件）
 ├── PHOTO/*.cube            待导入的照片 3D LUT（17³ / 33³ / 65³ .cube）
 ├── VIDEO/*.cube            待导入的视频监看 3D LUT（17³ / 33³ / 65³ .cube）
-└── SOUND/*.wav             待导入的电子快门音（8/16/24-bit 单声道/立体声 .wav）
+├── SOUND/*.wav             待导入的电子快门音（8/16/24-bit 单声道/立体声 .wav）
+└── PCNNP/*.pcn             AI 识别增强 NPU 模型文件（原厂格式 PCNNP v2.01 或跨机型 Z8M1 v1；机内只读）
 
 Z52/
 ├── WL.PATCH                动态补丁（Pure-RO，与机身常驻加载器 ABI v3 的 loader_id 严格配对）
@@ -155,6 +170,8 @@ Z52/
 | 照片拍摄 → `质感噪点` | `风格`（`关`/`FUJI400`/`HP5`）与 `强度`（`弱`/`中`/`强`）；取景动态颗粒，C15/C30 下自动暂停 |
 | 照片拍摄 → `动态照片` | `格式`（`关`/`Apple`/`安卓`/`双模`）与 `实况录音` 开关（录音时自动暂停电子快门音）；回放带 `◎ LIVE` 徽标，按 `REC` 键有声回放 |
 | 照片拍摄 → 图像品质 + 释放模式 `C15`/`C30` + `d3` | 沿用原厂菜单。C15/C30 下图像品质可选 `RAW+NORMAL` / `RAW` / `NORMAL`，`d3` 设置预拍时长 |
+| 照片拍摄 → `AI识别增强` | `灵敏度`（`低`/`中`/`高` 3 格选择条）与 `SD模型`（从 `SD:/IMPORT/PCNNP/` 选 `.pcn` 热加载进 NPU 或选 `内置默认` 回退原厂 ROM；拔卡自动回退） |
+| 视频拍摄 → `H.265 3:2 片门全开` | `关闭 (16:9 UHD)` / `开启 (3840×2560 3:2)` |
 | 视频拍摄 → `Log 设置` | `N-Log`、`S-Log3`、`Log3G10` |
 | 视频拍摄 → `视频 Log LUT` | `当前 LUT` 选择 `关闭`、内置 `01: Rec.709` 或已导入槽 `02–16`（仅 Log 生效，开伪色时暂停）；`管理 LUT` 从 `SD:/IMPORT/VIDEO/` 导入 `.cube` 或删除槽位 |
 | 视频拍摄 → `曝光色彩` | `关闭`、`ARRI IRE`、`SmallHD IRE` |
@@ -206,15 +223,15 @@ Z52_CUSTOM_FIRMWARE/
 │   └── crypto.py / package.py / verify.py / cipher_patch.py   解包、重打包、校验与无密钥 .fxpatch
 ├── runtime/                       第二层：相机端公共服务（Pure-RO，零 libc/libm，五子目录职责隔离）
 │   ├── core/                      z52_gate、z52_loader、z52_fwver、z52_ram.h、z52_mem.h
-│   ├── services/                  z52_persist、z52_fs、z52_file_browse、z52_asset_svc、z52_settings、z52_card_cfg、z52_lut_io、z52_str、z52_arena.h
+│   ├── services/                  z52_persist、z52_fs、z52_file_browse、z52_asset_svc、z52_settings、z52_card_cfg、z52_lut_io、z52_staging_pool.h、z52_str、z52_arena.h
 │   ├── drivers/                   z52_lv_pipe/lut3d、z52_disp_va、z52_isp_mipu/still、z52_still、z52_hud、z52_osd、z52_png_service、z52_vg、z52_gui_object
 │   ├── ui/                        z52_menu_kit、z52_ui_kit、z52_ui_memory、z52_ui_draw、z52_view_stack、widgets/*、z52_i18n.h
 │   └── codecs/                    z52_cube_fit（photo/video）、z52_wav_io（按需链接，不依赖 ui/）
 ├── features/                      第三层：业务与调试功能策略（禁止裸地址、跨功能包含与绕过驱动直访状态）
 │   ├── __init__.py                ALL_FEATURES、PRESETS 与冲突/依赖解析
 │   ├── core/                      gate、ui_zh
-│   ├── video/                     log、log_lut、nraw_opengate（核心 / nraw_menu / nraw_hooks）
-│   ├── photo/                     photo_lut、photo_fx（主体 / photo_fx_kernel）、raw_precapture
+│   ├── video/                     log、log_lut、nraw_opengate（核心 / nraw_menu / nraw_hooks）、h265_opengate
+│   ├── photo/                     photo_lut、photo_fx（主体 / photo_fx_kernel）、raw_precapture、live_photo、pcnnp_af
 │   ├── display/                   false_color
 │   ├── audio/                     shutter_sound
 │   └── debug/                     ptp_debug（任务/访存/USB）、observer（EventTrace/采样/热探针；仅 debug 档）
@@ -228,18 +245,6 @@ Z52_CUSTOM_FIRMWARE/
 </details>
 
 新增或修改功能前先读[开发规范](AGENTS.md)和[架构说明](docs/ARCHITECTURE.md)，可以从[伪色声明](features/display/false_color/feature.py) → [回调](features/display/false_color/false_color.c) → [取景驱动](runtime/drivers/z52_lv_pipe.c)这条最短的链路读起。遇到问题先查[按现象排查](docs/PITFALLS.md#按现象排查)。
-
----
-
-## 参考项目
-
-本项目在架构设计、固件分析与功能探索中参考了以下开源项目，特此致谢：
-
-- **[WonderLantern/Fenestra](https://github.com/WonderLantern/Fenestra)**：参考其模块化相机运行时架构、共享核心与扩展模块分层及跨机型移植文档思路。
-- **[WonderLantern](https://github.com/WonderLantern/wonder-lantern-z30)**：参考 EXPEED 7 固件研究方法与 SD 卡动态补丁加载（`WL.PATCH` / `WL.SKIP`）机制。
-- **[z63patch](https://github.com/RdWing/z63patch)**：参考尼康 Z 系列补丁构建工具链组织方式与部分底层逆向思路。
-- **[NikonFirmwarePatch](https://github.com/XinmiaoZhao/NikonFirmwarePatch)**：参考尼康固件解包、重打包与校验相关研究。
-- **[Z63-Ultra](https://github.com/J-X-C-Z/Z63-Ultra)**：参考同代 EXPEED 7 机型的视频与机身功能扩展思路。
 
 ---
 

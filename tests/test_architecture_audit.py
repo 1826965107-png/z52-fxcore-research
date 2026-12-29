@@ -10,7 +10,7 @@ from pathlib import Path
 
 from features import PRESETS, resolve_features
 from firmware.z52_c120.symbols import CAVE_CODE_START, FW_FUNCS, STATE_RAM_VA
-from tests.helpers import compile_and_run_host_c, prepare_target_gen_dir
+from tests.helpers import compile_aarch64_object, compile_and_run_host_c, prepare_target_gen_dir
 from z52patch import PatchBuilder
 from z52patch.builder import RUNTIME_INCLUDE_DIRS, RamAllocator
 from z52patch.linker import compile_and_link
@@ -36,27 +36,27 @@ STOCK_MAIN_BI = ROOT / "local" / "unpacked_z52" / "eg2270_0120i0.bi"
 
 
 class TestLoaderBoundary(unittest.TestCase):
-    """Section 6A: Frozen Loader v3 boundary, ABI v3, 62/128 sparse logical / 109 physical sites, and FAT32 fallback."""
+    """Section 6A: Frozen Loader v3 boundary, ABI v3, 80/128 sparse logical / 167 physical sites, and FAT32 fallback."""
 
-    def test_canonical_v3_62_logical_109_physical_slots_and_semantics(self) -> None:
+    def test_canonical_v3_80_logical_167_physical_slots_and_semantics(self) -> None:
         rel_slots = slots_for_profile("release")
         dbg_slots = slots_for_profile("debug")
         rel_sites = tuple(site for s in rel_slots for site in s.sites)
         dbg_sites = tuple(site for s in dbg_slots for site in s.sites)
         self.assertEqual(LOADER_ABI_VERSION, 3)
         self.assertEqual(LOADER_MAX_SLOTS, 128)
-        self.assertEqual(len(rel_slots), 62)
-        self.assertEqual(len(rel_sites), 109)
-        self.assertEqual(len(dbg_slots), 78)
-        self.assertEqual(len(dbg_sites), 147)
-        self.assertEqual(len(LOADER_HOOK_SLOTS), 78)
-        self.assertEqual(len(LOADER_CALL_SITES), 147)
+        self.assertEqual(len(rel_slots), 80)
+        self.assertEqual(len(rel_sites), 167)
+        self.assertEqual(len(dbg_slots), 86)
+        self.assertEqual(len(dbg_sites), 179)
+        self.assertEqual(len(LOADER_HOOK_SLOTS), 86)
+        self.assertEqual(len(LOADER_CALL_SITES), 179)
 
         ids = [s.id for s in rel_slots]
         self.assertEqual(ids, sorted(ids))
-        self.assertEqual(len(set(ids)), 62)
-        self.assertEqual(compute_slot_valid_mask(rel_slots).bit_count(), 62)
-        self.assertEqual(LOADER_VALID_SLOT_MASK.bit_count(), 78)
+        self.assertEqual(len(set(ids)), 80)
+        self.assertEqual(compute_slot_valid_mask(rel_slots).bit_count(), 80)
+        self.assertEqual(LOADER_VALID_SLOT_MASK.bit_count(), 86)
 
         # Slot 19 must call stock og_plan_type_mov directly (no resident 6K fallback)
         slot19 = LOADER_SLOT_BY_ID[19]
@@ -686,15 +686,10 @@ class TestModuleIsolationAndPresets(unittest.TestCase):
                     else:
                         src_path = td_p / f"probe_{label.replace('.', '_')}.c"
                         src_path.write_text(src_or_code, encoding="utf-8")
-                    res = subprocess.run(
-                        [
-                            "clang", "--target=aarch64-none-elf", "-O2", "-ffreestanding", "-fno-pic",
-                            f"-I{gen_dir}", f"-I{ROOT / 'firmware' / 'z52_c120'}",
-                            *(f"-I{d}" for d in RUNTIME_INCLUDE_DIRS),
-                            *(f"-I{d}" for d in extra_inc),
-                            "-c", str(src_path), "-o", str(td_p / f"{label}.o"),
-                        ],
-                        capture_output=True, text=True,
+                    res = compile_aarch64_object(
+                        src_path,
+                        include_dirs=[gen_dir, ROOT / "firmware" / "z52_c120", *RUNTIME_INCLUDE_DIRS, *extra_inc],
+                        out_obj=td_p / f"{label}.o",
                     )
                     self.assertNotEqual(res.returncode, 0, f"{label} MUST fail without z52_ram_slots.h")
                     self.assertIn("must be provided by generated z52_ram_slots.h", res.stderr)
@@ -1069,15 +1064,23 @@ int main(void) {{
         self.assertNotIn("z52_cube_fit_video.c", photo_srcs)
         self.assertNotIn("z52_wav_io.c", photo_srcs)
         self.assertNotIn("shutter_work", p_photo.ram_slots_dict)
+        self.assertNotIn("staging_arb", p_photo.ram_slots_dict)
 
         p_shutter = plan_build(["gate", "shutter_sound"], mode="dynamic", profile="release", target=Z52_C120_PROFILE)
-        self.assertIn("shutter_work", p_shutter.ram_slots_dict)
-        self.assertEqual(p_shutter.ram_slots_dict["shutter_work"]["size"], 98304)
-        self.assertEqual(p_shutter.ram_slots_dict["shutter_work"]["arena"], "patch_ext")
-        self.assertNotEqual(
-            p_shutter.ram_slots_dict["shutter_work"]["va"],
-            p_shutter.ram_slots_dict["shutter_sound"]["va"],
-        )
+        self.assertNotIn("shutter_work", p_shutter.ram_slots_dict)
+        self.assertIn("staging_arb", p_shutter.ram_slots_dict)
+        self.assertEqual(p_shutter.ram_slots_dict["staging_arb"]["size"], 64)
+        self.assertEqual(p_shutter.staging_owners_dict, {"0": "NONE", "1": "SHUTTER"})
+        self.assertNotIn("z52_lut_io.h", (ROOT / "features" / "audio" / "shutter_sound" / "shutter_sound.c").read_text(encoding="utf-8"))
+        self.assertNotIn("z52_lut_io.h", (ROOT / "runtime" / "codecs" / "z52_wav_io.c").read_text(encoding="utf-8"))
+        # Staging owner IDs must be BuildPlan-generated SSOT, never hardcoded in Layer-2 or proto.py
+        staging_h = (ROOT / "runtime" / "services" / "z52_staging_pool.h").read_text(encoding="utf-8")
+        for feat_owner in ("PTP_FS", "PTP_SNAP", "PCNNP", "SHUTTER"):
+            self.assertNotIn(f"Z52_STAGE_OWNER_{feat_owner}", staging_h)
+        from tools.ptp.proto import format_stage_owner
+        self.assertEqual(format_stage_owner(0), "NONE")
+        self.assertEqual(format_stage_owner(3), "OWNER_3")
+        self.assertEqual(format_stage_owner(3, {3: "PCNNP"}), "PCNNP")
 
         # 6. Missing Z52_RAM_FILE_BROWSE_VA / Z52_RAM_ASSET_SVC_VA MUST trigger #error on AArch64 compile
         if shutil.which("clang"):
@@ -1088,14 +1091,15 @@ int main(void) {{
                     ROOT / "runtime" / "services" / "z52_file_browse.c",
                     ROOT / "runtime" / "services" / "z52_asset_svc.c",
                 ):
-                    res = subprocess.run(
-                        [
-                            "clang", "--target=aarch64-none-elf", "-O2", "-ffreestanding", "-fno-pic",
-                            f"-I{gen_dir}", f"-I{ROOT / 'firmware' / 'z52_c120'}",
-                            f"-I{ROOT / 'runtime' / 'core'}", f"-I{ROOT / 'runtime' / 'services'}",
-                            "-c", str(svc_c), "-o", str(gen_dir / (svc_c.stem + ".o")),
+                    res = compile_aarch64_object(
+                        svc_c,
+                        include_dirs=[
+                            gen_dir,
+                            ROOT / "firmware" / "z52_c120",
+                            ROOT / "runtime" / "core",
+                            ROOT / "runtime" / "services",
                         ],
-                        capture_output=True, text=True,
+                        out_obj=gen_dir / f"{svc_c.stem}.o",
                     )
                     self.assertNotEqual(res.returncode, 0, f"{svc_c.name} MUST fail with #error when RAM slot missing")
 
@@ -1150,7 +1154,7 @@ int main(void) {{
         for prof in ("release", "debug"):
             feats = list(PRESETS["full"])
             if prof == "debug":
-                feats = [*feats, "pcnnp_af", "h265_opengate", "ptp_debug", "observer"]
+                feats = [*feats, "ptp_debug", "observer"]
             p_full = plan_build(feats, mode="dynamic", profile=prof, target=Z52_C120_PROFILE)
             photo_lut_menus = [m for m in p_full.menus if m.feature == "photo_lut"]
             self.assertEqual([m.spec.id for m in photo_lut_menus], ["photo_lut"])
@@ -1218,14 +1222,36 @@ int main(void) {{
         for banned in ("z52_asset_svc.c", "asset_mgr.c", "z52_card_cfg.c"):
             self.assertNotIn(banned, pcn_srcs)
 
-        # 4. Full preset menu counts: release=9, debug=11
+        # 4. Full preset menu counts: release=11, debug=11 (both include h265_opengate + pcnnp_af)
         p_rel = plan_build(list(PRESETS["full"]), mode="dynamic", profile="release", target=Z52_C120_PROFILE)
-        self.assertEqual(len(p_rel.menus), 9)
+        self.assertEqual(len(p_rel.menus), 11)
         p_dbg = plan_build(
-            [*PRESETS["full"], "pcnnp_af", "h265_opengate", "ptp_debug", "observer"],
+            [*PRESETS["full"], "ptp_debug", "observer"],
             mode="dynamic", profile="debug", target=Z52_C120_PROFILE,
         )
         self.assertEqual(len(p_dbg.menus), 11)
+
+    def test_zero_raw_clang_invocations_in_tests_outside_helpers(self) -> None:
+        """Hard AGENTS.md gate: tests/ must use tests.helpers.{compile_and_run_host_c,assert_aarch64_pure_ro}, never raw clang."""
+        import ast
+
+        banned_compilers = frozenset({"clang", "cc", "gcc"})
+        violations: list[str] = []
+        for py in sorted((ROOT / "tests").glob("test_*.py")):
+            tree = ast.parse(py.read_text(encoding="utf-8"), filename=str(py))
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.List, ast.Tuple)) and node.elts:
+                    first = node.elts[0]
+                    if isinstance(first, ast.Constant) and first.value in banned_compilers:
+                        violations.append(f"{py.name}:{node.lineno}: raw compiler argv {first.value!r}")
+                    for elt in node.elts:
+                        if isinstance(elt, ast.Constant) and elt.value == "--target=aarch64-none-elf":
+                            violations.append(f"{py.name}:{node.lineno}: raw AArch64 clang flag")
+        self.assertEqual(
+            violations,
+            [],
+            "Raw clang invocations found outside tests/helpers.py:\n  " + "\n  ".join(violations),
+        )
 
 
 if __name__ == "__main__":

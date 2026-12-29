@@ -490,11 +490,6 @@ def _emit_callback_declarations(page_specs: Sequence[PageSpec], allocated: Seque
                     f"extern z52_view_result_t {w.on_pick_fn}"
                     f"(uint32_t idx, const z52_file_ref_t *ref, const void *user_ctx);",
                 )
-                if w.get_drive_fn:
-                    _decl(
-                        w.get_drive_fn,
-                        f"extern char        {w.get_drive_fn}(uint32_t *out_mount_gen);",
-                    )
             elif isinstance(w, InfoViewerWidget):
                 if w.get_text_fn:
                     _decl(
@@ -1038,7 +1033,6 @@ def _emit_widget_descriptors(
                 f"    .next_binding     = {next_bind},",
                 f"    .user_ctx         = NULL,",
                 f"    .browse_io        = NULL,",
-                f"    .get_drive        = {w.get_drive_fn or 'NULL'},",
                 "};",
             ])
             page_sym = "&k_z52_widget_file_picker_page.base"

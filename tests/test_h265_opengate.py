@@ -41,7 +41,7 @@ class TestH265OpengateFeature(unittest.TestCase):
         feat = H265OpengateFeature()
         self.assertEqual(feat.name, "h265_opengate")
         self.assertEqual(feat.domain, "video")
-        self.assertTrue(feat.debug_only)
+        self.assertFalse(feat.debug_only)
         self.assertEqual(feat.requires, ("gate",))
         self.assertEqual(feat.ram_bytes, 512)
 
@@ -65,52 +65,52 @@ class TestH265OpengateFeature(unittest.TestCase):
         self.assertEqual(len(specs), 105)
         self.assertEqual(len({s.target_va for s in specs}), 58)
 
-        debug_slots = {s.id for s in slots_for_profile("debug")}
+        release_slots = {s.id for s in slots_for_profile("release")}
         for s in specs:
             self.assertIn(s.stage, ("before", "after"))
             self.assertIn(s.kind, ("bl", "b_call", "b_tail_regs", "b_cond_skip"))
             self.assertEqual(s.target_va & 3, 0)
             self.assertIn(s.target_va, LOADER_SLOT_BY_VA, f"Missing loader slot for {s.target_va:#x}")
             slot, site = LOADER_SLOT_BY_VA[s.target_va]
-            self.assertIn(slot.id, debug_slots)
+            self.assertIn(slot.id, release_slots)
             self.assertEqual(site.orig_callee, s.orig_callee)
             self.assertEqual(site.kind, s.kind)
             self.assertEqual(site.link, s.link)
             if s.kind == "b_cond_skip":
                 self.assertEqual(s.stage, "before")
 
-    def test_release_loader_zero_drift_and_profile_isolation(self) -> None:
+    def test_release_loader_slot_graduation_and_preset_inclusion(self) -> None:
         release_slots = tuple(slots_for_profile("release"))
         debug_slots = tuple(slots_for_profile("debug"))
 
         release_ids = {slot.id for slot in release_slots}
         debug_ids = {slot.id for slot in debug_slots}
 
-        self.assertEqual(len(release_ids), 62)
-        self.assertEqual(sum(len(slot.sites) for slot in release_slots), 109)
-        self.assertEqual(compute_slot_valid_mask(release_slots).bit_count(), 62)
+        self.assertEqual(len(release_ids), 80)
+        self.assertEqual(sum(len(slot.sites) for slot in release_slots), 167)
+        self.assertEqual(compute_slot_valid_mask(release_slots).bit_count(), 80)
 
         for sid in range(70, 78):
             with self.subTest(slot=sid):
-                self.assertNotIn(sid, release_ids)
+                self.assertIn(sid, release_ids)
                 self.assertIn(sid, debug_ids)
 
-        self.assertEqual(compute_before_only_mask(release_slots) & (1 << 74), 0)
+        self.assertNotEqual(compute_before_only_mask(release_slots) & (1 << 74), 0)
         self.assertNotEqual(compute_before_only_mask(debug_slots) & (1 << 74), 0)
 
         for mode in ("static", "dynamic"):
-            with self.subTest(reject_mode=mode):
-                with self.assertRaisesRegex(ValueError, "Release build rejects debug_only feature"):
-                    plan_build(["gate", "h265_opengate"], mode=mode, profile="release")
+            with self.subTest(release_mode=mode):
+                plan = plan_build(["gate", "h265_opengate"], mode=mode, profile="release")
+                self.assertTrue(any(h.fn.startswith("z52_hv_") for h in plan.hook_specs))
+                self.assertIn("h265_opengate.mode", {s.spec.key for s in plan.settings})
 
-        for preset in ("default", "full"):
-            names = list(PRESETS[preset])
-            self.assertNotIn("h265_opengate", names)
-            for mode in ("static", "dynamic"):
-                with self.subTest(preset=preset, mode=mode):
-                    plan = plan_build(names, mode=mode, profile="release")
-                    self.assertFalse(any(h.fn.startswith("z52_hv_") for h in plan.hook_specs))
-                    self.assertNotIn("h265_opengate.mode", {s.spec.key for s in plan.settings})
+        self.assertNotIn("h265_opengate", PRESETS["default"])
+        self.assertIn("h265_opengate", PRESETS["full"])
+        for mode in ("static", "dynamic"):
+            with self.subTest(preset="full", mode=mode):
+                plan = plan_build(list(PRESETS["full"]), mode=mode, profile="release")
+                self.assertTrue(any(h.fn.startswith("z52_hv_") for h in plan.hook_specs))
+                self.assertIn("h265_opengate.mode", {s.spec.key for s in plan.settings})
 
     def test_lv_apply_ordering_with_nraw_opengate(self) -> None:
         plan = plan_build(

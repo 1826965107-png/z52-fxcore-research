@@ -192,6 +192,7 @@ class Z52PtpShell(DebugCommandsMixin, FsCommandsMixin, cmd.Cmd):
         target = getattr(client, "target", None)
         self.sd = SdCardFs(client, staging_va=staging_va, target=target)
         self.syms = SymbolTable(manifests, target=target)
+        self.client.staging_owners = self.syms.staging_owners
         self.cwd_drive = "A"
         self.cwd_rel = ""
         self._prev_cwd: tuple[str, str] | None = None

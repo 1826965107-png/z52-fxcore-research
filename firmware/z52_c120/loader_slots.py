@@ -632,7 +632,7 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
         "hooks": ("rtos_mod_log",),
         "profiles": ("debug",),
     },
-    # ---- Debug-only H.265 3:2 OpenGate (IDs 70..77; 23 physical sites, excluded from release until real-camera verified) ----
+    # ---- H.265 3:2 OpenGate (IDs 70..77; 23 physical sites, release + debug) ----
     {
         "id": 70,
         "name": "hv_resv",
@@ -640,7 +640,6 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
         "tramp_kind": "call",
         "orig_sym": "fw_hv_resv",
         "hooks": ("hv_resv",),
-        "profiles": ("debug",),
     },
     {
         "id": 71,
@@ -658,7 +657,6 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
             "hv_pair_6",
             "hv_pair_7",
         ),
-        "profiles": ("debug",),
     },
     {
         "id": 72,
@@ -667,7 +665,6 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
         "tramp_kind": "call",
         "orig_sym": "fw_hv_writer",
         "hooks": ("hv_reg",),
-        "profiles": ("debug",),
     },
     {
         "id": 73,
@@ -676,7 +673,6 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
         "tramp_kind": "call",
         "orig_sym": "fw_hv_writer",
         "hooks": ("hv_bld",),
-        "profiles": ("debug",),
     },
     {
         "id": 74,
@@ -686,7 +682,6 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
         "orig_sym": "fw_hv_stop_fallthrough",
         "skip_sym": "fw_hv_stop_skip",
         "hooks": ("hv_stop",),
-        "profiles": ("debug",),
     },
     {
         "id": 75,
@@ -701,7 +696,6 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
             "hv_ead0_3",
             "hv_ead0_4",
         ),
-        "profiles": ("debug",),
     },
     {
         "id": 76,
@@ -710,7 +704,6 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
         "tramp_kind": "call",
         "orig_sym": "fw_hv_eb14",
         "hooks": ("hv_eb14_0", "hv_eb14_1"),
-        "profiles": ("debug",),
     },
     {
         "id": 77,
@@ -719,9 +712,8 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
         "tramp_kind": "call",
         "orig_sym": "fw_hv_rate",
         "hooks": ("hv_rate_0", "hv_rate_1", "hv_rate_2", "hv_rate_3"),
-        "profiles": ("debug",),
     },
-    # ---- Debug-only PCNNP AI Subject Detection & CEVA-XM6 ELF loader (IDs 78..79; 3 physical sites, excluded from release) ----
+    # ---- PCNNP AI Subject Detection, IPU Admission Gate & CEVA-XM6 ELF loader (IDs 78..87; 35 sites, release + debug) ----
     {
         "id": 78,
         "name": "pcnnp_load",
@@ -729,7 +721,6 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
         "tramp_kind": "call",
         "orig_sym": "fw_pcnnp_load",
         "hooks": ("pcnnp_load_0", "pcnnp_load_1"),
-        "profiles": ("debug",),
     },
     {
         "id": 79,
@@ -738,6 +729,97 @@ LOADER_SLOT_DEFS: tuple[dict[str, object], ...] = (
         "tramp_kind": "call",
         "orig_sym": "fw_xm6_elf_load",
         "hooks": ("xm6_elf_load",),
-        "profiles": ("debug",),
+    },
+    {
+        "id": 80,
+        "name": "ipu_ready_acq",
+        "mode": "shared",
+        "tramp_kind": "call",
+        "orig_sym": "fw_ipu_ready",
+        "hooks": (
+            "ipu_ready_acq_0",
+            "ipu_ready_acq_1",
+            "ipu_ready_acq_2",
+            "ipu_ready_acq_3",
+            "ipu_ready_acq_4",
+            "ipu_ready_acq_5",
+            "ipu_ready_acq_6",
+            "ipu_ready_acq_7",
+            "ipu_ready_acq_8",
+        ),
+    },
+    {
+        "id": 81,
+        "name": "ipu_ready_probe",
+        "mode": "single",
+        "tramp_kind": "call",
+        "orig_sym": "fw_ipu_ready",
+        "hooks": ("ipu_ready_probe",),
+    },
+    {
+        "id": 82,
+        "name": "ipu_take",
+        "mode": "shared",
+        "tramp_kind": "call",
+        "orig_sym": "fw_ipu_take",
+        "hooks": (
+            "ipu_take_0",
+            "ipu_take_1",
+            "ipu_take_2",
+            "ipu_take_3",
+            "ipu_take_4",
+            "ipu_take_5",
+            "ipu_take_6",
+            "ipu_take_7",
+        ),
+    },
+    {
+        "id": 83,
+        "name": "ipu_post",
+        "mode": "shared",
+        "tramp_kind": "call",
+        "orig_sym": "fw_ipu_post",
+        "hooks": (
+            "ipu_post_0",
+            "ipu_post_1",
+            "ipu_post_2",
+            "ipu_post_3",
+            "ipu_post_4",
+            "ipu_post_5",
+            "ipu_post_6",
+            "ipu_post_7",
+        ),
+    },
+    {
+        "id": 84,
+        "name": "ipu_drv_submit",
+        "mode": "shared",
+        "tramp_kind": "call",
+        "orig_sym": "fw_ipu_drv_submit",
+        "hooks": ("ipu_drv_submit_0", "ipu_drv_submit_1"),
+    },
+    {
+        "id": 85,
+        "name": "ipu_drv_complete",
+        "mode": "single",
+        "tramp_kind": "call",
+        "orig_sym": "fw_ipu_drv_complete",
+        "hooks": ("ipu_drv_complete",),
+    },
+    {
+        "id": 86,
+        "name": "ipu_drv_reset",
+        "mode": "single",
+        "tramp_kind": "call",
+        "orig_sym": "fw_ipu_drv_reset",
+        "hooks": ("ipu_drv_reset",),
+    },
+    {
+        "id": 87,
+        "name": "pcnnp_dma_obs",
+        "mode": "shared",
+        "tramp_kind": "call",
+        "orig_sym": "fw_pcnnp_dma",
+        "hooks": ("pcnnp_dma_0", "pcnnp_dma_1"),
     },
 )

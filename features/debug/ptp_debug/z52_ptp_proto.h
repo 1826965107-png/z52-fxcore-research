@@ -524,7 +524,7 @@ typedef struct fxp2_disp_info_resp {
     uint32_t shoot_mode;       /* +0x18: 0=Photo, 1=Video */
     uint32_t language_id;      /* +0x1C: 0=JP, 1=EN, 8=ZH, ... */
     uint32_t state_flags;      /* +0x20: FXP2_DISP_STATE_FLAG_* */
-    uint32_t stage_owner;      /* +0x24: 0=NONE, 1=FS, 2=SNAP */
+    uint32_t stage_owner;      /* +0x24: 0=NONE, 1..N=BuildPlan staging_owners ID */
     uint32_t menu_page;        /* +0x28 */
     uint32_t menu_row;         /* +0x2C */
     uint32_t menu_count;       /* +0x30 */

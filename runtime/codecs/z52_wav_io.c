@@ -1,7 +1,6 @@
 #include "z52_wav_io.h"
 #include "z52_crc32.h"
 #include "z52_str.h"
-#include "z52_lut_io.h"
 
 static uint16_t rd_u16_le(const uint8_t *p) {
     return (uint16_t)p[0] | ((uint16_t)p[1] << 8u);
@@ -63,13 +62,13 @@ int32_t z52_wav_build_candidate(
     uint32_t              zsm_cap,
     uint32_t             *out_len,
     z52_zsm_header_t     *out_hdr) {
-    /* Caller owns z52_lut_scratch_try_lock() for the full import+write+verify transaction. */
-    if (!ref || !zsm_out || zsm_cap < Z52_ZSM_FILE_SIZE_MAX) return Z52_ASSET_ERR_ARG;
+    /* Caller owns exclusive staging buffer (e.g. Z52_STAGE_OWNER_SHUTTER) for the
+     * full import+write+verify transaction. Output .ZSM occupies [0..Z52_ZSM_FILE_SIZE_MAX),
+     * while the trailing 16 KiB slice serves as the streaming WAV input window. */
+    if (!ref || !zsm_out || zsm_cap < Z52_WAV_WORK_BYTES_MIN) return Z52_ASSET_ERR_ARG;
 
-    /* Full 16 KiB shared scratch used as streaming input window; caller's isolated
-     * zsm_out (Z52_RAM_SHUTTER_WORK_VA, 96 KiB) receives 64 B header + PCM. */
-    uint8_t *wav_buf = (uint8_t *)(uintptr_t)Z52_LUT_SCRATCH_VA;
-    const uint32_t wav_cap = 16380u;
+    uint8_t *wav_buf = zsm_out + Z52_ZSM_FILE_SIZE_MAX;
+    const uint32_t wav_cap = Z52_WAV_STREAM_BUF_BYTES;
 
     z52_asset_stream_t st;
     int32_t orc = z52_asset_stream_open_ref(ref, io, &st);

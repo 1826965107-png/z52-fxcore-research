@@ -18,7 +18,7 @@
  *   - 0x0A165C0000..0x0A165C1FFF (8 KB)  : Reserved (former DISP bundle slots)
  *   - 0x0A165C2000..0x0A165C7FFF (24 KB) : Active Video 17^3 YUV 3D LUT (z52_video_3dlut_t, 19,972 B)
  *   - 0x0A165C8000..0x0A165CDFFF (24 KB) : .ZVL v3 import/load staging buffer (under lut_scratch_lock)
- *   - 0x0A165DC000..0x0A165DFFFB (16380 B): Shared 17^3 RGB / WAV scratch buffer
+ *   - 0x0A165DC000..0x0A165DFFFB (16380 B): Shared 17^3 RGB scratch buffer
  *   - 0x0A165F0098..0x0A165F009B (4 B)   : Atomic try-lock in z52_core_ram_t (zeroed on boot/resume)
  */
 

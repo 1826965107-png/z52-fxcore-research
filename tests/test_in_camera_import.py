@@ -7,7 +7,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from tests.helpers import compile_and_run_host_c, prepare_target_gen_dir
+from tests.helpers import assert_aarch64_pure_ro, compile_and_run_host_c, prepare_target_gen_dir
 
 ROOT = Path(__file__).resolve().parents[1]
 RUNTIME_DIR = ROOT / "runtime"
@@ -521,31 +521,25 @@ int main(void) {
 
     def test_cube_fit_stack_usage_under_4kb(self) -> None:
         """Every function in z52_cube_fit{,_video,_photo}.c must stay within 4 KiB stack on AArch64."""
+        names = ("z52_cube_fit.c", "z52_cube_fit_video.c", "z52_cube_fit_photo.c")
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
-            gen_dir = prepare_target_gen_dir(td_p / "_gen")
-            for name in ("z52_cube_fit.c", "z52_cube_fit_video.c", "z52_cube_fit_photo.c"):
-                stem = Path(name).stem
-                obj = td_p / f"{stem}.o"
-                res = subprocess.run(
-                    [
-                        "clang", "--target=aarch64-none-elf", "-O2", "-Wall", "-Wextra",
-                        "-ffreestanding", "-fno-pic", "-fno-asynchronous-unwind-tables",
-                        "-fno-unwind-tables", "-fstack-usage",
-                        f"-I{gen_dir}",
-                        f"-I{FW_DIR}",
-                        f"-I{RUNTIME_DIR / 'core'}",
-                        f"-I{RUNTIME_DIR / 'services'}",
-                        f"-I{RUNTIME_DIR / 'drivers'}",
-                        f"-I{RUNTIME_DIR / 'ui'}",
-                        f"-I{RUNTIME_DIR / 'codecs'}",
-                        "-c", str(RUNTIME_DIR / "codecs" / name),
-                        "-o", str(obj),
-                    ],
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(res.returncode, 0, f"AArch64 compile failed for {name}:\n{res.stderr}")
-                su_file = td_p / f"{stem}.su"
+            assert_aarch64_pure_ro(
+                self,
+                [RUNTIME_DIR / "codecs" / name for name in names],
+                include_dirs=[
+                    FW_DIR,
+                    RUNTIME_DIR / "core",
+                    RUNTIME_DIR / "services",
+                    RUNTIME_DIR / "drivers",
+                    RUNTIME_DIR / "ui",
+                    RUNTIME_DIR / "codecs",
+                ],
+                extra_flags=("-fstack-usage",),
+                out_dir=td_p,
+            )
+            for name in names:
+                su_file = td_p / f"{Path(name).stem}.su"
                 self.assertTrue(su_file.exists(), f".su file not emitted for {name}")
                 worst_fn, worst_bytes = "", 0
                 for line in su_file.read_text(encoding="utf-8").splitlines():

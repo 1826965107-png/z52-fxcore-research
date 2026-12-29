@@ -56,7 +56,7 @@ static void ptp_refresh_gate(z52_ptp_debug_ram_t *st) {
         if (st->fs_fd >= 0) {
             __atomic_store_n(&st->fs_close_pending, 1u, __ATOMIC_RELEASE);
         }
-        if (__atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE) == Z52_PTP_STAGE_OWNER_SNAP) {
+        if (z52_staging_owner_load() == Z52_STAGE_OWNER_PTP_SNAP) {
             __atomic_store_n(&st->snap_release_pending, 1u, __ATOMIC_RELEASE);
         }
         if (was_active != 0u ||

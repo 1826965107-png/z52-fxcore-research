@@ -50,6 +50,7 @@ class SymbolTable:
         self.name_to_va: dict[str, int] = {}
         self._sorted_vas: list[int] = []
         self._va_to_name: dict[int, str] = {}
+        self.staging_owners: dict[int, str] = {0: "NONE"}
         self.dwarf = DwarfResolver()
 
         tgt = target or load_target()
@@ -108,6 +109,16 @@ class SymbolTable:
                     va = int(raw_va, 0) if isinstance(raw_va, str) else int(raw_va)
                     self.name_to_va[f"ram.{k}"] = va
                     added += 1
+        # Load BuildPlan staging pool owner ID -> name table (SSOT from manifest)
+        staging_owners = doc.get("staging_owners")
+        if not isinstance(staging_owners, dict) and isinstance(doc.get("build_plan"), dict):
+            staging_owners = doc["build_plan"].get("staging_owners")
+        if isinstance(staging_owners, dict):
+            for k, v in staging_owners.items():
+                try:
+                    self.staging_owners[int(k, 0) if isinstance(k, str) else int(k)] = str(v)
+                except (ValueError, TypeError):
+                    pass
         self.dwarf.load_from_manifest(path, doc)
         self._rebuild_index()
         return added

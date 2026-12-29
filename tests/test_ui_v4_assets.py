@@ -1099,7 +1099,7 @@ static void test_pfs01_faults_and_96k_wav(void) {
     {
         /* Build a valid 48 kHz 16-bit stereo PCM WAV (24,000 frames = 500 ms = 96,000 B PCM) */
         static uint8_t wav_raw[44 + 96000];
-        static uint8_t zsm_work[98304];
+        static uint8_t zsm_work[Z52_WAV_WORK_BYTES_MIN];
         static uint8_t active_pcm_guard[96000];
         memset(active_pcm_guard, 0x5Au, sizeof(active_pcm_guard));
         memcpy(wav_raw, "RIFF", 4);
@@ -1130,6 +1130,7 @@ static void test_pfs01_faults_and_96k_wav(void) {
 
         uint32_t zsm_len = 0u;
         z52_zsm_header_t zhdr;
+        assert(z52_wav_build_candidate(&wref, &io, zsm_work, Z52_ZSM_FILE_SIZE_MAX, &zsm_len, &zhdr) == Z52_ASSET_ERR_ARG);
         assert(z52_wav_build_candidate(&wref, &io, zsm_work, sizeof(zsm_work), &zsm_len, &zhdr) == Z52_ASSET_OK);
         assert(zsm_len == Z52_ZSM_FILE_SIZE_MAX); /* 96,064 B */
         /* Verify active playback PCM buffer was NOT touched */
@@ -1407,44 +1408,26 @@ int main(void) {
             "asset_svc": (0x0A165F2900, 2048),
             "ui_pool": (0x0A16480000, 65536),
         }
-        assert_aarch64_pure_ro(
-            self,
-            c5_sources,
-            include_dirs=[
-                FW_DIR,
-                RUNTIME_DIR / "core",
-                RUNTIME_DIR / "services",
-                RUNTIME_DIR / "drivers",
-                RUNTIME_DIR / "ui",
-                RUNTIME_DIR / "codecs",
-            ],
-            ram_slots=ram_slots,
-            require_text=True,
-        )
-
-        # Verify -fstack-usage <= 4096 B on every function in every C5 module
+        # Verify Pure-RO, zero libc, and -fstack-usage <= 4096 B on every function in every C5 module
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
-            gen_dir = prepare_target_gen_dir(td_p / "_gen")
-            write_mock_ram_slots(gen_dir, ram_slots)
+            assert_aarch64_pure_ro(
+                self,
+                c5_sources,
+                include_dirs=[
+                    FW_DIR,
+                    RUNTIME_DIR / "core",
+                    RUNTIME_DIR / "services",
+                    RUNTIME_DIR / "drivers",
+                    RUNTIME_DIR / "ui",
+                    RUNTIME_DIR / "codecs",
+                ],
+                extra_flags=("-fstack-usage",),
+                ram_slots=ram_slots,
+                require_text=True,
+                out_dir=td_p,
+            )
             for src in c5_sources:
-                obj = td_p / f"{src.stem}.o"
-                res = subprocess.run(
-                    [
-                        "clang", "--target=aarch64-none-elf", "-O2", "-Wall", "-Wextra",
-                        "-ffreestanding", "-fno-pic", "-fno-asynchronous-unwind-tables",
-                        "-fno-unwind-tables", "-fstack-usage",
-                        f"-I{gen_dir}", f"-I{FW_DIR}",
-                        f"-I{RUNTIME_DIR / 'core'}",
-                        f"-I{RUNTIME_DIR / 'services'}",
-                        f"-I{RUNTIME_DIR / 'drivers'}",
-                        f"-I{RUNTIME_DIR / 'ui'}",
-                        f"-I{RUNTIME_DIR / 'codecs'}",
-                        "-c", str(src), "-o", str(obj),
-                    ],
-                    capture_output=True, text=True,
-                )
-                self.assertEqual(res.returncode, 0, f"AArch64 compile failed for {src.name}:\n{res.stderr}")
                 su = td_p / f"{src.stem}.su"
                 self.assertTrue(su.exists(), f".su missing for {src.name}")
                 for line in su.read_text(encoding="utf-8").splitlines():

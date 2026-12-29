@@ -19,9 +19,46 @@
 /* PCNNP model descriptor and status tables. */
 #define FW_PCNNP_TABLE_VA           0x0A02813840ULL
 #define FW_PCNNP_TABLE_STRIDE       0x18u
+#define FW_PCNNP_STATUS_VA          0x0A02813930ULL
+#define FW_PCNNP_STATUS_STRIDE      0x14u
 #define FW_PCNNP_SLOT_COUNT         10u
 #define FW_PCNNP_LOADER_STEP_VA     0x0A02FBD820ULL
 #define FW_PCNNP_LOADER_STEP_DONE   15u
+
+/* Runtime NPU Normal-NC DRAM pool pointers & verified NC bounds (L2[0..11] AttrIndx=4). */
+#define FW_PCNNP_NPU_BASE_PTR_VA    0x0A02FBD798ULL
+#define FW_PCNNP_NPU_CFG_PTR_VA     0x0A02FBD818ULL
+#define FW_PCNNP_NPU_CFG_SUBOFF_OFF 0x80u
+#define FW_PCNNP_NPU_NC_WIN_LO      0x0A00000000ULL
+#define FW_PCNNP_NPU_NC_WIN_HI      0x0A01800000ULL
+
+/* IPU service callback slot (reloaded on every wait_flg loop @ 0x40C00288) & stock fn. */
+#define FW_IPU_SVC_CB_SLOT_VA       0x0A02FBAA58ULL
+#define FW_IPU_SVC_FN_VA            0x40C9A300ULL
+
+/* IPU service & driver queues/pools (verified on Z5 II C1.20 ROM). */
+#define FW_IPU_Q_SVC_0_VA           0x0A02FBAA80ULL
+#define FW_IPU_Q_SVC_1_VA           0x0A02FBAA98ULL
+#define FW_IPU_Q_SVC_2_VA           0x0A02FBAAB0ULL
+#define FW_IPU_SVC_FREE_HEAD_VA     0x0A02FBAAC8ULL
+#define FW_IPU_SVC_NODE_BASE_VA     0x0A02FBAAE0ULL
+#define FW_IPU_SVC_NODE_STRIDE      0x48u
+#define FW_IPU_SVC_NODE_COUNT       16u
+#define FW_IPU_Q_DRV_0_VA           0x0A02DAF0E0ULL
+#define FW_IPU_Q_DRV_ACT_VA         0x0A02DAEFC0ULL
+#define FW_IPU_Q_DRV_2_VA           0x0A02DAEFA8ULL
+#define FW_IPU_IRQ_RD_VA            0x0A02DAEFD8ULL
+#define FW_IPU_IRQ_WR_VA            0x0A02DAEFDCULL
+#define FW_IPU_DRV_FREE_HEAD_VA     0x0A02DAF0F8ULL
+#define FW_IPU_DRV_NODE_BASE_VA     0x0A02DAF110ULL
+#define FW_IPU_DRV_NODE_STRIDE      0x38u
+#define FW_IPU_DRV_NODE_COUNT       128u
+#define FW_IPU_DRV_FREE_MIN         126u
+#define FW_IPU_DRV_NODE_CMD_OFF     28u
+#define FW_IPU_DRV_NODE_LEN_OFF     40u
+#define FW_IPU_DRV_NODE_ASSOC_OFF   48u
+#define FW_IPU_BOOT_CMD             5u
+#define FW_IPU_BOOT_LEN             0xA8u
 
 /* C1.20 descriptor endpoints in slot order. Never follow a mutable RAM
  * descriptor unless both endpoints match the signed-off ROM extent. */
@@ -34,6 +71,22 @@ static inline int fw_pcnnp_rom_matches(uint32_t slot, uint64_t start, uint64_t e
         {0x42350000u, 0x424D0000u}, {0x425F0000u, 0x42770000u},
     };
     return slot < FW_PCNNP_SLOT_COUNT && start == bounds[slot][0] && end == bounds[slot][1];
+}
+
+/* Verified C1.20 EXPEED 7 model IDs from FW_PCNNP_STATUS_VA (0x0A02813930). */
+static inline uint32_t fw_pcnnp_slot_model_id(uint32_t slot) {
+    static const uint16_t ids[FW_PCNNP_SLOT_COUNT] = {
+        700u, 710u, 720u, 740u, 750u, 760u, 1100u, 1104u, 744u, 754u,
+    };
+    return slot < FW_PCNNP_SLOT_COUNT ? (uint32_t)ids[slot] : 0u;
+}
+
+static inline int fw_pcnnp_model_id_to_slot(uint32_t model_id) {
+    if (model_id == 0u) return -1;
+    for (uint32_t s = 0u; s < FW_PCNNP_SLOT_COUNT; ++s) {
+        if (fw_pcnnp_slot_model_id(s) == model_id) return (int)s;
+    }
+    return -1;
 }
 
 /* PCNNP v2.01 binary header constants. */

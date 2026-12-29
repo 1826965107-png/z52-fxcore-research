@@ -25,6 +25,8 @@
 #define Z52_ZSM_PCM_BYTES_MAX   (Z52_ZSM_PCM_FRAMES_MAX * 4u) /* 96,000 B */
 #define Z52_ZSM_FILE_SIZE       (Z52_ZSM_HDR_SIZE + Z52_ZSM_PCM_BYTES)
 #define Z52_ZSM_FILE_SIZE_MAX   (Z52_ZSM_HDR_SIZE + Z52_ZSM_PCM_BYTES_MAX) /* 96,064 B */
+#define Z52_WAV_STREAM_BUF_BYTES 16384u                                    /* 16 KiB streaming WAV input window */
+#define Z52_WAV_WORK_BYTES_MIN   (Z52_ZSM_FILE_SIZE_MAX + Z52_WAV_STREAM_BUF_BYTES) /* 112,448 B */
 #define Z52_ZSM_NAME_MAX        24u
 #define Z52_ZSM_SHORT_MAX       8u
 
@@ -58,7 +60,9 @@ void z52_zsm_slot_path(uint32_t slot, char *out, uint32_t cap);
  * Pure candidate builder: stream-parses a locked FileRef .wav via z52_asset_svc,
  * resamples up to 500 ms (96,000 B) 48 kHz 16-bit stereo with 98% peak normalization,
  * trailing-silence trim, and 64-frame fade-out into caller-provided isolated buffer
- * `zsm_out` (>= Z52_ZSM_FILE_SIZE_MAX B). NEVER writes SD or touches playback PCM!
+ * `zsm_out` (>= Z52_WAV_WORK_BYTES_MIN B: [0..Z52_ZSM_FILE_SIZE_MAX) receives the
+ * output .ZSM candidate, trailing 16 KiB serves as the WAV streaming input window).
+ * NEVER writes SD or touches playback PCM!
  */
 int32_t z52_wav_build_candidate(
     const z52_file_ref_t *ref,

@@ -160,8 +160,7 @@ static int32_t fp_scan_current_dir(
     z52_browse_req_t req;
     for (uint32_t i = 0u; i < sizeof(req); i++) ((uint8_t *)&req)[i] = 0u;
     req.drive        = inst->bound_drive;
-    req.lock_strict  = ((inst->bound_drive != '\0' && (inst->bound_mount_gen & 1u) != 0u) ||
-                        fp->get_drive != NULL) ? 1u : 0u;
+    req.lock_strict  = (inst->bound_drive != '\0' && (inst->bound_mount_gen & 1u) != 0u) ? 1u : 0u;
     req.expected_gen = inst->bound_mount_gen;
     req.page_offset  = page_offset;
     req.root_dir     = inst->root_dir;
@@ -196,11 +195,6 @@ static int32_t fp_scan_current_dir(
 
     if (has_tmp_mark) {
         (void)z52_arena_rewind(&vs->ui_mem->page_arena, &tmp_mark);
-    }
-
-    if (rc == Z52_ASSET_ERR_ARG && fp->get_drive != NULL &&
-        (inst->bound_drive == '\0' || (inst->bound_mount_gen & 1u) == 0u)) {
-        rc = Z52_ASSET_ERR_STALE_MOUNT;
     }
 
     inst->last_err = rc;
@@ -597,20 +591,7 @@ void z52_fp_build_snapshot_with_cfg(
 
 static int fp_on_enter(z52_view_stack_t *vs, z52_view_frame_t *frame, const void *cfg) {
     const z52_widget_file_picker_t *fp = (const z52_widget_file_picker_t *)cfg;
-    char drv = '\0';
-    uint32_t gen = 0u;
-    uint8_t cid[16];
-    uint8_t has_cid = 0u;
-    if (fp && fp->get_drive) {
-        drv = z52_browse_norm_drive(fp->get_drive(&gen));
-        if (drv != '\0' && (gen & 1u) != 0u) {
-            has_cid = (uint8_t)z52_browse_read_cid(fp->browse_io, drv, cid);
-        } else {
-            drv = '\0';
-            gen = 0u;
-        }
-    }
-    return z52_fp_enter_locked(vs, frame, fp, drv, gen, has_cid ? cid : NULL, has_cid);
+    return z52_fp_enter_locked(vs, frame, fp, '\0', 0u, NULL, 0u);
 }
 
 static void fp_on_resume(z52_view_stack_t *vs, z52_view_frame_t *frame, const void *cfg) {

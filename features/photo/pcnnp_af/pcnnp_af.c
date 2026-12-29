@@ -60,23 +60,29 @@ static const xm6_profile_t k_profiles[] = {
     { k_animal_eff_strict, k_strict_th, 995u, 360u },
 };
 
-static inline uint32_t pcnnp_min_u32(uint32_t a, uint32_t b) {
-    return a < b ? a : b;
-}
-
 static inline uint32_t pcnnp_add64(uint64_t a, uint64_t b, uint64_t *out) {
     if (b > UINT64_MAX - a) return 0u;
     *out = a + b;
     return 1u;
 }
 
-static uint32_t pcnnp_equal_bytes(
-    const volatile uint8_t *a, const volatile uint8_t *b, uint32_t len) {
-    uint32_t diff = 0u;
-    for (uint32_t i = 0u; i < len; ++i) {
-        diff |= (uint32_t)(a[i] ^ b[i]);
+typedef uint64_t __attribute__((may_alias)) pcnnp_bulk64_t;
+
+static uint32_t pcnnp_nc_equal(
+    const volatile uint8_t *nc, const uint8_t *ref, uint32_t len) {
+    uint32_t i = 0u;
+    if ((((uintptr_t)nc | (uintptr_t)ref) & 7u) == 0u) {
+        for (; i + 8u <= len; i += 8u) {
+            if (*(const volatile pcnnp_bulk64_t *)(nc + i) !=
+                *(const pcnnp_bulk64_t *)(ref + i)) {
+                return 0u;
+            }
+        }
     }
-    return diff == 0u ? 1u : 0u;
+    for (; i < len; ++i) {
+        if (nc[i] != ref[i]) return 0u;
+    }
+    return 1u;
 }
 
 /* -------------------------------------------------------------------------
@@ -101,6 +107,7 @@ static void pcnnp_init_if_needed(volatile z52_pcnnp_af_state_t *st) {
     st->version = Z52_PCNNP_VERSION;
     st->mode = Z52_PCNNP_MODE_STOCK;
     st->applied_mode = Z52_PCNNP_MODE_STOCK;
+    st->ipu.last_fail_offset = UINT32_MAX;
     __atomic_store_n(&st->magic, Z52_PCNNP_MAGIC, __ATOMIC_RELEASE);
 }
 
@@ -247,24 +254,18 @@ static uint32_t pcnnp_apply_xm6_locked(volatile z52_pcnnp_af_state_t *st, uint32
     const uint64_t v_cln = xm6_va_to_dram(FW_XM6_VEHICLE_EFF_TH_VA + FW_XM6_CLONE_DELTA, FW_XM6_VEHICLE_TBL_BYTES);
     if ((!a_eff || !v_eff || !a_cln || !v_cln) && !st->xm6_backup_ready) return 0u;
 
-    /* Check both active tables (and .data.external.clone once XM6 crt0 has
-     * populated it) before writing. */
     if (!a_eff || !v_eff || !a_cln || !v_cln ||
         (st->xm6_backup_ready &&
          (a_eff != st->xm6_animal_eff_va || v_eff != st->xm6_vehicle_eff_va))) {
         st->xm6_foreign = 1u;
         return 0u;
     }
-    /* Invalidate A53 cache lines before reading DRAM that non-coherent XM6 may have updated. */
     xm6_sync_pair(a_eff, v_eff);
     xm6_sync_pair(a_cln, v_cln);
     const int clone_active = !xm6_is_zero(a_cln, v_cln);
 
     if (!st->xm6_backup_ready) {
-        /* Cold boot before XM6 crt0 populates .data.external: defer without latching foreign. */
         if (xm6_is_zero(a_eff, v_eff)) return 0u;
-        /* Warm wakeup / soft reload may retain our own High-Sens or Strict tables in DRAM while
-         * Loader zeroes pcnnp_af state RAM: recognize any exact matching known profile pair. */
         const int found = xm6_find_known_profile(a_eff, v_eff, a_cln, v_cln, clone_active);
         if (found < 0) {
             st->xm6_foreign = 1u;
@@ -287,8 +288,6 @@ static uint32_t pcnnp_apply_xm6_locked(volatile z52_pcnnp_af_state_t *st, uint32
         __atomic_load_n(&st->xm6_reload_pending, __ATOMIC_ACQUIRE)) return 0u;
 
     const xm6_profile_t *next = &k_profiles[effective];
-    /* Update .data.external.clone first so a concurrent XM6 crt0 restart
-     * copies the new profile rather than reverting .data.external to prior. */
     if (clone_active) {
         xm6_write_pair(a_cln, v_cln, next);
     }
@@ -312,8 +311,7 @@ uint32_t z52_pcnnp_apply_xm6_tables(volatile z52_pcnnp_af_state_t *st, uint32_t 
 }
 
 /* -------------------------------------------------------------------------
- * Engine B: Read-only SD / QSD2 PCNNP & Z8M1 container verification.
- * No NPU destination or DMA channel is ever touched.
+ * Engine B: Pinned SD / QSD2 reader & ROM / NC NPU slot resolution.
  * ------------------------------------------------------------------------- */
 
 static uint64_t pcnnp_rom_slot(uint32_t slot, uint32_t *cap) {
@@ -324,8 +322,59 @@ static uint64_t pcnnp_rom_slot(uint32_t slot, uint32_t *cap) {
     const uint32_t length = z52_mmio_rd32(desc + 16u);
     if (!fw_pcnnp_rom_matches(slot, start, end) ||
         (length != 0u && length != end - start)) return 0ULL;
-    *cap = (uint32_t)(end - start);
+    if (cap) *cap = (uint32_t)(end - start);
     return start;
+}
+
+/* Resolve the verified Normal-NC NPU DRAM base for a given ROM slot [0..9].
+ * Strictly enforces the L2[0..11] Normal-NC window (never touches the WB alias). */
+static uint64_t pcnnp_npu_slot_dst(uint32_t slot, uint32_t *out_cap, uint64_t *out_rom_va) {
+    if (out_cap) *out_cap = 0u;
+    if (out_rom_va) *out_rom_va = 0ULL;
+#ifdef Z52_PCNNP_HOST_SIM
+    return z52_pcnnp_host_npu_slot_dst(slot, out_cap, out_rom_va);
+#else
+    if (slot >= FW_PCNNP_SLOT_COUNT || !z52_pcnnp_ipu_boot_ready()) return 0ULL;
+
+    const uint64_t npu_base = z52_mmio_rd64((uintptr_t)FW_PCNNP_NPU_BASE_PTR_VA);
+    const uint64_t cfg_ptr  = z52_mmio_rd64((uintptr_t)FW_PCNNP_NPU_CFG_PTR_VA);
+    if (npu_base == 0ULL || cfg_ptr == 0ULL || (cfg_ptr & 3ULL) != 0ULL ||
+        cfg_ptr > UINT64_MAX - 0x90ULL ||
+        z52_mem_to_pa((uintptr_t)cfg_ptr, 0x90u) == 0ULL) {
+        return 0ULL;
+    }
+
+    const uint32_t sub_off = z52_mmio_rd32((uintptr_t)(cfg_ptr + FW_PCNNP_NPU_CFG_SUBOFF_OFF));
+    uint64_t acc = 0ULL;
+    uint64_t rom_va = 0ULL;
+    uint32_t cap = 0u;
+    for (uint32_t i = 0u; i <= slot; ++i) {
+        uint32_t span = 0u;
+        const uint64_t s = pcnnp_rom_slot(i, &span);
+        if (!s || span < 0x90u) return 0ULL;
+        if (i < slot) {
+            if (!pcnnp_add64(acc, span, &acc)) return 0ULL;
+        } else {
+            rom_va = s;
+            cap = span;
+        }
+    }
+
+    uint64_t dst_va = 0ULL;
+    uint64_t dst_end = 0ULL;
+    if (!pcnnp_add64(npu_base, sub_off, &dst_va) ||
+        !pcnnp_add64(dst_va, acc, &dst_va) ||
+        !pcnnp_add64(dst_va, cap, &dst_end) ||
+        (dst_va & 7ULL) != 0ULL ||
+        dst_va < FW_PCNNP_NPU_NC_WIN_LO ||
+        dst_end > FW_PCNNP_NPU_NC_WIN_HI ||
+        dst_end <= dst_va) {
+        return 0ULL;
+    }
+    if (out_cap) *out_cap = cap;
+    if (out_rom_va) *out_rom_va = rom_va;
+    return dst_va;
+#endif
 }
 
 typedef struct pcnnp_source {
@@ -348,8 +397,8 @@ static uint32_t pcnnp_path_eq_ci(const volatile char *a, const char *b, uint32_t
         char cb = b[i];
         if (ca == '/') ca = '\\';
         if (cb == '/') cb = '\\';
-        if (ca >= 'a' && ca <= 'z') ca = (char)(ca - ('a' - 'A'));
-        if (cb >= 'a' && cb <= 'z') cb = (char)(cb - ('a' - 'A'));
+        ca = pcnnp_ascii_upper(ca);
+        cb = pcnnp_ascii_upper(cb);
         if (ca != cb) return 0u;
         if (ca == '\0') return 1u;
     }
@@ -357,7 +406,6 @@ static uint32_t pcnnp_path_eq_ci(const volatile char *a, const char *b, uint32_t
 }
 
 static uint32_t pcnnp_qsd2_path_eq(const volatile char *vfs_rel, const char *target_rel) {
-    /* Strip optional "Q:" and leading separators on QSD2 entry to match fb_enum_qsd2(). */
     uint32_t off = 0u;
     if (vfs_rel[0] != '\0' && vfs_rel[1] == ':') off = 2u;
     while (off < Z52_QEMU_VFS_PATH_MAX && (vfs_rel[off] == '\\' || vfs_rel[off] == '/')) {
@@ -367,8 +415,6 @@ static uint32_t pcnnp_qsd2_path_eq(const volatile char *vfs_rel, const char *tar
     return pcnnp_path_eq_ci(vfs_rel + off, target_rel, Z52_QEMU_VFS_PATH_MAX - off);
 }
 
-/* Strictly confine model paths to "<drive>:\\Z52\\PCNNP\\<rel_path>" (including nested
- * subdirectories), rejecting traversal, drive prefixes, >127 B relative paths, and truncation. */
 uint32_t z52_pcnnp_build_model_path(
     char *out, uint32_t cap, char drive, const char *rel_path) {
     if (!out || !rel_path || rel_path[0] == '\0' || cap < 15u) return 0u;
@@ -452,7 +498,6 @@ static uint32_t pcnnp_pick_qsd2(pcnnp_source_t *source, const char *rel) {
     return 0u;
 }
 
-/* Pin the volume and its mount generation at the user's explicit file pick. */
 static int pcnnp_select_file_source(
     pcnnp_source_t *source,
     const char *rel_path,
@@ -476,7 +521,6 @@ static int pcnnp_select_file_source(
     int32_t rc = z52_fs_stat_size(source->path, &source->size);
     if (!pcnnp_source_current(source)) return -1;
     if (rc == Z52_FS_OK) return 1;
-    /* FAT32 LFN open fallback: try ONLY confirmed 8.3 short_rel_path on the SAME locked volume. */
     if (rc == Z52_FS_ERR_STAT && short_rel_path && short_rel_path[0] != '\0' &&
         !pcnnp_path_eq_ci(short_rel_path, rel_path, Z52_PCNNP_REL_PATH_CAP)) {
         if (!z52_pcnnp_build_model_path(source->path, (uint32_t)sizeof(source->path), drive, short_rel_path)) {
@@ -519,7 +563,7 @@ static uint32_t pcnnp_source_close(pcnnp_source_t *source) {
 static uint32_t pcnnp_read_exact(
     pcnnp_source_t *source, uint8_t *dst, uint32_t dst_cap, uint32_t len) {
     if (!source || !dst || len == 0u ||
-        dst_cap == 0u || dst_cap > Z52_PCNNP_CHUNK_BYTES ||
+        dst_cap == 0u || dst_cap > Z52_PCNNP_STREAM_CHUNK_BYTES ||
         (((uintptr_t)dst & 63u) != 0u) || ((dst_cap & 63u) != 0u) ||
         len > dst_cap || source->offset > source->size ||
         len > source->size - source->offset || !pcnnp_source_current(source)) {
@@ -575,20 +619,362 @@ static uint32_t pcnnp_check_eof(pcnnp_source_t *source, uint8_t *bounce) {
     return pcnnp_source_current(source) ? Z52_PCNNP_ERR_OK : Z52_PCNNP_ERR_IO_FAIL;
 }
 
-/* Phase-2 NPU model loading hooks (Phase 1: strictly read-only no-ops).
- * Future NPU integration plugs quiesce + streaming DMA + cache clean here
- * without changing UI, file validation, or safety gates. */
-uint32_t z52_pcnnp_npu_apply_verified(const z52_pcnnp_verified_model_t *verified) {
-    (void)verified;
+/* -------------------------------------------------------------------------
+ * Phase-2 NPU NC DRAM write, 64-bit readback verification & ROM rollback.
+ * ------------------------------------------------------------------------- */
+
+static int pcnnp_nc_header_matches_rom(uint64_t nc_base, uint64_t rom_va, uint32_t hdr_end) {
+    if (!nc_base || !rom_va || hdr_end < 0x90u || hdr_end > Z52_PCNNP_HEADER_BYTES) return 0;
+    return pcnnp_nc_equal(
+        (const volatile uint8_t *)(uintptr_t)nc_base,
+        (const uint8_t *)(uintptr_t)rom_va,
+        hdr_end) != 0u;
+}
+
+/* Write payload to Normal-NC DRAM using 64-bit volatile stores + DSB SY, then
+ * verify every byte and CRC-32 directly from 64-bit NC DRAM readback. */
+static int pcnnp_nc_transfer_and_verify(
+    volatile z52_pcnnp_af_state_t *st,
+    uint32_t slot,
+    uint64_t nc_base,
+    uint64_t rom_va,
+    uint32_t hdr_end,
+    const uint8_t *source,
+    uint32_t payload_bytes,
+    uint32_t expected_crc,
+    int is_rollback,
+    uint32_t *out_readback_crc) {
+    volatile uint8_t *dst = (volatile uint8_t *)(uintptr_t)(nc_base + hdr_end);
+    const uint64_t t0 = z52_mem_now_us();
+
+    uint32_t i = 0u;
+    if ((((uintptr_t)dst | (uintptr_t)source) & 7u) == 0u) {
+        for (; i + 8u <= payload_bytes; i += 8u) {
+            *(volatile pcnnp_bulk64_t *)(dst + i) = *(const pcnnp_bulk64_t *)(source + i);
+        }
+    }
+    for (; i < payload_bytes; ++i) {
+        dst[i] = source[i];
+    }
+    z52_mem_dsb_sy();
+
+    const uint64_t t1 = z52_mem_now_us();
+    const uint64_t dt = (t1 >= t0) ? (t1 - t0) : 0ULL;
+    st->ipu.last_copy_us = (dt > UINT32_MAX) ? UINT32_MAX : (uint32_t)dt;
+
+#ifdef Z52_PCNNP_HOST_SIM
+    z52_pcnnp_host_after_nc_write(slot, (uint8_t *)(uintptr_t)dst, payload_bytes, is_rollback);
+#else
+    (void)slot;
+    (void)is_rollback;
+#endif
+
+    /* Full 64-bit NC readback comparison + CRC32 over the exact bytes read back. */
+    uint32_t crc = Z52_CRC32_INIT;
+    uint32_t fail_off = UINT32_MAX;
+    uint8_t word_bytes[8];
+
+    i = 0u;
+    if ((((uintptr_t)dst | (uintptr_t)source) & 7u) == 0u) {
+        for (; i + 8u <= payload_bytes; i += 8u) {
+            const uint64_t got = *(const volatile pcnnp_bulk64_t *)(dst + i);
+            const uint64_t exp = *(const pcnnp_bulk64_t *)(source + i);
+            if (got != exp && fail_off == UINT32_MAX) {
+                uint64_t diff = got ^ exp;
+                uint32_t b = 0u;
+                while ((diff & 0xFFULL) == 0ULL) {
+                    diff >>= 8u;
+                    b++;
+                }
+                fail_off = i + b;
+            }
+            for (uint32_t b = 0u; b < 8u; ++b) {
+                word_bytes[b] = (uint8_t)(got >> (b * 8u));
+            }
+            crc = z52_crc32_update(crc, word_bytes, 8u);
+        }
+    }
+    for (; i < payload_bytes; ++i) {
+        const uint8_t got = dst[i];
+        if (got != source[i] && fail_off == UINT32_MAX) fail_off = i;
+        crc = z52_crc32_update(crc, &got, 1u);
+    }
+
+    z52_mem_mb();
+    const uint32_t final_crc = z52_crc32_final(crc);
+    if (out_readback_crc) *out_readback_crc = final_crc;
+    if (fail_off != UINT32_MAX) st->ipu.last_fail_offset = fail_off;
+
+    return fail_off == UINT32_MAX &&
+           final_crc == expected_crc &&
+           pcnnp_nc_header_matches_rom(nc_base, rom_va, hdr_end);
+}
+
+/* Closed-gate rollback helper for a single slot when gate is already CLOSED. */
+static uint32_t pcnnp_rollback_slot_closed(
+    volatile z52_pcnnp_af_state_t *st,
+    uint32_t slot,
+    uint64_t nc_base,
+    uint64_t rom_va,
+    uint32_t hdr_end,
+    uint32_t payload_bytes,
+    uint32_t rom_crc,
+    uint64_t gate_t0) {
+    volatile z52_pcnnp_ipu_gate_t *ipu = &st->ipu;
+    ipu->gate_state = Z52_IPU_STATE_RESTORING;
+    const uint8_t *rom_body = (const uint8_t *)(uintptr_t)(rom_va + hdr_end);
+    /* Snapshot fresh seq/service_calls at rollback start so a prior unsolicited
+     * wakeup that triggered this rollback does not falsely fail the rollback check,
+     * while any new activity during rollback itself still triggers FAULT_ISOLATED. */
+    const uint32_t rb_seq = __atomic_load_n(&ipu->seq, __ATOMIC_ACQUIRE);
+    const uint32_t rb_svc = __atomic_load_n(&ipu->service_calls, __ATOMIC_ACQUIRE);
+    uint32_t rb_crc = 0u;
+
+    if (!z52_pcnnp_ipu_quiet(st, rb_seq, rb_svc) ||
+        !pcnnp_nc_transfer_and_verify(
+            st, slot, nc_base, rom_va, hdr_end,
+            rom_body, payload_bytes, rom_crc, 1, &rb_crc) ||
+        !z52_pcnnp_ipu_quiet(st, rb_seq, rb_svc)) {
+        /* Keep admission CLOSED and isolate this boot: NPU weights are untrusted. */
+        z52_pcnnp_ipu_isolate(st, Z52_PCNNP_ERR_ROLLBACK_FAIL);
+        return Z52_PCNNP_ERR_ROLLBACK_FAIL;
+    }
+
+    ipu->rollback_count++;
+    ipu->live_gen++;
+    ipu->live_mask &= ~(1u << slot);
+    ipu->live_crc32[slot] = rb_crc;
+    ipu->rom_crc32[slot] = rom_crc;
+    z52_pcnnp_ipu_reopen(st, gate_t0);
     return Z52_PCNNP_ERR_OK;
 }
 
-void z52_pcnnp_npu_restore_stock(void) {
-    /* Phase 1 read-only: NPU DRAM is never modified. */
+/* Phase-2 NPU model loading: validate pre-staged payload skeleton/FP16 open-gate,
+ * then execute closed-gate 64-bit NC write + full readback + automatic ROM rollback. */
+uint32_t z52_pcnnp_npu_apply_verified(const z52_pcnnp_verified_model_t *verified) {
+    volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
+    volatile z52_pcnnp_ipu_gate_t *ipu = &st->ipu;
+    if (!verified || !verified->staged_payload ||
+        verified->target_slot >= FW_PCNNP_SLOT_COUNT ||
+        verified->payload_bytes == 0u) {
+        return Z52_PCNNP_ERR_BAD_SIZE;
+    }
+
+    z52_pcnnp_ipu_retire_if_gapped(st);
+    if (__atomic_load_n(&ipu->fault_isolated, __ATOMIC_ACQUIRE) != 0u) {
+        return Z52_PCNNP_ERR_FAULT_ISOLATED;
+    }
+    if (z52_cam_is_recording()) return Z52_PCNNP_ERR_RECORDING;
+    (void)z52_pcnnp_ipu_try_hook_service(st);
+    if (!z52_pcnnp_ipu_boot_ready() || ipu->service_hooked == 0u) {
+        return Z52_PCNNP_ERR_NO_NPU_POOL;
+    }
+    if (!z52_pcnnp_ipu_healthy(st)) {
+        return Z52_PCNNP_ERR_IPU_BUSY;
+    }
+
+    const uint32_t slot = verified->target_slot;
+    uint32_t cap = 0u;
+    uint64_t rom_va = 0ULL;
+    const uint64_t nc_base = pcnnp_npu_slot_dst(slot, &cap, &rom_va);
+    if (!nc_base || !rom_va ||
+        verified->header_end > cap ||
+        verified->payload_bytes > cap - verified->header_end ||
+        verified->payload_bytes > z52_staging_pool_size() ||
+        !pcnnp_nc_header_matches_rom(nc_base, rom_va, verified->header_end)) {
+        return Z52_PCNNP_ERR_NO_NPU_POOL;
+    }
+
+    const uint8_t *staging = verified->staged_payload;
+    const uint8_t *rom_body = (const uint8_t *)(uintptr_t)(rom_va + verified->header_end);
+    uint32_t fail_off = UINT32_MAX;
+    uint32_t rc = z52_pcnnp_validate_payload_stream(
+        staging, rom_body, verified->payload_bytes, &fail_off);
+    if (rc) {
+        ipu->last_fail_offset = fail_off;
+        return rc;
+    }
+
+    const uint32_t rom_crc = z52_crc32(rom_body, verified->payload_bytes);
+    const int is_stock = pcnnp_equal_bytes(staging, rom_body, verified->payload_bytes) != 0u;
+    const volatile uint8_t *nc_body =
+        (const volatile uint8_t *)(uintptr_t)(nc_base + verified->header_end);
+
+    /* Fast open-gate No-op: skip closing IPU gate if NC DRAM already matches staged bytes. */
+    if (pcnnp_nc_equal(nc_body, staging, verified->payload_bytes) &&
+        z52_pcnnp_ipu_healthy(st)) {
+        ipu->rom_crc32[slot] = rom_crc;
+        ipu->live_crc32[slot] = verified->payload_crc32;
+        if (is_stock) {
+            ipu->live_mask &= ~(1u << slot);
+        } else {
+            if (ipu->live_mask == 0u) {
+                ipu->baseline_dma = __atomic_load_n(&ipu->dma_hits, __ATOMIC_ACQUIRE);
+                ipu->baseline_reset = __atomic_load_n(&ipu->resets, __ATOMIC_ACQUIRE);
+            }
+            ipu->live_mask |= (1u << slot);
+        }
+        return Z52_PCNNP_ERR_OK;
+    }
+
+    /* Final open-gate safety checks before closing admission. */
+    rc = scan_error(verified->request);
+    if (rc) return rc;
+    if (!(verified->mount_gen & 1u) ||
+        z52_fs_mount_gen(verified->drive) != verified->mount_gen) {
+        return Z52_PCNNP_ERR_STALE_MOUNT;
+    }
+
+    uint64_t gate_t0 = 0ULL;
+    rc = z52_pcnnp_ipu_drain(st, 0, verified->drive, verified->mount_gen, &gate_t0);
+    if (rc) return rc;
+
+    /* ---- Closed-gate atomic NPU write + full NC readback verify ---- */
+    const uint32_t seq = __atomic_load_n(&ipu->seq, __ATOMIC_ACQUIRE);
+    const uint32_t svc_calls = __atomic_load_n(&ipu->service_calls, __ATOMIC_ACQUIRE);
+    /* Latch DMA/reset baselines AFTER drain succeeds while gate is closed (prevents P0-3). */
+    const uint32_t closed_dma = __atomic_load_n(&ipu->dma_hits, __ATOMIC_ACQUIRE);
+    const uint32_t closed_reset = __atomic_load_n(&ipu->resets, __ATOMIC_ACQUIRE);
+    const uint32_t exp_dma = (ipu->live_mask == 0u) ? closed_dma : ipu->baseline_dma;
+    const uint32_t exp_reset = (ipu->live_mask == 0u) ? closed_reset : ipu->baseline_reset;
+
+    uint32_t tx_err = scan_error(verified->request);
+    if (tx_err == Z52_PCNNP_ERR_OK) {
+        if (!pcnnp_nc_header_matches_rom(nc_base, rom_va, verified->header_end)) {
+            tx_err = Z52_PCNNP_ERR_NO_NPU_POOL;
+        } else if (!z52_pcnnp_ipu_quiet(st, seq, svc_calls) ||
+                   closed_dma != exp_dma || closed_reset != exp_reset) {
+            tx_err = Z52_PCNNP_ERR_IPU_BUSY;
+        }
+    }
+
+    if (tx_err != Z52_PCNNP_ERR_OK) {
+        z52_pcnnp_ipu_reopen(st, gate_t0);
+        return tx_err;
+    }
+
+    ipu->gate_state = Z52_IPU_STATE_WRITING;
+    ipu->last_fail_offset = UINT32_MAX;
+    uint32_t rb_crc = 0u;
+    const int write_ok = pcnnp_nc_transfer_and_verify(
+        st, slot, nc_base, rom_va, verified->header_end,
+        staging, verified->payload_bytes, verified->payload_crc32, 0, &rb_crc);
+
+    const uint32_t post_stop = scan_error(verified->request);
+    if (!write_ok || !z52_pcnnp_ipu_quiet(st, seq, svc_calls) ||
+        __atomic_load_n(&ipu->dma_hits, __ATOMIC_ACQUIRE) != exp_dma ||
+        __atomic_load_n(&ipu->resets, __ATOMIC_ACQUIRE) != exp_reset) {
+        tx_err = Z52_PCNNP_ERR_READBACK_FAIL;
+    } else if (post_stop != Z52_PCNNP_ERR_OK) {
+        tx_err = post_stop;
+    } else if (!(verified->mount_gen & 1u) ||
+               z52_fs_mount_gen(verified->drive) != verified->mount_gen) {
+        tx_err = Z52_PCNNP_ERR_STALE_MOUNT;
+    }
+
+    if (tx_err != Z52_PCNNP_ERR_OK) {
+        const uint32_t rb_rc = pcnnp_rollback_slot_closed(
+            st, slot, nc_base, rom_va, verified->header_end,
+            verified->payload_bytes, rom_crc, gate_t0);
+        return (rb_rc != Z52_PCNNP_ERR_OK) ? rb_rc : tx_err;
+    }
+
+    if (ipu->live_mask == 0u && !is_stock) {
+        ipu->baseline_dma = exp_dma;
+        ipu->baseline_reset = exp_reset;
+    }
+    ipu->commit_count++;
+    ipu->live_gen++;
+    ipu->rom_crc32[slot] = rom_crc;
+    ipu->live_crc32[slot] = rb_crc;
+    if (is_stock) {
+        ipu->live_mask &= ~(1u << slot);
+    } else {
+        ipu->live_mask |= (1u << slot);
+    }
+    z52_pcnnp_ipu_reopen(st, gate_t0);
+    return Z52_PCNNP_ERR_OK;
 }
 
-/* Resolve target ROM slot [0..9] from Z8M1 header, canonical SLOT0d.PCN name,
- * or raw PCNNP header scan across all 10 signed-off stock ROM descriptors. */
+/* Conservative ROM rollback for all modified NPU slots (zero SD I/O required). */
+uint32_t z52_pcnnp_npu_restore_stock(void) {
+    volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
+    volatile z52_pcnnp_ipu_gate_t *ipu = &st->ipu;
+    z52_pcnnp_ipu_retire_if_gapped(st);
+
+    if (ipu->live_mask == 0u) {
+        ipu->rollback_pending = 0u;
+        return Z52_PCNNP_ERR_OK;
+    }
+    if (__atomic_load_n(&ipu->fault_isolated, __ATOMIC_ACQUIRE) != 0u) {
+        return Z52_PCNNP_ERR_FAULT_ISOLATED;
+    }
+    if (z52_cam_is_recording()) {
+        ipu->rollback_pending = 1u;
+        return Z52_PCNNP_ERR_RECORDING;
+    }
+    if (!z52_pcnnp_ipu_healthy(st)) {
+        z52_pcnnp_ipu_isolate(st, Z52_PCNNP_ERR_FAULT_ISOLATED);
+        return Z52_PCNNP_ERR_FAULT_ISOLATED;
+    }
+
+    for (uint32_t s = 0u; s < FW_PCNNP_SLOT_COUNT; ++s) {
+        if ((ipu->live_mask & (1u << s)) == 0u) continue;
+
+        uint32_t cap = 0u;
+        uint64_t rom_va = 0ULL;
+        const uint64_t nc_base = pcnnp_npu_slot_dst(s, &cap, &rom_va);
+        if (!nc_base || !rom_va) {
+            z52_pcnnp_ipu_isolate(st, Z52_PCNNP_ERR_NO_NPU_POOL);
+            return Z52_PCNNP_ERR_NO_NPU_POOL;
+        }
+
+        const uint8_t *rom_hdr = (const uint8_t *)(uintptr_t)rom_va;
+        const uint32_t hdr_end = pcnnp_rd_le32(rom_hdr + 0x18u);
+        const uint32_t payload = pcnnp_rd_le32(rom_hdr + 0x20u);
+        if (hdr_end < 0x90u || hdr_end > Z52_PCNNP_HEADER_BYTES ||
+            payload == 0u || hdr_end > cap || payload > cap - hdr_end) {
+            z52_pcnnp_ipu_isolate(st, Z52_PCNNP_ERR_ROM_SLOT);
+            return Z52_PCNNP_ERR_ROM_SLOT;
+        }
+
+        const uint8_t *rom_body = rom_hdr + hdr_end;
+        const volatile uint8_t *nc_body =
+            (const volatile uint8_t *)(uintptr_t)(nc_base + hdr_end);
+        const uint32_t rom_crc = z52_crc32(rom_body, payload);
+
+        /* No-op fast path if NC DRAM already matches ROM byte-for-byte. */
+        if (pcnnp_nc_header_matches_rom(nc_base, rom_va, hdr_end) &&
+            pcnnp_nc_equal(nc_body, rom_body, payload) &&
+            z52_pcnnp_ipu_healthy(st)) {
+            ipu->live_mask &= ~(1u << s);
+            ipu->live_crc32[s] = rom_crc;
+            ipu->rom_crc32[s] = rom_crc;
+            continue;
+        }
+
+        uint64_t gate_t0 = 0ULL;
+        const uint32_t drc = z52_pcnnp_ipu_drain(st, 1, 0, 0u, &gate_t0);
+        if (drc != Z52_PCNNP_ERR_OK) {
+            ipu->rollback_pending = 1u;
+            return drc;
+        }
+
+        const uint32_t rb_rc = pcnnp_rollback_slot_closed(
+            st, s, nc_base, rom_va, hdr_end, payload, rom_crc, gate_t0);
+        if (rb_rc != Z52_PCNNP_ERR_OK) {
+            return rb_rc;
+        }
+    }
+
+    ipu->rollback_pending = 0u;
+    return Z52_PCNNP_ERR_OK;
+}
+
+/* -------------------------------------------------------------------------
+ * Slot resolution, body verification & scan worker dispatch.
+ * ------------------------------------------------------------------------- */
+
 static uint32_t resolve_model_slot(
     const char *name, const uint8_t *header, uint32_t hdr_len, uint32_t file_size,
     uint32_t *out_slot, uint64_t *out_rom_va, z52_pcnnp_model_t *model) {
@@ -612,7 +998,6 @@ static uint32_t resolve_model_slot(
         return z52_pcnnp_parse_model((const uint8_t *)(uintptr_t)addr, cap, slot, header, hdr_len, file_size, model);
     }
 
-    /* Arbitrary filename: probe all 10 stock ROM descriptors to find the unique slot match. */
     uint32_t first_rc = Z52_PCNNP_ERR_SHAPE_MISMATCH;
     *out_slot = 0u;
     for (uint32_t s = 0u; s < FW_PCNNP_SLOT_COUNT; ++s) {
@@ -633,36 +1018,88 @@ static uint32_t resolve_model_slot(
     return first_rc;
 }
 
-/* Stream-verify payload CRC (Z8M1) or stock equality + 16-byte tail-zero
- * padding (raw PCNNP), then verify EOF on the pinned source. */
-static uint32_t check_model_body(
-    pcnnp_source_t *src, const uint8_t *rom, const z52_pcnnp_model_t *m,
-    uint32_t initial_n, int *stock) {
+/* Single-pass body stream: copy already-read header tail, align to 64 B, stream
+ * 16 KiB chunks directly into staging pool, verify CRC32 / zero padding / EOF. */
+static uint32_t stage_and_verify_body(
+    pcnnp_source_t *src, const z52_pcnnp_model_t *m, uint32_t initial_n,
+    uint8_t *staging, uint32_t staging_cap,
+    uint32_t *out_staged_len, uint32_t *out_crc) {
     z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
+    const uint32_t hdr_skip = m->z8m1 ? Z52_PCNNP_Z8M1_HEADER_SIZE : m->end;
+    const uint32_t tail_pad = m->z8m1 ? 0u : (m->total - (m->end + m->payload));
+    if (hdr_skip > initial_n || m->payload == 0u ||
+        m->payload > staging_cap ||
+        ((m->payload + 63u) & ~63u) > staging_cap ||
+        src->size != hdr_skip + m->payload + tail_pad) {
+        return Z52_PCNNP_ERR_BAD_SIZE;
+    }
+
     uint32_t crc = Z52_CRC32_INIT;
-    uint32_t offset = 0u;
-    uint32_t n = initial_n;
-    const uint8_t *data = ram->header;
-    *stock = !m->z8m1;
-    for (;;) {
-        if (m->z8m1) {
-            uint32_t skip = offset ? 0u : Z52_PCNNP_Z8M1_HEADER_SIZE;
-            crc = z52_crc32_update(crc, data + skip, n - skip);
-        } else {
-            if (*stock && !pcnnp_equal_bytes(data, rom + offset, n)) *stock = 0;
-            const uint32_t used = m->end + m->payload;
-            for (uint32_t i = used > offset ? used - offset : 0u; i < n; ++i) {
-                if (data[i]) return Z52_PCNNP_ERR_BAD_PADDING;
+    uint32_t pos = 0u;
+    uint32_t tail_seen = 0u;
+
+    /* 1. Consume bytes already buffered in ram->header beyond hdr_skip. */
+    const uint32_t avail_after_hdr = initial_n - hdr_skip;
+    const uint32_t copy_pay = pcnnp_min_u32(avail_after_hdr, m->payload);
+    if (copy_pay > 0u) {
+        z52_mem_copy64(staging, ram->header + hdr_skip, copy_pay);
+        crc = z52_crc32_update(crc, staging, copy_pay);
+        pos = copy_pay;
+    }
+    if (avail_after_hdr > copy_pay) {
+        const uint32_t extra = avail_after_hdr - copy_pay;
+        if (extra > tail_pad) return Z52_PCNNP_ERR_BAD_SIZE;
+        for (uint32_t i = 0u; i < extra; ++i) {
+            if (ram->header[hdr_skip + copy_pay + i] != 0u) {
+                return Z52_PCNNP_ERR_BAD_PADDING;
             }
         }
-        offset += n;
-        if (offset == src->size) break;
-        n = pcnnp_min_u32(src->size - offset, (uint32_t)sizeof(ram->chunk));
-        const uint32_t rc = pcnnp_read_exact(src, ram->chunk, (uint32_t)sizeof(ram->chunk), n);
-        if (rc) return rc;
-        data = ram->chunk;
+        tail_seen = extra;
     }
-    if (m->z8m1 && z52_crc32_final(crc) != m->expected_crc) return Z52_PCNNP_ERR_BAD_CRC;
+
+    /* 2. Bring staging offset to 64 B alignment via aligned bounce buffer. */
+    if (pos < m->payload && (pos & 63u) != 0u) {
+        const uint32_t align_need = pcnnp_min_u32(m->payload - pos, 64u - (pos & 63u));
+        const uint32_t rc = pcnnp_read_exact(
+            src, ram->chunk, (uint32_t)sizeof(ram->chunk), align_need);
+        if (rc) {
+            *out_staged_len = pos;
+            return rc;
+        }
+        z52_mem_copy64(staging + pos, ram->chunk, align_need);
+        crc = z52_crc32_update(crc, staging + pos, align_need);
+        pos += align_need;
+    }
+
+    /* 3. Stream remaining payload directly into 64 B-aligned staging in 16 KiB chunks. */
+    while (pos < m->payload) {
+        const uint32_t take = pcnnp_min_u32(m->payload - pos, Z52_PCNNP_STREAM_CHUNK_BYTES);
+        const uint32_t cap_here = pcnnp_min_u32(staging_cap - pos, Z52_PCNNP_STREAM_CHUNK_BYTES) & ~63u;
+        const uint32_t rc = pcnnp_read_exact(src, staging + pos, cap_here, take);
+        if (rc) {
+            *out_staged_len = pos;
+            return rc;
+        }
+        crc = z52_crc32_update(crc, staging + pos, take);
+        pos += take;
+        if (pos < m->payload) z52_rtos_sleep_ms(1u);
+    }
+    *out_staged_len = pos;
+
+    /* 4. Verify any remaining raw PCNNP 16-byte alignment padding is zero. */
+    if (tail_pad > tail_seen) {
+        const uint32_t rem_pad = tail_pad - tail_seen;
+        const uint32_t rc = pcnnp_read_exact(
+            src, ram->chunk, (uint32_t)sizeof(ram->chunk), rem_pad);
+        if (rc) return rc;
+        for (uint32_t i = 0u; i < rem_pad; ++i) {
+            if (ram->chunk[i] != 0u) return Z52_PCNNP_ERR_BAD_PADDING;
+        }
+    }
+
+    const uint32_t final_crc = z52_crc32_final(crc);
+    if (m->z8m1 && final_crc != m->expected_crc) return Z52_PCNNP_ERR_BAD_CRC;
+    *out_crc = final_crc;
     return pcnnp_check_eof(src, ram->chunk);
 }
 
@@ -692,7 +1129,11 @@ static uint32_t verify_selected_file(volatile z52_pcnnp_af_state_t *st, uint32_t
     uint32_t rc = Z52_PCNNP_ERR_IO_FAIL;
     z52_pcnnp_model_t model;
     z52_mem_zero(&model, sizeof(model));
-    int stock = 0;
+    uint32_t staged_len = 0u;
+    uint32_t staged_crc = 0u;
+    int staging_held = 0;
+    uint8_t *staging = z52_staging_pool_ptr();
+    const uint32_t staging_cap = z52_staging_pool_size();
 
     if (found > 0) {
         rc = pcnnp_source_open(&src);
@@ -706,34 +1147,54 @@ static uint32_t verify_selected_file(volatile z52_pcnnp_af_state_t *st, uint32_t
                     uint64_t rom_va = 0ULL;
                     rc = resolve_model_slot(rel_path, ram->header, n, src.size, &slot, &rom_va, &model);
                     if (!rc) {
-                        rc = check_model_body(&src, (const uint8_t *)(uintptr_t)rom_va, &model, n, &stock);
+                        if (model.payload > staging_cap || ((model.payload + 63u) & ~63u) > staging_cap) {
+                            rc = Z52_PCNNP_ERR_BAD_SIZE;
+                        } else if (!z52_staging_try_acquire(Z52_STAGE_OWNER_PCNNP)) {
+                            rc = Z52_PCNNP_ERR_STAGING_BUSY;
+                        } else {
+                            staging_held = 1;
+                            rc = stage_and_verify_body(
+                                &src, &model, n, staging, staging_cap, &staged_len, &staged_crc);
+                        }
                     }
                 }
             }
-            if (pcnnp_source_close(&src)) rc = Z52_PCNNP_ERR_IO_FAIL;
+            if (pcnnp_source_close(&src) && !rc) rc = Z52_PCNNP_ERR_IO_FAIL;
         }
     }
 
     uint32_t stop = scan_error(request);
-    if (stop) return stop;
-    if (!(gen & 1u) || z52_fs_mount_gen(drive) != gen) return Z52_PCNNP_ERR_STALE_MOUNT;
+    if (!stop && (!(gen & 1u) || z52_fs_mount_gen(drive) != gen)) {
+        stop = Z52_PCNNP_ERR_STALE_MOUNT;
+    }
+    if (stop) {
+        if (staging_held) {
+            if (staged_len > 0u) z52_mem_zero(staging, staged_len);
+            z52_staging_release(Z52_STAGE_OWNER_PCNNP);
+        }
+        return stop;
+    }
 
     st->sd_slot = slot;
     const uint32_t bit = 1u << slot;
-    if (!rc) {
+    if (!rc && staging_held) {
         const z52_pcnnp_verified_model_t verified = {
             .drive = drive,
             .mount_gen = gen,
             .target_slot = slot,
             .is_z8m1 = model.z8m1,
-            .is_stock_match = (uint32_t)(stock ? 1u : 0u),
             .header_end = model.end,
             .payload_bytes = model.payload,
-            .total_bytes = model.total,
-            .payload_crc32 = model.expected_crc,
-            .path = src.path,
+            .payload_crc32 = staged_crc,
+            .request = request,
+            .staged_payload = staging,
         };
         rc = z52_pcnnp_npu_apply_verified(&verified);
+    }
+
+    if (staging_held) {
+        if (staged_len > 0u) z52_mem_zero(staging, staged_len);
+        z52_staging_release(Z52_STAGE_OWNER_PCNNP);
     }
 
     if (rc) {
@@ -744,35 +1205,64 @@ static uint32_t verify_selected_file(volatile z52_pcnnp_af_state_t *st, uint32_t
         st->sd_slot_bytes[slot] = model.total;
         st->sd_format_mask |= bit;
         if (model.z8m1) st->sd_crc_mask |= bit;
-        if (stock) st->sd_stock_mask |= bit;
+        if ((st->ipu.live_mask & bit) == 0u) st->sd_stock_mask |= bit;
     }
     return scan_error(request);
 }
 
-/* Only the background task may consume a published request. */
+/* Only the background task may consume a published request or run ROM rollback. */
 void z52_pcnnp_scan_pending(void) {
     volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
-    uint32_t queued = Z52_PCNNP_QUEUED;
-    if (!__atomic_compare_exchange_n(&st->sd_busy, &queued, Z52_PCNNP_RUNNING,
-                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
-    const uint32_t request = st->sd_queued_request;
-    uint32_t rc = verify_selected_file(st, request);
-    if (rc) {
-        clear_results(st);
-        if (rc == Z52_PCNNP_ERR_RECORDING) st->sd_rec_skips++;
-        st->last_error = rc;
-    }
-    st->sd_finished = request;
-    __atomic_store_n(&st->sd_busy, 0u, __ATOMIC_RELEASE);
-}
+    z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
 
-static const char *pcnnp_basename(const char *path) {
-    if (!path) return "";
-    const char *base = path;
-    for (const char *p = path; *p != '\0'; ++p) {
-        if (*p == '\\' || *p == '/') base = p + 1;
+    uint32_t queued = Z52_PCNNP_QUEUED;
+    if (__atomic_compare_exchange_n(&st->sd_busy, &queued, Z52_PCNNP_RUNNING,
+                                     0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        const uint32_t request = st->sd_queued_request;
+        if (ram->selected_rel_path[0] == '\0' && st->ipu.rollback_pending) {
+            const uint32_t rc = z52_pcnnp_npu_restore_stock();
+            if (rc == Z52_PCNNP_ERR_OK) {
+                st->last_error = st->ipu.rollback_reason;
+                st->ipu.rollback_reason = Z52_PCNNP_ERR_OK;
+                st->sd_finished = 0u;
+            } else {
+                st->last_error = rc;
+            }
+        } else {
+            uint32_t rc = verify_selected_file(st, request);
+            if (rc) {
+                clear_results(st);
+                if (rc == Z52_PCNNP_ERR_RECORDING) st->sd_rec_skips++;
+                st->last_error = rc;
+            }
+            st->sd_finished = request;
+        }
+        __atomic_store_n(&st->sd_busy, 0u, __ATOMIC_RELEASE);
+        return;
     }
-    return base;
+
+    /* Background conservative rollback retry (e.g. after card removal or IPU busy). */
+    if (__atomic_load_n(&st->ipu.rollback_pending, __ATOMIC_ACQUIRE) != 0u &&
+        __atomic_load_n(&st->ipu.fault_isolated, __ATOMIC_ACQUIRE) == 0u) {
+        uint32_t idle = 0u;
+        if (__atomic_compare_exchange_n(&st->sd_busy, &idle, Z52_PCNNP_RUNNING,
+                                         0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            const uint32_t reason = st->ipu.rollback_reason;
+            const uint32_t rc = z52_pcnnp_npu_restore_stock();
+            if (rc == Z52_PCNNP_ERR_OK) {
+                z52_mem_zero(ram->selected_rel_path, sizeof(ram->selected_rel_path));
+                z52_mem_zero(ram->selected_short_rel, sizeof(ram->selected_short_rel));
+                z52_mem_zero(ram->selected_name, sizeof(ram->selected_name));
+                clear_results(st);
+                st->last_error = reason;
+                st->ipu.rollback_reason = Z52_PCNNP_ERR_OK;
+                st->sd_finished = (reason != Z52_PCNNP_ERR_OK) ? st->sd_request : 0u;
+            } else if (rc != Z52_PCNNP_ERR_IPU_BUSY && rc != Z52_PCNNP_ERR_RECORDING) {
+                st->last_error = rc;
+            }
+            __atomic_store_n(&st->sd_busy, 0u, __ATOMIC_RELEASE);
+        }
+    }
 }
 
 static int pcnnp_extract_open_paths(
@@ -835,13 +1325,21 @@ static void pcnnp_restore_stock_selection(
     uint32_t idle = 0u;
     if (!__atomic_compare_exchange_n(&st->sd_busy, &idle, Z52_PCNNP_PREPARING,
                                      0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-        /* Worker still draining slow I/O: signal cancel & restore without racing on state. */
         ram->selected_rel_path[0] = '\0';
         ram->selected_short_rel[0] = '\0';
         ram->selected_name[0] = '\0';
         __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
-        z52_pcnnp_npu_restore_stock();
+        /* Unconditionally schedule rollback so any in-flight commit is reconciled (P1-2). */
+        st->ipu.rollback_reason = Z52_PCNNP_ERR_OK;
+        __atomic_store_n(&st->ipu.rollback_pending, 1u, __ATOMIC_RELEASE);
         return;
+    }
+    const int had_live = __atomic_load_n(&st->ipu.live_mask, __ATOMIC_ACQUIRE) != 0u;
+    /* Publish rollback_pending BEFORE clearing sd_drive/sd_mount_gen so z52_pcnnp_tick()
+     * cannot race and misclassify a manual restore as STALE_MOUNT (P1-4). */
+    if (had_live) {
+        st->ipu.rollback_reason = Z52_PCNNP_ERR_OK;
+        __atomic_store_n(&st->ipu.rollback_pending, 1u, __ATOMIC_RELEASE);
     }
     z52_mem_zero(ram->selected_rel_path, sizeof(ram->selected_rel_path));
     z52_mem_zero(ram->selected_short_rel, sizeof(ram->selected_short_rel));
@@ -851,7 +1349,20 @@ static void pcnnp_restore_stock_selection(
     st->sd_finished = 0u;
     st->sd_drive = 0u;
     st->sd_mount_gen = 0u;
-    z52_pcnnp_npu_restore_stock();
+
+    if (had_live) {
+        uint32_t req = __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
+        st->sd_queued_request = req;
+        if (z52_pcnnp_ensure_worker() != 0) {
+            st->last_error = Z52_PCNNP_ERR_WORKER;
+            __atomic_store_n(&st->sd_busy, 0u, __ATOMIC_RELEASE);
+            return;
+        }
+        __atomic_store_n(&st->sd_busy, Z52_PCNNP_QUEUED, __ATOMIC_RELEASE);
+        z52_pcnnp_notify_and_wait(Z52_PCNNP_SCAN_WAIT_MS);
+        return;
+    }
+
     __atomic_store_n(&st->sd_busy, 0u, __ATOMIC_RELEASE);
 }
 
@@ -865,6 +1376,9 @@ static void request_file_scan_ref(
     uint32_t idle = 0u;
     if (!__atomic_compare_exchange_n(&st->sd_busy, &idle, Z52_PCNNP_PREPARING,
                                      0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
+    /* Clear any stale pending rollback so scan_task does not wipe this new pick (P1-3). */
+    __atomic_store_n(&st->ipu.rollback_pending, 0u, __ATOMIC_RELEASE);
+    st->ipu.rollback_reason = Z52_PCNNP_ERR_OK;
     clear_results(st);
     st->last_error = 0u;
     st->sd_slot = 0u;
@@ -875,19 +1389,18 @@ static void request_file_scan_ref(
     uint32_t req = __atomic_add_fetch(&st->sd_request, 1u, __ATOMIC_RELEASE);
     st->sd_queued_request = req;
 
-    uint32_t patch_gen = 0u;
-    const char patch_drive = z52_pcnnp_patch_drive(&patch_gen);
     const char ref_drive = ref ? z52_browse_norm_drive(ref->drive) : '\0';
-    st->sd_drive = (uint32_t)(uint8_t)patch_drive;
-    st->sd_mount_gen = patch_gen;
+    const uint32_t ref_gen = ref ? ref->mount_gen : 0u;
+    st->sd_drive = (uint32_t)(uint8_t)ref_drive;
+    st->sd_mount_gen = ref_gen;
 
     uint32_t rc = Z52_PCNNP_ERR_OK;
-    if (z52_cam_is_recording()) {
+    if (__atomic_load_n(&st->ipu.fault_isolated, __ATOMIC_ACQUIRE) != 0u) {
+        rc = Z52_PCNNP_ERR_FAULT_ISOLATED;
+    } else if (z52_cam_is_recording()) {
         rc = Z52_PCNNP_ERR_RECORDING;
-    } else if (!patch_drive || !(patch_gen & 1u) ||
-               !ref || ref_drive != patch_drive ||
-               ref->mount_gen != patch_gen ||
-               z52_fs_mount_gen(patch_drive) != patch_gen) {
+    } else if (!ref || !ref_drive || !(ref_gen & 1u) ||
+               z52_fs_mount_gen(ref_drive) != ref_gen) {
         rc = Z52_PCNNP_ERR_STALE_MOUNT;
     } else if (!pcnnp_extract_open_paths(
                    ref,
@@ -900,7 +1413,7 @@ static void request_file_scan_ref(
         rc = Z52_PCNNP_ERR_IO_FAIL;
     } else {
         rc = scan_error(req);
-        if (!rc && z52_fs_mount_gen(patch_drive) != patch_gen) {
+        if (!rc && z52_fs_mount_gen(ref_drive) != ref_gen) {
             rc = Z52_PCNNP_ERR_STALE_MOUNT;
         }
         if (!rc && z52_pcnnp_ensure_worker() != 0) {
@@ -924,17 +1437,39 @@ static void request_file_scan_ref(
  * ------------------------------------------------------------------------- */
 
 void z52_pcnnp_init(void) {
-    pcnnp_init_if_needed(z52_pcnnp_af_state());
+    volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
+    pcnnp_init_if_needed(st);
+    (void)z52_pcnnp_ipu_try_hook_service(st);
 }
 
 void z52_pcnnp_tick(void) {
     volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
     pcnnp_init_if_needed(st);
     pcnnp_sync_from_persist(st);
+    (void)z52_pcnnp_ipu_try_hook_service(st);
+    z52_pcnnp_ipu_retire_if_gapped(st);
+
     uint32_t mode = pcnnp_effective_xm6_mode(pcnnp_selected_mode(st));
     if (__atomic_load_n(&st->xm6_reload_pending, __ATOMIC_ACQUIRE) ||
         (mode != st->applied_mode && !st->xm6_foreign)) {
         (void)z52_pcnnp_apply_xm6_tables(st, mode);
+    }
+
+    /* Conservative runtime guard while any custom NPU model is live. */
+    if (__atomic_load_n(&st->ipu.live_mask, __ATOMIC_ACQUIRE) != 0u &&
+        __atomic_load_n(&st->ipu.fault_isolated, __ATOMIC_ACQUIRE) == 0u) {
+        if (!z52_pcnnp_ipu_healthy(st)) {
+            z52_pcnnp_ipu_isolate(st, Z52_PCNNP_ERR_FAULT_ISOLATED);
+        } else if (st->sd_drive == 0u || !(st->sd_mount_gen & 1u) ||
+                   z52_fs_mount_gen((char)st->sd_drive) != st->sd_mount_gen) {
+            if (__atomic_load_n(&st->ipu.rollback_pending, __ATOMIC_ACQUIRE) == 0u) {
+                st->ipu.rollback_reason = Z52_PCNNP_ERR_STALE_MOUNT;
+                __atomic_store_n(&st->ipu.rollback_pending, 1u, __ATOMIC_RELEASE);
+                st->last_error = Z52_PCNNP_ERR_STALE_MOUNT;
+                const int32_t tid = z52_rtos_task_id(&z52_pcnnp_ram()->state.worker);
+                if (tid > 0) (void)z52_rtos_signal(tid);
+            }
+        }
     }
 }
 
@@ -959,7 +1494,6 @@ static void pcnnp_menu_pick(uint32_t idx) {
     z52_pcnnp_tick();
 }
 
-/* Ordered sensitivity bar steps (0=Strict, 1=Stock, 2=High-Sens) <-> SNOR mode. */
 static const uint8_t k_pcnnp_step_to_mode[3] = {
     Z52_PCNNP_MODE_STRICT,
     Z52_PCNNP_MODE_STOCK,
@@ -983,6 +1517,7 @@ const char *z52_pcnnp_short_label(uint32_t idx) {
     (void)idx;
     volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
     int zh = z52_ui_effective_lang() == FW_LANG_ZH;
+    if (st->ipu.fault_isolated) return zh ? "故障" : "FAULT";
     if (st->xm6_foreign) return zh ? "冲突" : "CONFLICT";
     if (st->persist_error) return zh ? "未保存" : "UNSAVED";
     return NULL;
@@ -1015,14 +1550,27 @@ const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap) {
     z52_pcnnp_ram_t *ram = z52_pcnnp_ram();
     pcnnp_init_if_needed(st);
     const int zh = (lang == FW_LANG_ZH);
+    if (__atomic_load_n(&st->ipu.fault_isolated, __ATOMIC_ACQUIRE)) {
+        return zh ? "故障隔离" : "FAULT";
+    }
     if (__atomic_load_n(&st->sd_busy, __ATOMIC_ACQUIRE)) {
-        return zh ? "校验中" : "Checking";
+        return zh ? "加载中" : "Loading";
+    }
+    if (__atomic_load_n(&st->ipu.rollback_pending, __ATOMIC_ACQUIRE)) {
+        return zh ? "回滚中" : "Restoring";
     }
     if (!st->sd_finished) {
+        if (__atomic_load_n(&st->ipu.live_mask, __ATOMIC_ACQUIRE) != 0u) {
+            return zh ? "已生效" : "LIVE";
+        }
         return zh ? "内置默认" : "Stock";
     }
     if (st->last_error == Z52_PCNNP_ERR_RECORDING) return zh ? "录制中" : "REC";
     if (st->last_error == Z52_PCNNP_ERR_CANCELLED) return zh ? "已取消" : "Cancel";
+    if (st->last_error == Z52_PCNNP_ERR_IPU_BUSY) return zh ? "IPU忙" : "IPU Busy";
+    if (st->last_error == Z52_PCNNP_ERR_STAGING_BUSY) return zh ? "PTP占用" : "Stage Busy";
+    if (st->last_error == Z52_PCNNP_ERR_NO_NPU_POOL) return zh ? "NPU未就绪" : "No NPU";
+    if (st->last_error == Z52_PCNNP_ERR_READBACK_FAIL) return zh ? "校验回滚" : "Rolled Back";
     if (st->last_error == Z52_PCNNP_ERR_STALE_MOUNT ||
         st->sd_drive == 0u || !(st->sd_mount_gen & 1u) ||
         z52_fs_mount_gen((char)st->sd_drive) != st->sd_mount_gen) {
@@ -1032,20 +1580,25 @@ const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap) {
         return st->last_error ? (zh ? "无效路径" : "Invalid") : (zh ? "内置默认" : "Stock");
     }
     z52_ui_format_name(ram->selected_name, buf, cap, 16u, 1);
-    if (st->sd_reject_mask || st->last_error) {
+    const uint32_t slot_bit = (st->sd_slot < FW_PCNNP_SLOT_COUNT) ? (1u << st->sd_slot) : 0u;
+    if (st->last_error == Z52_PCNNP_ERR_SKELETON) {
+        z52_ui_strlcat(buf, zh ? "(结构错)" : " (Skel)", cap);
+    } else if (st->last_error == Z52_PCNNP_ERR_FP16_INVALID) {
+        z52_ui_strlcat(buf, zh ? "(FP16错)" : " (FP16)", cap);
+    } else if (st->sd_reject_mask || st->last_error) {
         z52_ui_strlcat(buf, zh ? "(失败)" : " (FAIL)", cap);
-    } else if (st->sd_crc_mask) {
-        z52_ui_strlcat(buf, "(CRC OK)", cap);
+    } else if ((__atomic_load_n(&st->ipu.live_mask, __ATOMIC_ACQUIRE) & slot_bit) != 0u) {
+        z52_ui_strlcat(buf, zh ? "(已生效)" : " (LIVE)", cap);
     } else if (st->sd_stock_mask) {
         z52_ui_strlcat(buf, zh ? "(内置)" : " (Stock)", cap);
+    } else if (st->sd_crc_mask) {
+        z52_ui_strlcat(buf, "(CRC OK)", cap);
     } else if (st->sd_format_mask) {
         z52_ui_strlcat(buf, zh ? "(通过)" : " (OK)", cap);
     }
     return buf;
 }
 
-/* ABI v3 call trampolines pass the same stack frame to both callbacks.
- * Store the address as an opaque key only. A full table drops the sample. */
 void z52_pcnnp_load_before(uint64_t *regs) {
     if (!regs) return;
     volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
@@ -1079,8 +1632,6 @@ void z52_pcnnp_load_after(uint64_t *regs) {
         __atomic_add_fetch(&st->load_step_skips, 1u, __ATOMIC_RELAXED);
 }
 
-/* Slot 79 has one physical site. Defer refresh until all nested loads have
- * returned, regardless of which CPU handles each return. */
 void z52_pcnnp_xm6_elf_before(uint64_t *regs) {
     volatile z52_pcnnp_af_state_t *st = z52_pcnnp_af_state();
     pcnnp_init_if_needed(st);

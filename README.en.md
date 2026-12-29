@@ -13,7 +13,7 @@ Build **a standalone static firmware image** or pair the **FXCore resident Loade
 [![Runtime](https://img.shields.io/badge/Patch-Pure--RO%20(data%3D0%2C%20bss%3D0)-16A34A?style=flat-square)](#)
 [![Project](https://img.shields.io/badge/Nature-Non--Profit%20%2F%20Research-EA580C?style=flat-square)](#nonprofit-status-and-disclaimer)
 
-[Features](#features) · [Quick start](#quick-start) · [Build modes](#build-modes) · [Camera menus](#camera-menus) · [Feature status](docs/FEATURE_STATUS.md) · [Documentation](docs/README.md) · [Development guidelines](AGENTS.md)
+[Related projects](#related-projects) · [Features](#features) · [Quick start](#quick-start) · [Build modes](#build-modes) · [Camera menus](#camera-menus) · [Feature status](docs/FEATURE_STATUS.md) · [Documentation](docs/README.md) · [Development guidelines](AGENTS.md)
 
 </div>
 
@@ -27,9 +27,21 @@ Build **a standalone static firmware image** or pair the **FXCore resident Loade
 
 ---
 
+## Related projects
+
+This project draws inspiration from the following open-source projects in its architecture, firmware analysis, and feature research:
+
+- **[WonderLantern/Fenestra](https://github.com/WonderLantern/Fenestra)** — Modular camera runtime architecture, separation between shared core and loadable modules, multi-model porting structure, and EXPEED 7 SD-card dynamic patch loading (`WL.PATCH` / `WL.SKIP`).
+- **[z63patch](https://github.com/RdWing/z63patch)** — Nikon Z-series patch toolchain organization and low-level reverse-engineering ideas.
+- **[NikonFirmwarePatch](https://github.com/XinmiaoZhao/NikonFirmwarePatch)** — Nikon firmware unpacking, repacking, and verification research.
+- **[Z63-Ultra](https://github.com/J-X-C-Z/Z63-Ultra)** — Video and camera feature expansion ideas on contemporary EXPEED 7 bodies.
+- **[FurryKON](https://github.com/ye602a/FurryKON)** — Nikon Z5 II / EXPEED 7 NPU (`PCNNP v2.01` / `Z8M1`) AI subject-detection model format, IPU quiesce gating, and safe hot-loading research.
+
+---
+
 ## Features
 
-The `full` preset includes all eleven modules below. See [feature status](docs/FEATURE_STATUS.md) for verification results and hardware limits.
+The `full` preset includes all thirteen modules below. See [feature status](docs/FEATURE_STATUS.md) for verification results and hardware limits.
 
 | Area | Feature | What it does |
 | --- | --- | --- |
@@ -38,6 +50,8 @@ The `full` preset includes all eleven modules below. See [feature status](docs/F
 | Recording | **Multi-Log (`log`)** | Adds **S-Log3** and **Log3G10** recording profiles alongside N-Log (calibrated against a 40-patch color chart). |
 | Monitoring | **16 video LUT slots (`log_lut`)** | Built-in `01: Rec.709` uses zero-CPU hardware rendering; slots `02–16` import `.cube` files directly on-camera from `SD:/IMPORT/VIDEO/` with overwrite and delete. Active in Log tone only. |
 | Video | **N-RAW OpenGate (`nraw_opengate`)** | Enables FX `6K`/`4K` `3:2` OpenGate and `16:9` N-RAW (`24p`/`25p`/`30p`) with 4 quality levels and corrected MP4 proxy aspect ratio. |
+| Video | **H.265 3:2 OpenGate (`h265_opengate`)** | Enables FX `3840×2560` `3:2` OpenGate H.265 (8/10-bit `24p`/`25p`/`30p`) with clean 3:2 Live View framing. |
+| AI AF | **AI Subject AF (`pcnnp_af`)** | Provides CEVA-XM6 Animal/Vehicle sensitivity tuning (`Low`/`Med`/`High`) and IPU-gated NPU model hot-loading from `SD:/IMPORT/PCNNP/*.pcn` (PCNNP v2.01 / Z8M1 v1 across all 10 slots) with one-click & card-removal ROM rollback. |
 | Photo color | **16 photo 3D LUT slots (`photo_lut`)** | Unified `Photo LUT` panel for slot selection (`OFF` + `01–16`), live 4-step strength adjustment (`25%`/`50%`/`75%`/`100%`; `OK` to save, `BACK`/`MENU` to cancel), and on-camera `.cube` import/delete from `SD:/IMPORT/PHOTO/`. Uses hardware color grading for both Live View and stills, isolates Picture Controls, and displays `[PC] LUT`. |
 | Photo effects | **Mist and film grain (`photo_fx`)** | White/Black Mist (`1/4`, `1/2`, `1`) and Film Grain (Fuji 400 / HP5, `Low`/`Med`/`High`) with live preview, single-shot JPEG output, and `(MIST)`/`(GRN)`/`(M+G)` badges. Automatically pauses in `C15`/`C30` high-speed bursts. |
 | Live Photo | **Continuous Live Photo (`live_photo`, Experimental)** | Hardware rolling buffer capturing ~3 s of video around the shutter plus 48 kHz stereo audio (Apple `.MOV`, Android Motion Photo, or both; automatically mutes electronic shutter sound during audio capture). Stored in a hidden folder, shows an `◎ LIVE` badge in playback, and plays with sound via `REC`. |
@@ -70,7 +84,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/selftest.py
 | `base` | `gate` | Startup controls, persistence, version page and Live View frame handling |
 | `log` | `base` + `log` | Multi-Log recording with N-Log, S-Log3 and Log3G10 |
 | `default` | `log` + `ui_zh` | Adds Simplified Chinese and font fixes in static builds only |
-| `full` | All eleven modules | `gate`, `log`, `false_color`, `log_lut`, `ui_zh`, `shutter_sound`, `photo_lut`, `photo_fx`, `nraw_opengate`, `raw_precapture`, `live_photo` |
+| `full` | All thirteen modules | `gate`, `log`, `false_color`, `log_lut`, `ui_zh`, `shutter_sound`, `photo_lut`, `photo_fx`, `nraw_opengate`, `h265_opengate`, `raw_precapture`, `live_photo`, `pcnnp_af` |
 
 To check one module, run `python3 patch.py --features log_lut --dry-run`. The resolver adds `gate` and `log` and checks RAM allocations and image edit ranges.
 
@@ -122,7 +136,8 @@ python3 tools/z52_patcher.py apply Z5_2_0120.bin Z5_2_0120_loader.fxpatch
 IMPORT/                     User source files (read-only on camera; never modified or deleted)
 ├── PHOTO/*.cube            Source 3D LUTs for photo import (17³ / 33³ / 65³ .cube)
 ├── VIDEO/*.cube            Source 3D LUTs for video monitoring import (17³ / 33³ / 65³ .cube)
-└── SOUND/*.wav             Source shutter sounds (8/16/24-bit mono/stereo .wav)
+├── SOUND/*.wav             Source shutter sounds (8/16/24-bit mono/stereo .wav)
+└── PCNNP/*.pcn             AI Subject AF NPU models (PCNNP v2.01 or Z8M1 v1; read-only on camera)
 
 Z52/
 ├── WL.PATCH                Dynamic Pure-RO patch matching the installed resident Loader (ABI v3) loader_id
@@ -152,6 +167,8 @@ Z52/
 | Photo shooting → `Film grain` | `Style` (`OFF`/`Fuji 400`/`HP5`) and `Strength` (`Low`/`Med`/`High`); dynamic live grain, paused in C15/C30. |
 | Photo shooting → `Live Photo` | `Format` (`OFF`/`Apple`/`Android`/`Both`) and `Audio Rec` toggle (pauses electronic shutter sound while active). Playback shows `◎ LIVE` and plays with sound via `REC`. |
 | Photo shooting → Image quality, release mode `C15`/`C30` and `d3` | Uses existing menus. Select `RAW+NORMAL`, `RAW`, or `NORMAL` in C15/C30 and set pre-release duration via `d3`. |
+| Photo shooting → `AI Subject AF` | `Sensitivity` (`Low`/`Med`/`High` 3-step bar) and `SD Model` (browse `SD:/IMPORT/PCNNP/` to hot-load `.pcn` into NPU or pick `Stock (ROM)` to roll back; hot-eject auto-restores ROM). |
+| Video recording → `H.265 3:2 OpenGate` | `OFF (16:9 UHD)` / `ON (3840x2560 3:2)` |
 | Video recording → `Log settings` | `N-Log`, `S-Log3`, `Log3G10` |
 | Video recording → `Video Log LUT` | `Current LUT` selects `OFF`, built-in `01: Rec.709`, or imported slots `02–16` (Log tone only, paused by False color); `Manage LUT` imports `.cube` files from `SD:/IMPORT/VIDEO/` or deletes slots. |
 | Video recording → `False color` | `OFF`, `ARRI IRE`, `SmallHD IRE` |
@@ -203,15 +220,15 @@ Z52_CUSTOM_FIRMWARE/
 │   └── crypto.py / package.py / verify.py / cipher_patch.py   Unpacking, repacking, verification and keyless .fxpatch
 ├── runtime/                        Layer 2. Read-only camera services without libc or libm (5 role subdirs)
 │   ├── core/                       z52_gate, z52_loader, z52_fwver, z52_ram.h, z52_mem.h
-│   ├── services/                   z52_persist, z52_fs, z52_file_browse, z52_asset_svc, z52_settings, z52_card_cfg, z52_lut_io, z52_str, z52_arena.h
+│   ├── services/                   z52_persist, z52_fs, z52_file_browse, z52_asset_svc, z52_settings, z52_card_cfg, z52_lut_io, z52_staging_pool.h, z52_str, z52_arena.h
 │   ├── drivers/                    z52_lv_pipe/lut3d, z52_disp_va, z52_isp_mipu/still, z52_still, z52_hud, z52_osd, z52_png_service, z52_vg, z52_gui_object
 │   ├── ui/                         z52_menu_kit, z52_ui_kit, z52_ui_memory, z52_ui_draw, z52_view_stack, widgets/*, z52_i18n.h
 │   └── codecs/                     z52_cube_fit (photo/video), z52_wav_io (on-demand, zero dependency on ui/)
 ├── features/                       Layer 3. Feature & debug modules (zero raw addresses, cross-feature includes or driver bypasses)
 │   ├── __init__.py                 ALL_FEATURES, PRESETS, conflict and dependency resolution
 │   ├── core/                       gate, ui_zh
-│   ├── video/                      log, log_lut, nraw_opengate (core / nraw_menu / nraw_hooks)
-│   ├── photo/                      photo_lut, photo_fx (core / photo_fx_kernel), raw_precapture
+│   ├── video/                      log, log_lut, nraw_opengate (core / nraw_menu / nraw_hooks), h265_opengate
+│   ├── photo/                      photo_lut, photo_fx (core / photo_fx_kernel), raw_precapture, live_photo, pcnnp_af
 │   ├── display/                    false_color
 │   ├── audio/                      shutter_sound
 │   └── debug/                      ptp_debug (core/mem/usb), observer (trace/sample/hotprobe; debug profile only)
@@ -225,18 +242,6 @@ Z52_CUSTOM_FIRMWARE/
 </details>
 
 Before changing a feature, read the [development guidelines](AGENTS.md) and [architecture](docs/ARCHITECTURE.md). For a short example, follow the [false color declaration](features/display/false_color/feature.py) through its [callback](features/display/false_color/false_color.c) to the [Live View driver](runtime/drivers/z52_lv_pipe.c). For troubleshooting, start with [common symptoms](docs/PITFALLS.md#按现象排查).
-
----
-
-## Related projects
-
-This project draws inspiration from the following open-source projects in its architecture, firmware analysis, and feature research:
-
-- **[WonderLantern/Fenestra](https://github.com/WonderLantern/Fenestra)** — Modular camera runtime architecture, separation between shared core and loadable modules, and multi-model porting structure.
-- **[WonderLantern](https://github.com/WonderLantern/wonder-lantern-z30)** — EXPEED 7 firmware research methodology and SD-card dynamic patch loading (`WL.PATCH` / `WL.SKIP`).
-- **[z63patch](https://github.com/RdWing/z63patch)** — Nikon Z-series patch toolchain organization and low-level reverse-engineering ideas.
-- **[NikonFirmwarePatch](https://github.com/XinmiaoZhao/NikonFirmwarePatch)** — Nikon firmware unpacking, repacking, and verification research.
-- **[Z63-Ultra](https://github.com/J-X-C-Z/Z63-Ultra)** — Video and camera feature expansion ideas on contemporary EXPEED 7 bodies.
 
 ---
 

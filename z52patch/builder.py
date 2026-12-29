@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import struct
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -266,8 +267,13 @@ class RamAllocator:
         return self.patch_ext_cursor - self.patch_ext_start_va
 
 
-def write_ram_slots_header(ram_slots: dict[str, dict], out_h: Path) -> Path:
-    """Emit gen/z52_ram_slots.h from reserved RamAllocator slots."""
+def write_ram_slots_header(
+    ram_slots: dict[str, dict],
+    out_h: Path,
+    *,
+    staging_owners: Sequence[tuple[int, str]] | Mapping[int, str] | None = None,
+) -> Path:
+    """Emit gen/z52_ram_slots.h from reserved RamAllocator slots and planned staging owners."""
     lines = [
         "/* Auto-generated feature state RAM slots. Do not edit. */",
         "#ifndef Z52_RAM_SLOTS_H",
@@ -277,6 +283,13 @@ def write_ram_slots_header(ram_slots: dict[str, dict], out_h: Path) -> Path:
         macro = fname.upper()
         lines.append(f"#define Z52_RAM_{macro}_VA   {info['va']:#x}ULL")
         lines.append(f"#define Z52_RAM_{macro}_SIZE {info['size']:#x}u")
+    if staging_owners:
+        owner_items = (
+            list(staging_owners.items()) if isinstance(staging_owners, Mapping) else list(staging_owners)
+        )
+        for oid, oname in owner_items:
+            if int(oid) > 0:
+                lines.append(f"#define Z52_STAGE_OWNER_{str(oname).upper()} {int(oid)}u")
     lines.append("#endif /* Z52_RAM_SLOTS_H */")
     out_h.parent.mkdir(parents=True, exist_ok=True)
     out_h.write_text("\n".join(lines) + "\n", encoding="utf-8")
@@ -472,6 +485,7 @@ class Feature:
     tick_fn: str | None = None
     uses_w5_dec_cb: bool = False  # Needs shared Wave5 MoviePlay decoder CB arbitrator (0 slots)
     uses_asset_svc: bool = False  # Needs common managed asset service & subdirectory browser
+    staging_owners: tuple[str, ...] = ()  # Declarative exclusive owners of shared Z52_SD_STAGING_VA pool
     ram_bytes: int = 0
     ram_align: int = 64
     ram_arena: str = "auto"  # "auto" | "primary" | "ext" | "patch_ext"
@@ -702,7 +716,11 @@ class PatchBuilder:
         self.ram.cursor = self.ram.start_va + active_plan.ram_primary_used_bytes
         self.ram.ext_cursor = self.ram.ext_start_va + active_plan.ram_ext_used_bytes
         self.ram.patch_ext_cursor = self.ram.patch_ext_start_va + active_plan.ram_patch_ext_used_bytes
-        write_ram_slots_header(self.ram.slots, gen_dir / "z52_ram_slots.h")
+        write_ram_slots_header(
+            self.ram.slots,
+            gen_dir / "z52_ram_slots.h",
+            staging_owners=active_plan.staging_owners,
+        )
         emit_target_headers(self.target, gen_dir)
 
         seeded_text_alloc = TextSlotAllocator.from_target(self.target)
@@ -861,6 +879,7 @@ class PatchBuilder:
                 "cave_used_bytes": self.cave.used_bytes,
                 "ram_used_bytes": self.target.budgets.core_ram_size + self.ram.used_bytes,
                 "ram_slots": self.ram.slots,
+                "staging_owners": active_plan.staging_owners_dict,
                 "menu_items": ctx.menu_items,
                 "settings": ctx.settings,
                 "png_overrides": ctx.png_overrides,
@@ -881,6 +900,7 @@ class PatchBuilder:
                 "features": list(ctx.enabled_features),
                 "ram_used_bytes": self.target.budgets.core_ram_size + self.ram.used_bytes,
                 "ram_slots": self.ram.slots,
+                "staging_owners": active_plan.staging_owners_dict,
                 "menu_items": ctx.menu_items,
                 "settings": ctx.settings,
                 "png_overrides": ctx.png_overrides,

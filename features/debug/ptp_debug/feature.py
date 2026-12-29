@@ -35,6 +35,7 @@ class PtpDebugFeature(Feature):
     tick_fn = None  # Driven by independent RTOS task (fw_cre_tsk/fw_sta_tsk), NEVER periodic_tick
     ram_bytes = 0x9400  # 37 KiB (16 KiB FXP2+stack + 5 KiB Blackbox/WP/BP/snap + 16 KiB rtos_printf ring)
     ram_align = 64
+    staging_owners = ("PTP_FS", "PTP_SNAP")
 
     def hooks(self, target: TargetProfile | None = None) -> list[HookSpec]:
         t = target or load_target()

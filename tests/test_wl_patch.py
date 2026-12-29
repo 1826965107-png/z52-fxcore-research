@@ -22,6 +22,7 @@ from firmware.z52_c120.symbols import (
 from tests.helpers import (
     RELEASE_LOADER_ID,
     assert_aarch64_pure_ro,
+    compile_aarch64_object,
     get_cached_loader_dir,
     prepare_target_gen_dir,
 )
@@ -288,14 +289,14 @@ class TestLoaderV3SlotsAndGroupResolution(unittest.TestCase):
             verify_loader_slots_against_image(img, (bad_cs,))
 
     def test_group_subscription_resolution_invariants(self) -> None:
-        # 1. Full preset resolves 176 feature HookSpecs + common Slot 43 PNG service HookSpecs -> 96 logical registrations
+        # 1. Full preset resolves 320 feature HookSpecs + common Slot 43 PNG service HookSpecs -> 142 logical registrations
         full_feats = resolve_features(list(PRESETS["full"]))
         phys_count = sum(len(f.hooks()) for f in full_feats)
-        self.assertEqual(phys_count, 176)
+        self.assertEqual(phys_count, 320)
         png_count = sum(len(f.png_overrides()) for f in full_feats)
         self.assertEqual(png_count, 3)
         used_slots, hook_regs = resolve_dynamic_hook_registrations(full_feats, slots=LOADER_HOOK_SLOTS)
-        self.assertEqual(len(hook_regs), 96)
+        self.assertEqual(len(hook_regs), 142)
         self.assertIn("png_asset_get", used_slots)
         self.assertIn("og_cls", used_slots)
         self.assertIn("og_plan", used_slots)
@@ -440,20 +441,22 @@ class TestAArch64CompileAndBuild(unittest.TestCase):
     def test_missing_generated_slots_header_fails_compile(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             td_p = prepare_target_gen_dir(Path(td))
-            for label, create_empty, inc_extra in (
-                ("missing", False, [f"-I{td_p}"]),
-                ("empty_malformed", True, [f"-I{td_p}"]),
-            ):
+            for label, create_empty in (("missing", False), ("empty_malformed", True)):
                 with self.subTest(case=label):
                     if create_empty:
                         (td_p / "z52_loader_slots_gen.h").write_text("/* empty */\n", encoding="utf-8")
-                    res = subprocess.run(
-                        [
-                            "clang", "--target=aarch64-none-elf", "-O2", "-ffreestanding", "-fno-pic",
-                            *inc_extra, *RUNTIME_INC_FLAGS, f"-I{FW_DIR}",
-                            "-c", str(RUNTIME_DIR / "core" / "z52_loader.c"), "-o", str(td_p / f"{label}.o"),
+                    res = compile_aarch64_object(
+                        RUNTIME_DIR / "core" / "z52_loader.c",
+                        include_dirs=[
+                            td_p,
+                            RUNTIME_DIR / "core",
+                            RUNTIME_DIR / "services",
+                            RUNTIME_DIR / "drivers",
+                            RUNTIME_DIR / "ui",
+                            RUNTIME_DIR / "codecs",
+                            FW_DIR,
                         ],
-                        capture_output=True, text=True,
+                        out_obj=td_p / f"{label}.o",
                     )
                     self.assertNotEqual(res.returncode, 0, f"z52_loader.c MUST fail to compile ({label})")
 
@@ -628,7 +631,7 @@ class TestH1AndV3ManifestPairingAndAtomicPublish(unittest.TestCase):
             rel_valid_mask = compute_slot_valid_mask(slots_for_profile("release"))
             self.assertEqual(
                 (res.schema_version, res.abi_version, res.profile, res.api_size, res.slot_count, res.slot_valid_mask, res.baseline_source),
-                (3, 3, "release", LOADER_API_STRUCT_SIZE, 62, rel_valid_mask, "manifest_only"),
+                (3, 3, "release", LOADER_API_STRUCT_SIZE, 80, rel_valid_mask, "manifest_only"),
             )
             ctl_meta = z52_ctl._read_loader_manifest_meta(p_v3)
             self.assertIsNotNone(ctl_meta)
@@ -747,9 +750,9 @@ class TestH1AndV3ManifestPairingAndAtomicPublish(unittest.TestCase):
             self.assertEqual(int(built_doc["capabilities"], 16), loader_capabilities_for_profile("release"))
             self.assertEqual(built_doc["api_size"], LOADER_API_STRUCT_SIZE)
             self.assertEqual(built_doc["target"], LOADER_TARGET)
-            self.assertEqual(built_doc["slot_count"], 62)
+            self.assertEqual(built_doc["slot_count"], 80)
             self.assertEqual(built_doc["max_slots"], 128)
-            self.assertEqual(built_doc["physical_site_count"], 109)
+            self.assertEqual(built_doc["physical_site_count"], 167)
             self.assertEqual(int(built_doc["slot_valid_mask"], 16), compute_slot_valid_mask(slots_for_profile("release")))
             self.assertEqual(int(built_doc["loader_id"], 16), RELEASE_LOADER_ID)
             self.assertIn("z52_loader_sd_mount_trampoline", built_doc["symbols"])
@@ -799,8 +802,8 @@ class TestH1AndV3ManifestPairingAndAtomicPublish(unittest.TestCase):
             self.assertEqual(pm_a["header"]["loader_id"], built_doc["loader_id"])
             self.assertEqual(pm_a["header"]["data_size"], 0)
             self.assertEqual(pm_a["header"]["bss_size"], 0)
-            self.assertEqual(len(pm_a["hooks"]), 96)
-            self.assertEqual(len(pm_a["single_entry_hooks"]), 89)
+            self.assertEqual(len(pm_a["hooks"]), 142)
+            self.assertEqual(len(pm_a["single_entry_hooks"]), 116)
             self.assertTrue(pm_a["pairing"]["verified_against_loader_main"])
             entry = (sd_a / "gen" / "z52_wl_entry.c").read_text(encoding="utf-8")
             # Multi-subscriber slots (17 before/after, 37 before, 53 before) use generated single-entry dispatchers;

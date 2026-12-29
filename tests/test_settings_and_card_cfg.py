@@ -71,10 +71,10 @@ class TestTypedSettingsPlanningAndValidation(unittest.TestCase):
         plan_full = plan_build(list(PRESETS["full"]), mode="dynamic", target=Z52_C120_PROFILE)
         plan_shuf = plan_build(list(reversed(PRESETS["full"])) + ["log", "false_color"], mode="dynamic", target=Z52_C120_PROFILE)
         self.assertEqual(plan_full.settings, plan_shuf.settings)
-        self.assertEqual(len(plan_full.settings), 19)
+        self.assertEqual(len(plan_full.settings), 21)
         snor_full = [s for s in plan_full.settings if s.spec.storage == "snor"]
         card_full = [s for s in plan_full.settings if s.spec.storage == "card"]
-        self.assertEqual(len(snor_full), 16)
+        self.assertEqual(len(snor_full), 18)
         self.assertEqual(
             [s.spec.key for s in card_full],
             ["log_lut.recovery", "shutter_sound.recovery", "photo_lut.recovery"],

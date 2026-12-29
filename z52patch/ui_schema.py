@@ -400,7 +400,6 @@ class FilePickerWidget:
     capacity: int = 64
     next_page: SubPageSpec | str | None = None
     max_value_width: int = 38
-    get_drive_fn: str | None = None
 
     def __post_init__(self) -> None:
         require(self.on_pick_fn.isidentifier(), f"FilePickerWidget invalid on_pick_fn: {self.on_pick_fn!r}")
@@ -409,11 +408,6 @@ class FilePickerWidget:
             0 <= self.max_value_width <= DYNAMIC_VALUE_MAX_CHARS,
             f"FilePickerWidget max_value_width must be 0..{DYNAMIC_VALUE_MAX_CHARS} (got {self.max_value_width})",
         )
-        if self.get_drive_fn is not None:
-            require(
-                self.get_drive_fn.isidentifier(),
-                f"FilePickerWidget invalid get_drive_fn: {self.get_drive_fn!r}",
-            )
         if self.next_page is not None:
             if isinstance(self.next_page, str):
                 require(bool(self.next_page.strip()), "FilePickerWidget next_page ID must not be empty")

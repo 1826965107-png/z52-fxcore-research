@@ -224,12 +224,10 @@ class TestShutterSoundFeature(unittest.TestCase):
             )
             self.assertIn("shutter_sound", plan.ram_slots_dict)
             self.assertEqual(plan.ram_slots_dict["shutter_sound"]["size"], 98304)
-            self.assertIn("shutter_work", plan.ram_slots_dict)
-            self.assertEqual(plan.ram_slots_dict["shutter_work"]["size"], 98304)
-            self.assertNotEqual(
-                plan.ram_slots_dict["shutter_work"]["va"],
-                plan.ram_slots_dict["shutter_sound"]["va"],
-            )
+            self.assertNotIn("shutter_work", plan.ram_slots_dict)
+            self.assertIn("staging_arb", plan.ram_slots_dict)
+            self.assertEqual(plan.ram_slots_dict["staging_arb"]["size"], 64)
+            self.assertEqual(plan.staging_owners, ((1, "SHUTTER"),))
             linked = {s.path.name for s in plan.sources if s.status == "linked"}
             self.assertIn("shutter_sound.c", linked)
             self.assertIn("z52_wav_io.c", linked)
@@ -260,12 +258,12 @@ class TestShutterSoundFeature(unittest.TestCase):
             )
             ram_slots = {
                 "shutter_sound": (0x0A16580000, 0x18000),
-                "shutter_work": (0x0A16480000, 0x18000),
+                "staging_arb": (0x0A165F3100, 64),
                 "card_cfg": (0x0A165F2000, 2048),
                 "file_browse": (0x0A165F2800, 256),
                 "asset_svc": (0x0A165F2900, 2048),
             }
-            write_mock_ram_slots(gen_dir, ram_slots)
+            write_mock_ram_slots(gen_dir, ram_slots, staging_owners=((1, "SHUTTER"),))
             include_dirs = [
                 FW_DIR,
                 RUNTIME_DIR / "core",
@@ -354,7 +352,8 @@ static uint32_t g_persist_word3 = 0u;
 #define FW_PERSIST_WORD3_VA        ((uintptr_t)&g_persist_word3)
 
 static uint8_t  g_state_ram[0x18000] __attribute__((aligned(64)));
-static uint8_t  g_work_ram[0x18000] __attribute__((aligned(64)));
+static uint8_t  g_staging_pool[0x20000] __attribute__((aligned(64)));
+static uint8_t  g_staging_arb_ram[64] __attribute__((aligned(64)));
 static uint8_t  g_asset_svc_ram[2048] __attribute__((aligned(64)));
 static uint8_t  g_ui_ram[0x4000] __attribute__((aligned(64)));
 static uint64_t g_slots_mem[16] __attribute__((aligned(64)));
@@ -368,8 +367,13 @@ static uint16_t g_persist_raw  = 0u;
 
 #define Z52_RAM_SHUTTER_SOUND_VA   ((uintptr_t)g_state_ram)
 #define Z52_RAM_SHUTTER_SOUND_SIZE 0x18000u
-#define Z52_RAM_SHUTTER_WORK_VA    ((uintptr_t)g_work_ram)
-#define Z52_RAM_SHUTTER_WORK_SIZE  0x18000u
+#undef Z52_SD_STAGING_VA
+#undef Z52_SD_STAGING_SIZE
+#define Z52_SD_STAGING_VA          ((uintptr_t)g_staging_pool)
+#define Z52_SD_STAGING_SIZE        0x20000u
+#define Z52_RAM_STAGING_ARB_VA     ((uintptr_t)g_staging_arb_ram)
+#define Z52_RAM_STAGING_ARB_SIZE   64u
+#define Z52_STAGE_OWNER_SHUTTER    1u
 #define Z52_RAM_ASSET_SVC_VA       ((uintptr_t)g_asset_svc_ram)
 #define Z52_RAM_ASSET_SVC_SIZE     2048u
 #define Z52_UI_SHARED_RAM_VA       ((uintptr_t)g_ui_ram)
@@ -541,6 +545,7 @@ int main(void) {
                 include_dirs=[td_path, SHUTTER_DIR],
                 extra_flags=("-Wall", "-Wextra", "-DZ52_I18N_HOST_TEST"),
                 work_dir=td_path,
+                ram_slots="/* provided inline by harness */\n",
                 exe_name="host_test",
             )
 
@@ -553,8 +558,9 @@ int main(void) {
              Z52_COMMIT_ERR_REJECTED with ZERO CFG0.BIN/CFG1.BIN and ZERO active custom_pcm pollution.
           2. Pending vs active mode physical separation: unverified/swapped user slots stay STOCK
              with unified Resel/重选 (parent) & Reselect/请重新选择 (panel row 0); cold boot recovers valid slot.
-          3. Isolated 96 KiB shutter_work buffer: importing WAV into another slot while S04 is playing
-             NEVER alters custom_pcm, active_pcm_crc32, or hw_slots, while in-use active slot is protected.
+          3. Shared staging pool (z52_staging_pool.h, Z52_STAGE_OWNER_SHUTTER): importing WAV into
+             another slot while S04 is playing NEVER alters custom_pcm, active_pcm_crc32, or hw_slots,
+             while in-use active slot is protected and staging_arb enforces mutual exclusion.
           4. Browse volume priority honors managed_drive without mutating active_drive and exposes
              subtitle ("Card A"/"A 卡", "Card B"/"B 卡").
           5. Delayed load verifies full identity (drive, mount_gen, 128-bit CID, full_crc, file_size, ZSM).
@@ -571,19 +577,17 @@ int main(void) {
 #define Z52_MEMORY_MAP_GEN_H
 #include <stdint.h>
 extern uint8_t  g_mock_ui_ram[0x4000];
-extern uint8_t  g_mock_lut_scratch[0x4000];
-extern uint32_t g_mock_scratch_lock;
+extern uint8_t  g_mock_staging_pool[0x20000];
 extern uint8_t  g_mock_qsd_staging[128];
 extern uint8_t  g_mock_qsd_vfs[2112];
 extern uint8_t  g_mock_loader_buf[4096];
 #define Z52_UI_SHARED_RAM_VA    ((uint64_t)(uintptr_t)&g_mock_ui_ram[0])
 #define Z52_UI_SHARED_RAM_SIZE  0x4000u
-#define Z52_STATE_RAM_VA        ((uint64_t)(uintptr_t)&g_mock_scratch_lock - 0x98ULL)
+#define Z52_SD_STAGING_VA       ((uint64_t)(uintptr_t)&g_mock_staging_pool[0])
+#define Z52_SD_STAGING_SIZE     0x20000u
 #define Z52_QEMU_STAGING_VA     ((uint64_t)(uintptr_t)&g_mock_qsd_staging[0])
 #define Z52_QEMU_VFS_VA         ((uint64_t)(uintptr_t)&g_mock_qsd_vfs[0])
 #define Z52_RAM_LOADER_VA       ((uint64_t)(uintptr_t)&g_mock_loader_buf[0])
-#define Z52_LUT_POOL_VA         ((uint64_t)(uintptr_t)&g_mock_lut_scratch[0] - 0x3C000ULL)
-#define Z52_LUT_POOL_HOST_DYNAMIC 1
 #define FW_DRAM_BASE            0x0ULL
 #define FW_DRAM_LIMIT           0xFFFFFFFFFFFFFF00ULL
 #endif
@@ -596,14 +600,16 @@ extern uint8_t  g_mock_loader_buf[4096];
 #define Z52_RAM_SLOTS_H
 #include <stdint.h>
 extern uint8_t g_mock_shutter_ram[0x18000];
-extern uint8_t g_mock_shutter_work[0x18000];
+extern uint8_t g_mock_staging_arb_ram[64];
 extern uint8_t g_mock_asset_svc_ram[2048];
 extern uint8_t g_mock_card_cfg_ram[2048];
 extern uint8_t g_mock_file_browse_ram[256];
 #define Z52_RAM_SHUTTER_SOUND_VA   ((uint64_t)(uintptr_t)&g_mock_shutter_ram[0])
 #define Z52_RAM_SHUTTER_SOUND_SIZE 0x18000u
-#define Z52_RAM_SHUTTER_WORK_VA    ((uint64_t)(uintptr_t)&g_mock_shutter_work[0])
-#define Z52_RAM_SHUTTER_WORK_SIZE  0x18000u
+#define Z52_RAM_STAGING_ARB_VA     ((uint64_t)(uintptr_t)&g_mock_staging_arb_ram[0])
+#define Z52_RAM_STAGING_ARB_SIZE   64u
+#define Z52_STAGE_OWNER_SHUTTER    1u
+#define Z52_STAGE_OWNER_PCNNP      2u
 #define Z52_RAM_ASSET_SVC_VA       ((uint64_t)(uintptr_t)&g_mock_asset_svc_ram[0])
 #define Z52_RAM_ASSET_SVC_SIZE     2048u
 #define Z52_RAM_CARD_CFG_VA        ((uint64_t)(uintptr_t)&g_mock_card_cfg_ram[0])
@@ -825,16 +831,15 @@ uint32_t g_mock_p1 = 0u, g_mock_p2 = 0u, g_mock_p3 = 0u, g_mock_p4 = 0u, g_mock_
 uint32_t g_mock_mgen_a = 3u, g_mock_mgen_b = 5u;
 uint32_t g_mock_rec_state = 0u, g_mock_silent_mode = 0u, g_mock_audio_state = 1u;
 uint32_t g_mock_shutter_en = 0u, g_mock_shutter_type = 2u, g_mock_shutter_vol = 0u;
-uint32_t g_mock_scratch_lock = 0u;
 uint64_t g_mock_hw_slots[16];
 uint8_t  g_mock_cid_a[16] = { 0xA1, 0xA2, 0xA3, 0xA4, 0xA5, 0xA6, 0xA7, 0xA8,
                               0xA9, 0xAA, 0xAB, 0xAC, 0xAD, 0xAE, 0xAF, 0xB0 };
 uint8_t  g_mock_cid_b[16] = { 0xB1, 0xB2, 0xB3, 0xB4, 0xB5, 0xB6, 0xB7, 0xB8,
                               0xB9, 0xBA, 0xBB, 0xBC, 0xBD, 0xBE, 0xBF, 0xC0 };
 uint8_t  g_mock_ui_ram[0x4000];
-uint8_t  g_mock_lut_scratch[0x4000];
+uint8_t  g_mock_staging_pool[0x20000] __attribute__((aligned(64)));
+uint8_t  g_mock_staging_arb_ram[64] __attribute__((aligned(64)));
 uint8_t  g_mock_shutter_ram[0x18000] __attribute__((aligned(64)));
-uint8_t  g_mock_shutter_work[0x18000] __attribute__((aligned(64)));
 uint8_t  g_mock_asset_svc_ram[2048];
 uint8_t  g_mock_card_cfg_ram[2048];
 uint8_t  g_mock_file_browse_ram[256];
@@ -1183,7 +1188,7 @@ int main(void) {
     z52_shutter_sound_tick();
     assert(ram->rescan_req == 0u);
 
-    /* ---- 5. Playing S04 while importing WAV into S06 via isolated 96 KiB shutter_work ---- */
+    /* ---- 5. Playing S04 while importing WAV into S06 via shared staging pool (mutual exclusion) ---- */
     assert(z52_shutter_mgr_desc.is_slot_in_use(4u, 'A') == 1);
     assert(z52_shutter_mgr_desc.is_slot_in_use(6u, 'A') == 0);
     assert(z52_shutter_mgr_desc.is_slot_in_use(4u, 'B') == 0);
@@ -1216,7 +1221,9 @@ int main(void) {
     assert(z52_shutter_mgr_desc.import_file(&fref, &sref_inuse, 0u) == Z52_ASSET_ERR_IN_USE);
     assert(z52_shutter_mgr_desc.delete_slot(&sref_inuse) == Z52_ASSET_ERR_IN_USE);
 
-    /* Import into S06 on Card A -> succeeds using isolated shutter_work, NEVER interrupts S04 playback! */
+    /* Verify mutual exclusion with other staging pool owners (e.g. PCNNP / PTP_FS) */
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
+    assert(z52_staging_try_acquire(Z52_STAGE_OWNER_PCNNP) == 1);
     sref_s06.asset_class = Z52_ASSET_CLASS_SHUTTER_SND;
     sref_s06.slot = 6u;
     sref_s06.drive = 'A';
@@ -1224,7 +1231,14 @@ int main(void) {
     sref_s06.mount_gen = g_mock_mgen_a;
     sref_s06.has_cid = 1u;
     memcpy(sref_s06.cid, g_mock_cid_a, 16u);
+    assert(z52_shutter_mgr_desc.import_file(&fref, &sref_s06, 0u) == Z52_ASSET_ERR_BUSY);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_PCNNP);
+    z52_staging_release(Z52_STAGE_OWNER_PCNNP);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
+
+    /* Import into S06 on Card A -> succeeds via Z52_STAGE_OWNER_SHUTTER, NEVER interrupts S04 playback! */
     assert(z52_shutter_mgr_desc.import_file(&fref, &sref_s06, 0u) == Z52_ASSET_OK);
+    assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
     assert(find_file("A:\\Z52\\LIB\\SOUND\\S06.ZSM") >= 0);
     assert(ram->state.mode == 4u && ram->state.applied_mode == 4u);
     assert(ram->wav_loaded_slot == 4u && ram->active_pcm_bytes == 7712u);
@@ -1250,7 +1264,8 @@ int main(void) {
 
     /* ---- 7. Cold reboot: zero ALL RAM (keep SNOR + WL.CFG + S04.ZSM) -> S04 recovers cleanly! ---- */
     memset(g_mock_shutter_ram, 0, sizeof(g_mock_shutter_ram));
-    memset(g_mock_shutter_work, 0, sizeof(g_mock_shutter_work));
+    memset(g_mock_staging_pool, 0, sizeof(g_mock_staging_pool));
+    memset(g_mock_staging_arb_ram, 0, sizeof(g_mock_staging_arb_ram));
     memset(g_mock_asset_svc_ram, 0, sizeof(g_mock_asset_svc_ram));
     memset(g_mock_card_cfg_ram, 0, sizeof(g_mock_card_cfg_ram));
     memset(g_mock_file_browse_ram, 0, sizeof(g_mock_file_browse_ram));

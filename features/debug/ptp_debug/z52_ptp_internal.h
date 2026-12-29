@@ -13,6 +13,7 @@
 #include "z52_ptp_proto.h"
 #include "z52_ram_slots.h"
 #include "z52_rtos.h"
+#include "z52_staging_pool.h"
 
 #define Z52_PTP_DEBUG_MAGIC       0x5A355054u  /* "Z5PT" */
 #define Z52_PTP_TASK_STACK_BYTES  8192u
@@ -23,11 +24,6 @@
 #define Z52_PTP_REQ_PENDING       1u
 #define Z52_PTP_REQ_RUNNING       2u
 #define Z52_PTP_REQ_READY         3u
-
-/* Exclusive staging buffer (Z52_SD_STAGING_VA) ownership state machine */
-#define Z52_PTP_STAGE_OWNER_NONE  0u
-#define Z52_PTP_STAGE_OWNER_FS    1u
-#define Z52_PTP_STAGE_OWNER_SNAP  2u
 
 typedef struct z52_ptp_snap_state {
     uint32_t active;
@@ -179,8 +175,7 @@ typedef struct z52_ptp_debug_ram {
     /* Real-time CNTPCT_EL0 deadline for WL.DBG gate refresh (~50 ms pacing under Opt 4 wakeup) */
     uint64_t gate_next_cnt;
 
-    /* Exclusive Z52_SD_STAGING_VA ownership, Screenshot V1 borrow state & Diag re-entry guard */
-    uint32_t             stage_owner;
+    /* Screenshot V1 borrow state & Diag re-entry guard (ownership arbitrated via z52_staging_pool.h) */
     uint32_t             snap_release_pending;
     uint32_t             snap_seq;
     uint32_t             diag_busy;
@@ -219,10 +214,6 @@ _Static_assert(sizeof(z52_ptp_ram_layout_t) <= Z52_RAM_PTP_DEBUG_SIZE,
 _Static_assert((offsetof(z52_ptp_debug_ram_t, task_stack) & 15u) == 0u,
                "task_stack must be 16-byte aligned");
 
-#ifndef Z52_PTP_SD_STAGING_VA
-#define Z52_PTP_SD_STAGING_VA Z52_SD_STAGING_VA
-#endif
-
 static inline z52_ptp_ram_layout_t *ptp_ram_layout(void) {
     return (z52_ptp_ram_layout_t *)(uintptr_t)Z52_RAM_PTP_DEBUG_VA;
 }
@@ -240,7 +231,7 @@ static inline z52_ptp_log_ring_t *ptp_log_ring(void) {
 }
 
 static inline uint8_t *ptp_sd_staging(void) {
-    return (uint8_t *)(uintptr_t)Z52_PTP_SD_STAGING_VA;
+    return z52_staging_pool_ptr();
 }
 
 static inline uint8_t *ptp_sd_staging_slot(uint32_t slot) {
@@ -345,8 +336,6 @@ uint32_t z52_ptp_exec_fs_close(z52_ptp_debug_ram_t *st, uint32_t *out_len);
 uint32_t z52_ptp_exec_fs_crc32(z52_ptp_debug_ram_t *st, uint32_t *out_len);
 
 /* Display diagnostics, Screenshot V1 & Audited RTOS whitelist submodule (z52_ptp_diag.c) */
-int      z52_ptp_stage_try_acquire_fs(z52_ptp_debug_ram_t *st);
-void     z52_ptp_stage_release_fs(z52_ptp_debug_ram_t *st);
 void     z52_ptp_snap_abort_active(z52_ptp_debug_ram_t *st);
 uint32_t z52_ptp_exec_disp_info(z52_ptp_debug_ram_t *st, uint32_t *out_len);
 uint32_t z52_ptp_exec_disp_snap(z52_ptp_debug_ram_t *st, uint32_t *out_len);

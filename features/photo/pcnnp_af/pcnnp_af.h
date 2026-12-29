@@ -14,10 +14,11 @@
 #include "z52_crc32.h"
 #include "z52_rtos.h"
 #include "z52_cam_state.h"
+#include "z52_staging_pool.h"
 #include "pcnnp_validate.h"
 
 #define Z52_PCNNP_MAGIC              0x5A353250u
-#define Z52_PCNNP_VERSION            4u
+#define Z52_PCNNP_VERSION            5u
 
 /*
  * SNOR Word 2, bits 3..4. Keep this encoding stable.
@@ -33,34 +34,87 @@
 #define Z52_PCNNP_RUNNING            3u
 #define Z52_PCNNP_SCAN_WAIT_MS       8000u
 #define Z52_PCNNP_CALLS              4u
-#define Z52_PCNNP_ROOT_DIR           "Z52\\PCNNP"
+#define Z52_PCNNP_ROOT_DIR           "IMPORT\\PCNNP"
 #define Z52_PCNNP_REL_PATH_CAP       Z52_FILE_REF_PATH_MAX
 #define Z52_PCNNP_NAME_CAP           Z52_FILE_REF_NAME_MAX
 
+/* IPU gate_word bit encoding & drain parameters. */
+#define Z52_IPU_GATE_CLOSED          (1u << 31)
+#define Z52_IPU_GATE_RETIRED         (1u << 30)
+#define Z52_IPU_GATE_COUNT_MASK      0x3FFFFFFFu
+#define Z52_IPU_GATE_MAX_RES         768u
+#define Z52_IPU_GATE_CAS_RETRIES     32u
+#define Z52_IPU_DRAIN_MAX_TICKS      120u
+#define Z52_IPU_DRAIN_MAX_US         120000u
+#define Z52_IPU_PENDING_WAIT_TICKS   12u
+
+#define Z52_IPU_STATE_OPEN           0u
+#define Z52_IPU_STATE_DRAINING       1u
+#define Z52_IPU_STATE_CLOSED_IDLE    2u
+#define Z52_IPU_STATE_WRITING        3u
+#define Z52_IPU_STATE_RESTORING      4u
+#define Z52_IPU_STATE_FAULT_ISOLATED 5u
+
 int z52_pcnnp_ensure_worker(void);
-char z52_pcnnp_patch_drive(uint32_t *generation);
 void z52_pcnnp_scan_pending(void);
 void z52_pcnnp_notify_and_wait(uint32_t timeout_ms);
 uint32_t z52_pcnnp_build_model_path(
     char *out, uint32_t cap, char drive, const char *rel_path);
 
 /* Phase-2 NPU model loading contract: passed to z52_pcnnp_npu_apply_verified()
- * strictly on scan_task after full read-only validation, CRC/padding check,
- * EOF check, and (drive, mount_gen) verification all succeed. */
+ * strictly on scan_task after single-pass read-only staging, CRC/padding/EOF
+ * verification, and (drive, mount_gen) checks all succeed. */
 typedef struct z52_pcnnp_verified_model {
     char drive;
     uint32_t mount_gen;
     uint32_t target_slot;      /* Verified Z5 II ROM slot 0..9 */
     uint32_t is_z8m1;          /* 1 = Z8M1 v1 container, 0 = raw PCNNP v2.01 */
-    uint32_t is_stock_match;   /* 1 = byte-identical to stock ROM */
     uint32_t header_end;
     uint32_t payload_bytes;
-    uint32_t total_bytes;
     uint32_t payload_crc32;
-    const char *path;          /* Pinned "<drive>:\\Z52\\PCNNP\\<name>" */
+    uint32_t request;          /* Monotonic sd_request for cancellation checks */
+    const uint8_t *staged_payload; /* Owned staging pool pointer [0..payload_bytes) */
 } z52_pcnnp_verified_model_t;
 
-/* Diagnostic layout v4. The private task stack stays out of PTP snapshots. */
+/* Phase-2 IPU admission gate, quiesce telemetry & live NPU transaction state. */
+typedef struct z52_pcnnp_ipu_gate {
+    uint32_t gate_word;        /* bit31=CLOSED, bit30=RETIRED, low=active reservations */
+    uint32_t service_active;   /* active calls inside stock ipu_service (0x40C9A300) */
+    uint32_t service_hooked;   /* 1 once [0x0A02FBAA58] wrapped via CAS */
+    uint32_t gate_state;       /* Z52_IPU_STATE_* */
+    uint32_t observer_gap;     /* 1 = accounting lost / reset observed; retires open gate */
+    uint32_t seq;              /* even when idle, odd during counter update */
+    uint32_t pending_mask;     /* 16-bit mask of in-flight IPU service nodes */
+    uint32_t submits;
+    uint32_t completes;
+    uint32_t inflight_peak;
+    uint32_t blocked_submits;
+    uint32_t resets;
+    uint32_t dma_hits;         /* stock DMA writes targeting NPU model pool */
+    uint32_t baseline_dma;     /* dma_hits latched at first live commit */
+    uint32_t baseline_reset;   /* resets latched at first live commit */
+    uint32_t quiesce_waits;
+    uint32_t quiet_diag;       /* 32-bit quiet_check() bitmap on IPU_BUSY / FAULT */
+    uint32_t live_mask;        /* 10-bit mask of slots currently holding custom NPU weights */
+    uint32_t live_gen;         /* bumped on every NPU commit or rollback */
+    uint32_t commit_count;
+    uint32_t rollback_count;
+    uint32_t rollback_pending; /* 1 = conservative ROM rollback requested */
+    uint32_t rollback_reason;  /* Z52_PCNNP_ERR_* that triggered rollback */
+    uint32_t fault_isolated;   /* 1 = unrecoverable fault; blocks further NPU writes */
+    uint32_t last_gate_us;
+    uint32_t max_gate_us;
+    uint32_t last_copy_us;
+    uint32_t last_fail_offset; /* UINT32_MAX when no byte/halfword mismatch */
+    uint32_t service_calls;    /* Monotonic invocations of wrapped ipu_service */
+    uint32_t live_crc32[FW_PCNNP_SLOT_COUNT];
+    uint32_t rom_crc32[FW_PCNNP_SLOT_COUNT];
+    uint32_t reserved_pad;     /* Keeps complete_frame[] 8-byte aligned without implicit pad */
+    uint64_t complete_frame[Z52_PCNNP_CALLS];
+    uint64_t complete_svc[Z52_PCNNP_CALLS];
+} z52_pcnnp_ipu_gate_t;
+
+/* Diagnostic layout v5. The private task stack stays out of PTP snapshots. */
 typedef struct z52_pcnnp_af_state {
     uint32_t magic, version, mode, applied_mode;
     uint32_t persist_loaded, xm6_elf_loaded, xm6_backup_ready, xm6_patch_count;
@@ -76,6 +130,7 @@ typedef struct z52_pcnnp_af_state {
     uint64_t load_frame[Z52_PCNNP_CALLS];
     uint32_t load_step_before[Z52_PCNNP_CALLS];
     z52_rtos_task_t worker;
+    z52_pcnnp_ipu_gate_t ipu;
 } z52_pcnnp_af_state_t;
 
 typedef struct z52_pcnnp_ram {
@@ -97,7 +152,15 @@ _Static_assert(_Alignof(z52_pcnnp_ram_t) == 64, "PCNNP I/O alignment");
 _Static_assert(offsetof(z52_pcnnp_af_state_t, sd_slot_bytes) == 128 &&
                offsetof(z52_pcnnp_af_state_t, sd_slot_err) == 168 &&
                offsetof(z52_pcnnp_af_state_t, load_frame) == 184 &&
-               sizeof(z52_pcnnp_af_state_t) == 240, "pcnnp-status offsets");
+               offsetof(z52_pcnnp_af_state_t, ipu) == 240, "pcnnp-status v5 offsets");
+_Static_assert(offsetof(z52_pcnnp_ipu_gate_t, gate_word) == 0 &&
+               offsetof(z52_pcnnp_ipu_gate_t, live_mask) == 68 &&
+               offsetof(z52_pcnnp_ipu_gate_t, last_fail_offset) == 108 &&
+               offsetof(z52_pcnnp_ipu_gate_t, service_calls) == 112 &&
+               offsetof(z52_pcnnp_ipu_gate_t, live_crc32) == 116 &&
+               offsetof(z52_pcnnp_ipu_gate_t, rom_crc32) == 156 &&
+               offsetof(z52_pcnnp_ipu_gate_t, complete_frame) == 200,
+               "pcnnp-status v5 ipu_gate offsets");
 
 static inline z52_pcnnp_ram_t *z52_pcnnp_ram(void) {
     return (z52_pcnnp_ram_t *)(uintptr_t)Z52_RAM_PCNNP_AF_VA;
@@ -112,9 +175,25 @@ const char *z52_pcnnp_short_label(uint32_t idx);
 uint32_t z52_pcnnp_apply_xm6_tables(
     volatile z52_pcnnp_af_state_t *st, uint32_t mode);
 
-/* Phase-2 NPU model loading hooks (Phase 1: strictly read-only no-ops). */
+/* Phase-2 IPU admission gate & quiesce engine (pcnnp_ipu_gate.c). */
+int z52_pcnnp_ipu_try_hook_service(volatile z52_pcnnp_af_state_t *st);
+void z52_pcnnp_ipu_service_enter(volatile z52_pcnnp_af_state_t *st);
+void z52_pcnnp_ipu_service_exit(volatile z52_pcnnp_af_state_t *st);
+int z52_pcnnp_ipu_boot_ready(void);
+int z52_pcnnp_ipu_healthy(volatile z52_pcnnp_af_state_t *st);
+uint32_t z52_pcnnp_ipu_quiet_check(
+    volatile z52_pcnnp_af_state_t *st, uint32_t seq, uint32_t svc_calls, uint32_t *drv_free_out);
+int z52_pcnnp_ipu_quiet(volatile z52_pcnnp_af_state_t *st, uint32_t seq, uint32_t svc_calls);
+uint32_t z52_pcnnp_ipu_drain(
+    volatile z52_pcnnp_af_state_t *st, int allow_media_absent,
+    char drive, uint32_t mount_gen, uint64_t *out_start_us);
+void z52_pcnnp_ipu_reopen(volatile z52_pcnnp_af_state_t *st, uint64_t start_us);
+void z52_pcnnp_ipu_isolate(volatile z52_pcnnp_af_state_t *st, uint32_t err);
+void z52_pcnnp_ipu_retire_if_gapped(volatile z52_pcnnp_af_state_t *st);
+
+/* Phase-2 NPU model loading & conservative ROM rollback hooks. */
 uint32_t z52_pcnnp_npu_apply_verified(const z52_pcnnp_verified_model_t *verified);
-void z52_pcnnp_npu_restore_stock(void);
+uint32_t z52_pcnnp_npu_restore_stock(void);
 
 void z52_pcnnp_init(void);
 void z52_pcnnp_tick(void);
@@ -127,9 +206,26 @@ const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap);
 z52_view_result_t z52_pcnnp_model_on_pick(
     uint32_t idx, const z52_file_ref_t *ref, const void *user_ctx);
 
+/* Slots 78..87 hook callbacks. */
 void z52_pcnnp_load_before(uint64_t *regs);
 void z52_pcnnp_load_after(uint64_t *regs);
 void z52_pcnnp_xm6_elf_before(uint64_t *regs);
 void z52_pcnnp_xm6_elf_after(uint64_t *regs);
+void z52_pcnnp_ipu_ready_acq_after(uint64_t *regs);
+void z52_pcnnp_ipu_ready_probe_after(uint64_t *regs);
+void z52_pcnnp_ipu_take_after(uint64_t *regs);
+void z52_pcnnp_ipu_post_after(uint64_t *regs);
+void z52_pcnnp_ipu_submit_after(uint64_t *regs);
+void z52_pcnnp_ipu_complete_before(uint64_t *regs);
+void z52_pcnnp_ipu_complete_after(uint64_t *regs);
+void z52_pcnnp_ipu_reset_before(uint64_t *regs);
+void z52_pcnnp_dma_obs_before(uint64_t *regs);
+
+#ifdef Z52_PCNNP_HOST_SIM
+/* Host test seams for simulating hardware queues, NC DRAM slots, and fault injection. */
+uint32_t z52_pcnnp_host_queues_diag(uint32_t *drv_free_out);
+uint64_t z52_pcnnp_host_npu_slot_dst(uint32_t slot, uint32_t *out_cap, uint64_t *out_rom_va);
+void z52_pcnnp_host_after_nc_write(uint32_t slot, uint8_t *nc_body, uint32_t len, int is_rollback);
+#endif
 
 #endif /* Z52_FEAT_PCNNP_AF_H */

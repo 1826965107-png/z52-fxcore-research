@@ -120,21 +120,20 @@ class TestObserverArchitectureAndPureRo(unittest.TestCase):
 
             objdump = shutil.which("llvm-objdump-21") or shutil.which("llvm-objdump")
             if objdump:
+                obj_dir = td_p / "_obs_objs"
+                assert_aarch64_pure_ro(
+                    self,
+                    [OBS_DIR / "z52_observer.c", OBS_DIR / "z52_obs_hotprobe.c"],
+                    include_dirs=[td_p, FW_DIR, OBS_DIR, *RUNTIME_INCLUDE_DIRS],
+                    extra_flags=("-mcmodel=large",),
+                    out_dir=obj_dir,
+                )
                 fp_reg_re = re.compile(r"(?<!0x)(?<!x)\b[qvds](?:[0-9]|[12][0-9]|3[01])\b")
                 for src_name, checked_fns in (
                     ("z52_observer.c", ("<z52_obs_trace_slot>", "<z52_obs_trace_emit>")),
                     ("z52_obs_hotprobe.c", ("<z52_hp_on_hit>",)),
                 ):
-                    obj = td_p / f"{src_name}.o"
-                    subprocess.check_call(
-                        [
-                            "clang", "--target=aarch64-none-elf", "-O2", "-mcmodel=large",
-                            "-ffreestanding", "-fno-pic", "-Wall", "-Wextra", "-Werror",
-                            f"-I{td_p}", f"-I{FW_DIR}", f"-I{OBS_DIR}",
-                            *(f"-I{d}" for d in RUNTIME_INCLUDE_DIRS),
-                            "-c", str(OBS_DIR / src_name), "-o", str(obj),
-                        ]
-                    )
+                    obj = obj_dir / f"{Path(src_name).stem}.o"
                     dis = subprocess.check_output([objdump, "-d", str(obj)], text=True)
                     seen_fns: set[str] = set()
                     cur_fn = ""

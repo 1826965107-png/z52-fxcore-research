@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import struct
+from collections.abc import Mapping
 from dataclasses import dataclass
 
 # Wire protocol constants matching features/debug/ptp_debug/z52_ptp_proto.h
@@ -699,8 +700,15 @@ class SdDirPage:
     entries: tuple[SdDirEntry, ...]
 
 
-def format_stage_owner(stage_owner: int) -> str:
-    return {0: "NONE", 1: "FS", 2: "SNAP"}.get(stage_owner, f"UNKNOWN({stage_owner})")
+def format_stage_owner(
+    stage_owner: int,
+    owner_names: Mapping[int, str] | None = None,
+) -> str:
+    if stage_owner == 0:
+        return "NONE"
+    if owner_names is not None and stage_owner in owner_names:
+        return owner_names[stage_owner]
+    return f"OWNER_{stage_owner}"
 
 
 @dataclass(frozen=True)
@@ -796,6 +804,7 @@ class DispInfo:
     menu_items_va: int
     menu_events_va: int
     units: tuple[DispUnitInfo, DispUnitInfo]
+    stage_owner_names: Mapping[int, str] | None = None
 
     @property
     def menu_valid(self) -> bool:
@@ -815,7 +824,7 @@ class DispInfo:
 
     @property
     def stage_owner_name(self) -> str:
-        return format_stage_owner(self.stage_owner)
+        return format_stage_owner(self.stage_owner, self.stage_owner_names)
 
     def to_dict(self) -> dict[str, object]:
         return {

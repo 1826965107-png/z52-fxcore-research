@@ -62,6 +62,8 @@ FILE_BROWSE_RAM_BYTES = 256
 FILE_BROWSE_RAM_ALIGN = 64
 ASSET_SVC_RAM_BYTES = 2048
 ASSET_SVC_RAM_ALIGN = 64
+STAGING_ARB_RAM_BYTES = 64
+STAGING_ARB_RAM_ALIGN = 64
 RUNTIME_DIR = ROOT / "runtime"
 RUNTIME_SERVICES_DIR = RUNTIME_DIR / "services"
 RUNTIME_DRIVERS_DIR = RUNTIME_DIR / "drivers"
@@ -362,6 +364,14 @@ class BuildPlan:
     ram_patch_ext_used_bytes: int = 0
     ui_pool: PlannedUiPool | None = None
     max_menu_depth: int = 0
+    staging_owners: tuple[tuple[int, str], ...] = ()
+
+    @property
+    def staging_owners_dict(self) -> dict[str, str]:
+        out: dict[str, str] = {"0": "NONE"}
+        for oid, name in self.staging_owners:
+            out[str(oid)] = name
+        return out
 
     @property
     def ram_slots_dict(self) -> dict[str, dict[str, object]]:
@@ -413,6 +423,7 @@ class BuildPlan:
             "settings": [s.to_manifest_dict() for s in self.settings],
             "lv_pipeline": [r.to_manifest_dict() for r in self.lv_pipeline],
             "ram_layout": [r.to_slot_dict() for r in self.ram_layout],
+            "staging_owners": self.staging_owners_dict,
             "ram_primary_used_bytes": self.ram_primary_used_bytes,
             "ram_ext_used_bytes": self.ram_ext_used_bytes,
             "ram_patch_ext_used_bytes": self.ram_patch_ext_used_bytes,
@@ -880,6 +891,27 @@ def _stage_allocate_resources(
     has_asset_svc = any(
         "asset_manager" in ana.reachable_kinds for ana in analyses
     ) or any(bool(getattr(f, "uses_asset_svc", False)) for f in active_for_hooks_png)
+    planned_staging_owners: list[tuple[int, str]] = []
+    seen_staging_owners: set[str] = set()
+    for feat in active_for_hooks_png:
+        for raw_owner in getattr(feat, "staging_owners", ()):
+            owner_name = str(raw_owner).strip().upper()
+            if (
+                not owner_name
+                or owner_name == "NONE"
+                or not all(ch.isalnum() or ch == "_" for ch in owner_name)
+                or not owner_name[0].isalpha()
+            ):
+                raise ValueError(
+                    f"Feature '{feat.name}' declared invalid staging owner name {raw_owner!r}"
+                )
+            if owner_name in seen_staging_owners:
+                raise ValueError(
+                    f"Duplicate staging owner '{owner_name}' declared by feature '{feat.name}'"
+                )
+            seen_staging_owners.add(owner_name)
+            planned_staging_owners.append((len(planned_staging_owners) + 1, owner_name))
+    has_staging_pool = bool(planned_staging_owners)
     if has_png:
         _reserve_ram("png_service", PNG_SERVICE_RAM_BYTES, PNG_SERVICE_RAM_ALIGN)
     if has_card_settings or has_asset_svc:
@@ -890,6 +922,8 @@ def _stage_allocate_resources(
         _reserve_ram("file_browse", FILE_BROWSE_RAM_BYTES, FILE_BROWSE_RAM_ALIGN)
     if has_asset_svc:
         _reserve_ram("asset_svc", ASSET_SVC_RAM_BYTES, ASSET_SVC_RAM_ALIGN)
+    if has_staging_pool:
+        _reserve_ram("staging_arb", STAGING_ARB_RAM_BYTES, STAGING_ARB_RAM_ALIGN)
 
     planned_ui_pool = PlannedUiPool(
         consumed=uses_ui_pool,
@@ -999,7 +1033,15 @@ def _stage_allocate_resources(
             )
 
     ram_usage = (ram.used_bytes, ram.ext_used_bytes, ram.patch_ext_used_bytes)
-    return ram_slots_ordered, ram_usage, planned_menus, planned_text_slots, planned_ui_pool, max_menu_depth
+    return (
+        ram_slots_ordered,
+        ram_usage,
+        planned_menus,
+        planned_text_slots,
+        planned_ui_pool,
+        max_menu_depth,
+        tuple(planned_staging_owners),
+    )
 
 
 def _stage_collect_sources(
@@ -1272,6 +1314,7 @@ def plan_build(
         planned_text_slots,
         planned_ui_pool,
         max_menu_depth,
+        planned_staging_owners,
     ) = _stage_allocate_resources(
         active_for_hooks_png,
         active_instances,
@@ -1325,4 +1368,5 @@ def plan_build(
         ram_patch_ext_used_bytes=ram_pext,
         ui_pool=planned_ui_pool,
         max_menu_depth=max_menu_depth,
+        staging_owners=planned_staging_owners,
     )

@@ -6,11 +6,11 @@
 
 ## 一、已实现功能
 
-以下模块均在 `full` 预设中（`ui_zh` 改写原厂只读表，仅静态构建；`h265_opengate` / `pcnnp_af` / `ptp_debug` / `observer` 仅 `--profile debug`）。
+以下模块均在 `full` 预设中（`ui_zh` 改写原厂只读表，仅静态构建；仅 `ptp_debug` / `observer` 为 `--profile debug` 专属）。
 
 | 模块 | 功能简介 | 宿主 | QEMU | 实机 | 专题 |
 | --- | --- | :---: | :---: | :---: | --- |
-| 常驻 Loader（FXCore / ABI v3） | 刷一次的常驻加载器（冻结 ABI v3、`release\|debug` 隔离、128 槽单入口、`sd_mount_state` 挂载追踪），异常 100% 透传原厂 | 通过 | 通过 | 通过（`release` 零漂移，当前 `debug` 常驻已实机验证，见 [CHANGELOG](CHANGELOG.md#当前版本)） | [架构](ARCHITECTURE.md#挂点与加载) |
+| 常驻 Loader（FXCore / ABI v3） | 刷一次的常驻加载器（冻结 ABI v3、`release\|debug` 隔离、128 槽单入口、`sd_mount_state` 挂载追踪），异常 100% 透传原厂 | 通过 | 通过 | 通过（`pcnnp_af` / `h265_opengate` 已转正进 `release`，新 `loader_id` 须重刷匹配 `.bi`，见 [CHANGELOG](CHANGELOG.md#当前版本)） | [架构](ARCHITECTURE.md#挂点与加载) |
 | `gate` | 开机门控、暖唤醒清零、SNOR 持久化、版本页 `0x2ED` 与取景管线仲裁 | 通过 | 通过 | 通过 | [架构](ARCHITECTURE.md#状态-ram) |
 | `ui_zh` | 简体中文界面与英文 ASCII 字库修正（仅静态构建） | 通过 | 通过 | 通过 | [菜单](reference/UI_MENU.md#中日文界面下的双语-utf-8mode4与按脚本字库绑定) |
 | `log` | Multi-Log 录制曲线（N-Log / S-Log3 / Log3G10，40 色色卡 ΔE00 校准） | 通过 | 通过 | 通过 | [ISP](reference/ISP_COLOR.md#视频录制曲线) |
@@ -19,12 +19,12 @@
 | `photo_fx` | 白/黑柔光与 Fuji 400 / HP5 颗粒（实时取景 + 单拍 JPEG，HSFC+ C15/C30 自动旁路） | 通过 | 通过 | 通过（含 C15/C30 旁路） | [ISP](reference/ISP_COLOR.md#伪色与-jpeg) |
 | `live_photo` | **（测试性功能，谨慎使用，正在优化）** 连续实况照片（EXPEED 7 Wave5 1280×852 @ 20 Mbps 硬件 HEVC 滚环 + 48 kHz 立体声录音/热唤醒自愈 + Nikon 兼容容器 Apple `lpcm` / Android `mp4a` AAC-LC 双格式混流、原厂 `mvhd.timescale=30000` + CFR `count%3==1` 裁 1 帧护栏与音频截齐 `<= 视频时长` + 真实 4:2:2 预览图 `udta/NCDT` + 流水线双线程采集/写卡解耦 + 槽 46 `500 ms` 冷却/短预录弹性后录 + 槽 53 UV 全零暖机帧过滤防首帧绿屏 + 录音期间自动安全静默电子快门防 `SHTSND` 死锁 + 原厂 4 态开关子面板 + `DCIM/100LIVE_/` 冷启剔除/隐藏与多轮游标回放删图实时同步 + Stage 3B 单图回放 `◎ LIVE` 独立槽 2 徽标 + Stage 3C `REC` 键借壳原厂 MoviePlay `0x05CD` 有声回放，支持 Apple `LIVE####.MOV` 与纯 Android `LVP_####.JPG` Tail-View `+0x10/+0x18` 全路径） | 通过 | 部分通过（PB `.data` 挂点、`REC` 位 `0x0A0341E9ED`、原厂 4 态开关与灰显跳过/防误触退出均已验，无真卡写盘/成片） | 通过（Nikon Z5 II C1.20 `debug` `0x8215fda2` 实机验证：冷启半按不花屏、退菜单/冷启首张无绿屏且时长正常、连续成片零错、Apple+Android 有声满幅回放零 EOF 卡死 `P-PB-02`、回放删图多轮清理至 `DCIM/100LIVE_/` 零残留、电子快门 `SHTSND` 录音态不死锁且关实况即恢复） | [架构](ARCHITECTURE.md#模块入口) |
 | `false_color` | ARRI IRE / SmallHD IRE 实时取景伪色（60 FPS） | 通过 | 通过 | 通过 | [ISP](reference/ISP_COLOR.md#伪色与-jpeg) |
-| `shutter_sound` | 16 槽电子快门音（二合一面板：选择 / 子目录管理，3 内置 + 13 槽机内 `.wav` 转 `.ZSM` 经独立 96 KiB `shutter_work` 转换区隔离播放缓冲，静音与录音态自动旁路防 `SHTSND` 死锁） | 通过 | 通过（C7 二合一面板、选择/管理 4 层导航与中英文巡检） | 通过（底核 500 ms 导入/静音/录音旁路已验；C7 二合一面板与双卡恢复宿主/QEMU 已验，待 G2 实机确认） | [PITFALLS](PITFALLS.md#p-aud-01-电子快门无声) |
+| `shutter_sound` | 16 槽电子快门音（二合一面板：选择 / 子目录管理，3 内置 + 13 槽机内 `.wav` 转 `.ZSM` 经共享暂存池 `z52_staging_pool.h` `128 KiB` 分片隔离播放缓冲且解除对 `lut_pool` 依赖，静音与录音态自动旁路防 `SHTSND` 死锁） | 通过 | 通过（C7 二合一面板、选择/管理 4 层导航与中英文巡检） | 通过（Nikon Z5 II C1.20 实机已验：底核 500 ms 导入/静音/录音旁路、G2 二合一面板与双卡恢复，以及 `0x90f17d1c` 共享暂存池迁移切槽/导入均实机通过） | [PITFALLS](PITFALLS.md#p-aud-01-电子快门无声) |
 | `nraw_opengate` | FX 4K/6K 16:9 与 3:2 OpenGate N-RAW、4 档码率、兼容保存与 MP4 代理 SAR | 通过 | 通过 | 通过 | [传感器](reference/SENSOR_VIDEO.md) |
-| `h265_opengate` (`debug`) | **（`debug` 档）** FX H.265 8/10-bit `3840×2560` 3:2 OpenGate（24/25/30p，Pool 0x50 4 槽环 + NCTG 0x101 + 槽 18 6K 过采样待机 3:2 预览 + 0 新增槽经 `z52_w5_dec_cb` 仲裁的机内 MoviePlay 3:2 回放桥） | 通过 | — | 部分通过（FX 10-bit 30p `3840×2560` 实录成片与 `NCTG[0x0101]`、无闪屏 3:2 待机预览、机内 MoviePlay 3:2 回放及与 `live_photo` 双向切换共存已实机验证；8-bit / 24p / 25p / DX 自动拦截待实机复核） | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
+| `h265_opengate` | FX H.265 8/10-bit `3840×2560` 3:2 OpenGate（24/25/30p，Pool 0x50 4 槽环 + NCTG 0x101 + 槽 18 6K 过采样待机 3:2 预览；支持机内回放，画面按 16:9 显示） | 通过 | — | 部分通过（FX 10-bit 30p `3840×2560` 实录成片与 `NCTG[0x0101]`、无闪屏 3:2 待机预览、机内 16:9 回放及与 `live_photo` 双向切换共存已实机验证；8-bit / 24p / 25p / DX 自动拦截待实机复核） | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
 | `raw_precapture` | C15/C30 零重压缩 HE RAW 预拍，联动原生画质、释放模式与 d3 | 通过 | 通过（无写卡） | 通过 | [静照](reference/STILL_CAPTURE.md) |
 | LiveView HUD | OpenGate 原生图标与槽 43 公共 PNG 服务（曲线名、`(FC)`/`(LUT)`、`[PC] LUT`） | 通过 | 通过 | 通过 | [菜单](reference/UI_MENU.md#liveview-hud-与原生菜单解锁隐藏开发指南可复用接口) |
-| `pcnnp_af` (`debug`) | 动物及车辆 XM6 灵敏度选择条（含 `.data.external.clone` 同步与暖唤醒自认领）与 Row 1「SD模型」声明式 `FilePickerWidget` 子目录只读校验（固定首项「内置默认」，绑定补丁来源卷） | 通过 | 通过（单入口 `AI识别增强`：灵敏度 OpenVG 矢量条与编辑态、Row 1 `SD模型` `FilePicker` 固定首项与子目录 `.pcn` 巡检、暖唤醒自认领与冲突保护） | 部分通过（Z5 II C1.20 同底核 `0x51f0fcda` 已验 XM6 阈值生效/999 反证、冷启/暖唤醒、高敏实录与照片↔视频切换；C7 `FilePicker` 子目录与统一交互宿主/QEMU 已验，待 G2 实机确认） | [验证步骤](TESTING.md#pcnnp-af) |
+| `pcnnp_af` | 动物及车辆 XM6 灵敏度选择条（含 `.data.external.clone` 同步与暖唤醒自认领）与 Row 1「SD模型」Phase-2 IPU 门控 NPU 热加载（全 10 槽、统一 `IMPORT\PCNNP` 目录、Z8M1 跨机型 `tag -> Z5 II 槽` 映射、Clean-Room IPU 骨架+FP16 校验、1,520 KiB 共享暂存池两段暂存、闭门 64-bit Normal-NC 写入/回读与保守 ROM 自动回滚/`FAULT_ISOLATED`） | 通过 | 通过（单入口 `AI识别增强`：0-槽 `ipu_service` 包装、NaN FP16 精确偏移拦截、Z8M1 `slot=4,tag=754 -> Slot 9` 闭门 NC 写入/CRC32 回读与 `内置默认` 闭门 ROM 回滚全链已验） | 通过（Nikon Z5 II C1.20 实机全通：XM6 阈值/暖唤醒、`IMPORT\PCNNP` 读取、`FURSUIT_V33C.PCN` 槽 9 热加载 `2.03–2.05 ms` NC 写 / `107 ms` 闭门与 12,733+ 次 NPU 推理 1:1 零丢作业、手动切回 `内置默认` 恢复原厂飞机、`Z8M1_SLOT02.PCN` 槽 2 校验与同原厂短路共存、热拔 A 卡自动回退原厂飞机 + 重插不静默复载 + 免重启手动重选重新生效，`Blackbox = 0`） | [验证步骤](TESTING.md#pcnnp-af) |
 | `ptp_debug` (`debug`) | FXP2 USB/PTP 调试、`VBAR_EL1` 兜底/黑匣子、日志流、3 核 HW WP/BP、2×256 KiB 异步 SD I/O、`disp` 只读显示诊断、`screenshot` V1（LCD 静态菜单 PNG 与 SD 槽互斥）、`rtos` 白名单诊断、`shell` 与 GDB RSP | 通过 | 通过（含 `--usbip` 中英文菜单 `screenshot` V1 与 QMP `screendump` 100% 像素一致、暂存槽互斥及 `rtos` 白名单回归） | 部分通过（`--wpd` `shell`/GDB/8 MiB 吞吐、热拔卡 FXP2 熔断，及 `G1` 实机 `disp`、6 项 `rtos` 白名单自动复锁、`screenshot` V1 静态菜单 5 连拍 `P-DBG-04` 已验；录像态写拒绝与无 `WL.DBG` 130 操作码透传留 `G2` 复核） | [调试工具链](DEBUG_TOOLING.md) |
 | `observer` (`debug`) | EventTrace 事件追踪、LiveView NV12 ROI FrameSample 与 16 路运行时热探针 | 通过 | 通过 | 通过（FXCore 重构后实机全通零故障） | [调试工具链](DEBUG_TOOLING.md) |
 
@@ -39,7 +39,7 @@
 
 | 候选方向 | 域 | 难度 | 已知线索与主要待解问题 | 依据 |
 | --- | --- | --- | --- | --- |
-| H.265 4.8K 3:2 OpenGate | `video` | 中 | `4800×3200` 24–30p（`3840×2560` 已在 `--profile debug` 落地），待解更高分辨率 Pool 0x49/0x50 预算与 Wave5 码率上限 | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
+| H.265 4.8K 3:2 OpenGate | `video` | 中 | `4800×3200` 24–30p（`3840×2560` 已转正进 `release`），待解更高分辨率 Pool 0x49/0x50 预算与 Wave5 码率上限 | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
 | 原生 3:2 方形像素 MP4 代理 | `video` | 中 | 需先比对实机 NEV/MP4 同帧裁剪，再追 ISP 缩放与编码输入 | [代理限制](reference/SENSOR_VIDEO.md#mp4-代理的限制与验证方法) |
 | H.265 自定义码率 | `video` | 低–中 | 码率表 `0x428D03C8`；待解录制预算、分段与回放标记 | [传感器](reference/SENSOR_VIDEO.md#h265-自定义码率) |
 | 变形宽银幕反挤压监看 | `display` | 中 | 1.33×–2.0× DISP Direct Input 窗口投影；待解 LCD/EVF/回放一致性 | [传感器](reference/SENSOR_VIDEO.md#变形宽银幕反挤压与高速视频) |
@@ -64,14 +64,14 @@
 
 | 资源 | 容量 | 当前占用 | 余量 | 说明 |
 | --- | ---: | ---: | ---: | --- |
-| Loader 逻辑槽 | 128 槽 | `release`: 62 槽（109+9 点）；`debug`: 78 槽（147+9 点） | 50–66 槽 | `sd_mount_state` 6 点为 0 槽被动服务；`debug` 含 `70..77`（`h265_opengate`）及 `78..79`（`pcnnp_af`） |
-| Loader 代码洞（`0x408D4000..0x408FFFFF`） | 180,224 B | `release`: 33,124 B；`debug`: 34,932 B | 145,292–147,100 B | `release` 常驻逐字节零漂移；`debug` 需匹配 `0x610d9399` `.bi` |
+| Loader 逻辑槽 | 128 槽 | `release`: 80 槽（167+9 点）；`debug`: 86 槽（179+9 点） | 42–48 槽 | `sd_mount_state` 6 点为 0 槽被动服务；`70..77`（`h265_opengate`）与 `78..87`（`pcnnp_af`）已转正进 `release`，仅 `64..69`（`ptp_debug`）保持 `debug` 专属 |
+| Loader 代码洞（`0x408D4000..0x408FFFFF`） | 180,224 B | `release`: 35,140 B；`debug`: 35,732 B | 144,492–145,084 B | 均须刷写匹配同版 `loader_id` 的 `.bi`（见 [CHANGELOG](CHANGELOG.md#当前版本)） |
 | Loader 状态页（`+0xF000`） | 4,096 B | 2,480 B | 1,616 B | `st`/`ticks`/`hooks[128][2]`/`api`/`mount_gen` |
-| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 50,880 B；`debug`: 52,992 B | 0–2,112 B | 含按需 `w5_dec_cb`/`card_cfg`/`file_browse`/`asset_svc`（`debug` 自动溢出至 `patch_ext`）；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
+| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 52,992 B；`debug`: 52,992 B | 0 B | 含按需 `w5_dec_cb`/`card_cfg`/`file_browse`/`asset_svc`/`staging_arb`（超出自动溢出至 `patch_ext`）；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
 | 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | 114,688 B | 0 B | `shutter_sound` 96 KiB + `live_photo` 16 KiB；顶 16 KiB（`0x0A1659C000`）为 UI 共享区（C7 物理删除 `dir_items[64]` 释放 5,632 B）与 ViewStack |
-| 补丁扩容 RAM（`0x0A16480000..0x0A1657FFFF`） | 1,024 KiB | `release`: 163,840 B（`ui_pool 64 KiB` + `shutter_work 96 KiB`）；`debug`: 271,616 B（+ `ptp_debug` / `observer` / 溢出槽）+ SD 512 KiB | 功能区 252–360 KiB | 有效代码上限 `1.5 MiB`（`1,572,864 B`），静态上限同步收紧至 `0x40A80000`，零常驻 Loader 修改 |
+| 补丁扩容 RAM（`0x0A163BC000..0x0A1657FFFF`） | 1,808 KiB | `release`: 70,400 B（`ui_pool 64 KiB` + 溢出槽）；`debug`: 173,824 B（+ `ptp_debug` / `observer` / `staging_arb` / 溢出槽）+ 共享暂存池 1,520 KiB | 功能区 118–219 KiB | 有效代码上限 `752 KiB`（`770,048 B`），静态上限同步收紧至 `0x409BC000`；顶 `1,520 KiB`（`0x0A16404000..0x0A1657FFFF`）由 `z52_staging_pool.h` 与 BuildPlan `staging_owners` 原子仲裁供 `shutter_sound` / `pcnnp_af` / `ptp_debug` 复用，回收 `shutter_work` 96 KiB |
 | 共享 LUT 池（`0x0A165A0000..0x0A165DFFFF`） | 256 KiB | 192 KiB | 64 KiB | 照片 16 槽 + 拟合区 + 视频当前槽/暂存 + 临时区 |
-| SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 46 bit；`debug`: 49 bit | 3–6 bit | 均为 u8 宿主项（含 C5 三类资产 3×2-bit 见证位），见[持久化](ARCHITECTURE.md#断电持久化) |
+| SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 49 bit；`debug`: 49 bit | 3 bit | 均为 u8 宿主项（含 C5 三类资产 3×2-bit 见证位），见[持久化](ARCHITECTURE.md#断电持久化) |
 
 | 模块 | `ram_bytes` | 逻辑槽 | SNOR 位 | 菜单入口 |
 | --- | ---: | --- | --- | --- |
@@ -85,6 +85,6 @@
 | `photo_fx` | 256 | 0、1、17、53 | W3 0–5 | 照片 `0x01A → 0x0BC` |
 | `live_photo` | 16,384 | 10、14、15、21、22、23、34、43（经 `png_service`）、46、48、53 | W4 10–12；W2 0–1 | 照片 `0x01A` 子面板 |
 | `nraw_opengate` | 32,592 | 24 槽（含共享槽 37） | W1 6–7/10–11；W2 8–12 | 原生 `0x111`、`0x113` |
-| `h265_opengate` (`debug`) | 512 | 70–77（`debug` 专属）+ 共享槽 5/16/18/20/25/26/28/45/47/54–56/59/60 | W2 2 | 视频 `0x105` 首屏 |
-| `pcnnp_af` (`debug`) | 5,952（含 4 KiB 任务栈与子目录路径） | 78、79 | W2 3–4 | 照片 `0x01A → 0x0BC`（`AI识别增强` 面板含 Row 1 `FilePicker` `SD模型`） |
+| `h265_opengate` | 512 | 70–77 + 共享槽 5/16/18/20/25/26/28/45/47/54–56/59/60 | W2 2 | 视频 `0x105` 首屏 |
+| `pcnnp_af` | 6,400（含 v5 IPU 遥测、4 KiB 任务栈与子目录路径） | 78–87 | W2 3–4 | 照片 `0x01A → 0x0BC`（`AI识别增强` 面板含 Row 1 `FilePicker` `SD模型`） |
 | `raw_precapture` | 5,888 | 30–42（含共享槽 37） | — | 原生 `0x01A`、`0x02D` |

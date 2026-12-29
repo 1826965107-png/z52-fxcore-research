@@ -1,20 +1,4 @@
 #include "pcnnp_af.h"
-#include "z52_loader.h"
-
-/* Physical cards must match the activated patch. A QEMU test directory
- * may be staged after loading the patch via the one-file mailbox. */
-char z52_pcnnp_patch_drive(uint32_t *generation) {
-    if (generation) *generation = 0u;
-    volatile const z52_loader_ram_t *loader =
-        (volatile const z52_loader_ram_t *)(uintptr_t)Z52_RAM_LOADER_VA;
-    if (loader->st.magic != Z52_LOADER_MAGIC ||
-        !__atomic_load_n(&loader->st.loaded, __ATOMIC_ACQUIRE)) return 0;
-    const char drive = z52_browse_norm_drive((char)loader->patch_drive);
-    if (!drive) return 0;
-    const uint32_t gen = (drive == 'Q') ? z52_fs_mount_gen(drive) : loader->patch_mount_gen;
-    if (generation) *generation = gen;
-    return drive;
-}
 
 /* Spawn only on the first explicit menu request. Stock loader callbacks
  * never access the filesystem, create tasks, or signal a sleeping task. */

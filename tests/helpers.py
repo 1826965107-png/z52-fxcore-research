@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FW_DIR = ROOT / "firmware" / "z52_c120"
 
 # Canonical frozen release Loader v3 baseline (single source of truth for tests)
-RELEASE_LOADER_ID = 0xA0EC6E4A
+RELEASE_LOADER_ID = 0x23BCA089
 
 # ---------------------------------------------------------------------------
 # 1. Target generated headers & mock RAM slots
@@ -32,7 +32,12 @@ def prepare_target_gen_dir(gen_dir: Path, *, target: object | None = None) -> Pa
     return gen_dir
 
 
-def write_mock_ram_slots(gen_dir: Path, defs: Mapping[str, tuple[int, int]] | str) -> Path:
+def write_mock_ram_slots(
+    gen_dir: Path,
+    defs: Mapping[str, tuple[int, int]] | str,
+    *,
+    staging_owners: Mapping[int, str] | Sequence[tuple[int, str]] | None = None,
+) -> Path:
     """Write a minimal z52_ram_slots.h into gen_dir for isolated host/AArch64 C tests."""
     gen_dir.mkdir(parents=True, exist_ok=True)
     out = gen_dir / "z52_ram_slots.h"
@@ -44,6 +49,11 @@ def write_mock_ram_slots(gen_dir: Path, defs: Mapping[str, tuple[int, int]] | st
         key = name.upper()
         lines.append(f"#define Z52_RAM_{key}_VA   {va:#x}ULL")
         lines.append(f"#define Z52_RAM_{key}_SIZE {size:#x}u")
+    if staging_owners:
+        items = list(staging_owners.items()) if isinstance(staging_owners, Mapping) else list(staging_owners)
+        for oid, oname in items:
+            if int(oid) > 0:
+                lines.append(f"#define Z52_STAGE_OWNER_{str(oname).upper()} {int(oid)}u")
     lines.append("#endif")
     out.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out
@@ -63,6 +73,7 @@ def compile_and_run_host_c(
     link_flags: Sequence[str] = (),
     work_dir: Path | None = None,
     ram_slots: Mapping[str, tuple[int, int]] | str | None = None,
+    staging_owners: Mapping[int, str] | Sequence[tuple[int, str]] | None = None,
     extra_files: Mapping[str, str] | None = None,
     run_args: Sequence[str] = (),
     include_runtime: bool = True,
@@ -76,7 +87,7 @@ def compile_and_run_host_c(
     def _run_in(td_p: Path) -> subprocess.CompletedProcess[str]:
         gen_dir = prepare_target_gen_dir(td_p / "_gen")
         if ram_slots is not None:
-            write_mock_ram_slots(gen_dir, ram_slots)
+            write_mock_ram_slots(gen_dir, ram_slots, staging_owners=staging_owners)
         if extra_files:
             for rel, content in extra_files.items():
                 p = td_p / rel
@@ -190,6 +201,26 @@ def assert_pure_ro_elf(
     return undef
 
 
+def compile_aarch64_object(
+    src: Path,
+    *,
+    include_dirs: Sequence[Path],
+    out_obj: Path,
+    extra_flags: Sequence[str] = (),
+) -> subprocess.CompletedProcess[str]:
+    """Compile a single C source to an AArch64 freestanding .o without asserting rc == 0."""
+    cmd = [
+        "clang", "--target=aarch64-none-elf", "-O2",
+        "-ffreestanding", "-fno-pic",
+        "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
+        "-Wall", "-Wextra", "-Werror",
+        *extra_flags,
+        *(f"-I{d}" for d in include_dirs),
+        "-c", str(src), "-o", str(out_obj),
+    ]
+    return subprocess.run(cmd, capture_output=True, text=True)
+
+
 def assert_aarch64_pure_ro(
     tc: object,
     sources: Sequence[Path],
@@ -197,35 +228,41 @@ def assert_aarch64_pure_ro(
     include_dirs: Sequence[Path],
     extra_flags: Sequence[str] = (),
     ram_slots: Mapping[str, tuple[int, int]] | str | None = None,
+    staging_owners: Mapping[int, str] | Sequence[tuple[int, str]] | None = None,
     check_libc: bool = True,
     require_text: bool = False,
+    out_dir: Path | None = None,
 ) -> dict[str, list[str]]:
-    """Compile each C source to AArch64 .o and assert Pure-RO + zero libc/libm."""
+    """Compile each C source to AArch64 .o and assert Pure-RO + zero libc/libm.
+
+    When ``out_dir`` is provided, compiled ``<stem>.o`` (and any ``<stem>.su`` from
+    ``-fstack-usage``) are retained inside ``out_dir`` for downstream objdump/symbol checks.
+    """
     undef_by_src: dict[str, list[str]] = {}
-    with tempfile.TemporaryDirectory() as td:
-        td_p = Path(td)
-        gen_dir = prepare_target_gen_dir(td_p / "_gen")
+
+    def _compile_in(work_dir: Path) -> None:
+        work_dir.mkdir(parents=True, exist_ok=True)
+        gen_dir = prepare_target_gen_dir(work_dir / "_gen")
         if ram_slots is not None:
-            write_mock_ram_slots(gen_dir, ram_slots)
+            write_mock_ram_slots(gen_dir, ram_slots, staging_owners=staging_owners)
         all_inc = [*include_dirs, gen_dir]
         for src in sources:
-            obj = td_p / f"{src.stem}.o"
-            cmd = [
-                "clang", "--target=aarch64-none-elf", "-O2",
-                "-ffreestanding", "-fno-pic",
-                "-fno-asynchronous-unwind-tables", "-fno-unwind-tables",
-                "-Wall", "-Wextra", "-Werror",
-                *extra_flags,
-                *(f"-I{d}" for d in all_inc),
-                "-c", str(src), "-o", str(obj),
-            ]
-            res = subprocess.run(cmd, capture_output=True, text=True)
+            obj = work_dir / f"{src.stem}.o"
+            res = compile_aarch64_object(
+                src, include_dirs=all_inc, out_obj=obj, extra_flags=extra_flags
+            )
             tc.assertEqual(  # type: ignore[attr-defined]
                 res.returncode, 0, f"AArch64 compile failed for {src.name}:\n{res.stderr}"
             )
             undef_by_src[src.name] = assert_pure_ro_elf(
                 tc, obj.read_bytes(), src.name, check_libc=check_libc, require_text=require_text
             )
+
+    if out_dir is not None:
+        _compile_in(out_dir)
+    else:
+        with tempfile.TemporaryDirectory() as td:
+            _compile_in(Path(td))
     return undef_by_src
 
 

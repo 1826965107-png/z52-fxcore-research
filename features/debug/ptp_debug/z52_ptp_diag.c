@@ -19,25 +19,7 @@
 #define Z52_SNAP_MAX_STRIDE      8192u
 #define Z52_DIAG_MAX_IMB_PID     128u
 
-/* ---- Exclusive Z52_SD_STAGING_VA Ownership Helpers ---- */
-
-int z52_ptp_stage_try_acquire_fs(z52_ptp_debug_ram_t *st) {
-    uint32_t cur = __atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE);
-    if (cur == Z52_PTP_STAGE_OWNER_FS) {
-        return 1;
-    }
-    uint32_t none = Z52_PTP_STAGE_OWNER_NONE;
-    return __atomic_compare_exchange_n(
-        &st->stage_owner, &none, Z52_PTP_STAGE_OWNER_FS,
-        0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE) ? 1 : 0;
-}
-
-void z52_ptp_stage_release_fs(z52_ptp_debug_ram_t *st) {
-    uint32_t expected = Z52_PTP_STAGE_OWNER_FS;
-    (void)__atomic_compare_exchange_n(
-        &st->stage_owner, &expected, Z52_PTP_STAGE_OWNER_NONE,
-        0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
-}
+/* ---- Exclusive Z52_SD_STAGING_VA Ownership Helpers (via z52_staging_pool.h) ---- */
 
 static int ptp_stage_try_acquire_snap(z52_ptp_debug_ram_t *st) {
     if (st->fs_fd >= 0 ||
@@ -49,16 +31,11 @@ static int ptp_stage_try_acquire_snap(z52_ptp_debug_ram_t *st) {
     }
     /* Reclaim an orphaned SNAP from an interrupted persistent-session client (e.g. --wpd)
      * since ptp_snap_begin runs exclusively on the worker task (req_state == RUNNING). */
-    uint32_t cur = __atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE);
-    if (cur == Z52_PTP_STAGE_OWNER_SNAP) {
+    uint32_t cur = z52_staging_owner_load();
+    if (cur == Z52_STAGE_OWNER_PTP_SNAP) {
         z52_mem_zero(&st->snap, sizeof(st->snap));
-    } else {
-        uint32_t none = Z52_PTP_STAGE_OWNER_NONE;
-        if (!__atomic_compare_exchange_n(
-                &st->stage_owner, &none, Z52_PTP_STAGE_OWNER_SNAP,
-                0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
-            return 0;
-        }
+    } else if (!z52_staging_try_acquire(Z52_STAGE_OWNER_PTP_SNAP)) {
+        return 0;
     }
     /* Re-verify no FS stream raced before claim */
     if (st->fs_fd >= 0 ||
@@ -66,10 +43,7 @@ static int ptp_stage_try_acquire_snap(z52_ptp_debug_ram_t *st) {
         __atomic_load_n(&st->fs_pipe_slot_st[0], __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&st->fs_pipe_slot_st[1], __ATOMIC_ACQUIRE) != 0u ||
         __atomic_load_n(&st->fs_rd_pre_busy, __ATOMIC_ACQUIRE) != 0u) {
-        uint32_t snap = Z52_PTP_STAGE_OWNER_SNAP;
-        (void)__atomic_compare_exchange_n(
-            &st->stage_owner, &snap, Z52_PTP_STAGE_OWNER_NONE,
-            0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+        z52_staging_release(Z52_STAGE_OWNER_PTP_SNAP);
         return 0;
     }
     return 1;
@@ -77,10 +51,7 @@ static int ptp_stage_try_acquire_snap(z52_ptp_debug_ram_t *st) {
 
 void z52_ptp_snap_abort_active(z52_ptp_debug_ram_t *st) {
     z52_mem_zero(&st->snap, sizeof(st->snap));
-    uint32_t expected = Z52_PTP_STAGE_OWNER_SNAP;
-    (void)__atomic_compare_exchange_n(
-        &st->stage_owner, &expected, Z52_PTP_STAGE_OWNER_NONE,
-        0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    z52_staging_release(Z52_STAGE_OWNER_PTP_SNAP);
 }
 
 /* ---- Safe Target MMIO, DRAM & Menu State Readers ---- */
@@ -241,10 +212,11 @@ static int ptp_sys_ram_ok(uint64_t va, uint32_t bytes) {
 #endif
 
 static void ptp_read_disp_info(const z52_ptp_debug_ram_t *st, fxp2_disp_info_resp_t *out) {
+    (void)st;
     z52_mem_zero(out, sizeof(*out));
     out->cntpct_el0 = z52_mem_cntpct();
     out->cntfrq_el0 = z52_mem_cntfrq();
-    out->stage_owner = __atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE);
+    out->stage_owner = z52_staging_owner_load();
 
 #ifdef Z52_PTP_HOST_TEST
     z52_ptp_host_ui_state(
@@ -588,7 +560,7 @@ static uint32_t ptp_snap_begin(
 static uint32_t ptp_snap_read(
     z52_ptp_debug_ram_t *st, const fxp2_disp_snap_req_t *req, uint32_t *out_len) {
     z52_ptp_snap_state_t *sn = &st->snap;
-    if (__atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE) != Z52_PTP_STAGE_OWNER_SNAP ||
+    if (z52_staging_owner_load() != Z52_STAGE_OWNER_PTP_SNAP ||
         sn->active == 0u ||
         sn->session_id != st->req_session ||
         sn->generation != st->req_gen ||
@@ -657,7 +629,7 @@ static uint32_t ptp_snap_read(
 static uint32_t ptp_snap_end(
     z52_ptp_debug_ram_t *st, const fxp2_disp_snap_req_t *req, uint32_t *out_len) {
     z52_ptp_snap_state_t *sn = &st->snap;
-    if (__atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE) != Z52_PTP_STAGE_OWNER_SNAP ||
+    if (z52_staging_owner_load() != Z52_STAGE_OWNER_PTP_SNAP ||
         sn->active == 0u ||
         sn->session_id != st->req_session ||
         sn->generation != st->req_gen ||
@@ -910,7 +882,7 @@ uint32_t z52_ptp_exec_rtos_diag(z52_ptp_debug_ram_t *st, uint32_t *out_len) {
         rec.slot1_mounted   = (uint32_t)m1;
         rec.slot0_mount_gen = z52_fs_mount_gen('A');
         rec.slot1_mount_gen = z52_fs_mount_gen('B');
-        rec.stage_owner     = __atomic_load_n(&st->stage_owner, __ATOMIC_ACQUIRE);
+        rec.stage_owner     = z52_staging_owner_load();
         rec.fs_fd_open      = (st->fs_fd >= 0) ? 1u : 0u;
         rec.snap_active     = st->snap.active;
         uint32_t n = (max_payload >= sizeof(rec)) ? (uint32_t)sizeof(rec) : max_payload;

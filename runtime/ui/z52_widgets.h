@@ -190,7 +190,6 @@ typedef struct z52_widget_file_picker {
     const z52_page_binding_t *next_binding;     /* Optional declarative next page pushed on pick */
     const void               *user_ctx;
     const z52_browse_io_t    *browse_io;        /* NULL in firmware -> native fw_fs / QSD2 */
-    char                    (*get_drive)(uint32_t *out_mount_gen); /* Optional locked volume provider */
 } z52_widget_file_picker_t;
 
 /* ---- 5. Multi-Layer Asset Manager Orchestrator ---- */

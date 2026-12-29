@@ -11,7 +11,7 @@ from pathlib import Path
 from features import PRESETS, REGISTRY, resolve_features
 from features.photo.photo_fx.feature import PhotoFxFeature
 from firmware.z52_c120.symbols import FW_DATA, FW_HOOKS
-from tests.helpers import compile_and_run_host_c, prepare_target_gen_dir, write_mock_ram_slots
+from tests.helpers import assert_aarch64_pure_ro, compile_and_run_host_c, prepare_target_gen_dir, write_mock_ram_slots
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -90,47 +90,27 @@ class TestPhotoFxPureRoAarch64(unittest.TestCase):
                 "#define Z52_RAM_PHOTO_FX_SIZE 256u\n"
                 "#endif\n",
             )
-            objs = []
-            for src_path in (
+            srcs = (
                 ROOT / "runtime" / "drivers" / "z52_osd_badge.c",
                 ROOT / "features" / "photo" / "photo_fx" / "photo_fx.c",
                 ROOT / "features" / "photo" / "photo_fx" / "photo_fx_kernel.c",
-            ):
-                obj = td_p / f"{src_path.stem}.o"
-                subprocess.check_call(
-                    [
-                        "clang",
-                        "--target=aarch64-none-elf",
-                        "-O2",
-                        "-Wall",
-                        "-Wextra",
-                        "-Werror",
-                        "-ffreestanding",
-                        "-fno-pic",
-                        "-fno-asynchronous-unwind-tables",
-                        "-fno-unwind-tables",
-                        f"-I{ROOT / 'firmware' / 'z52_c120'}",
-                        f"-I{ROOT / 'runtime' / 'core'}",
-                        f"-I{ROOT / 'runtime' / 'services'}",
-                        f"-I{ROOT / 'runtime' / 'drivers'}",
-                        f"-I{ROOT / 'runtime' / 'ui'}",
-                        f"-I{ROOT / 'features' / 'photo' / 'photo_fx'}",
-                        f"-I{td_p}",
-                        "-c",
-                        str(src_path),
-                        "-o",
-                        str(obj),
-                    ]
-                )
-                sec = subprocess.check_output(["llvm-readelf-21", "-S", str(obj)], text=True)
-                for bad in (".data ", ".bss ", ".data.rel.ro"):
-                    self.assertNotIn(bad, sec, f"Writable section {bad!r} found in {obj.name}")
-
-                syms = subprocess.check_output(["llvm-objdump-21", "-t", str(obj)], text=True)
-                und = [ln for ln in syms.splitlines() if "*UND*" in ln]
-                for libc_sym in ("memcpy", "memset", "memmove", "powf", "sqrtf"):
-                    self.assertFalse(any(libc_sym in ln for ln in und), f"Unexpected libc sym {libc_sym} in {obj.name}: {und}")
-                objs.append(obj)
+            )
+            obj_dir = td_p / "_objs"
+            assert_aarch64_pure_ro(
+                self,
+                srcs,
+                include_dirs=[
+                    ROOT / "firmware" / "z52_c120",
+                    ROOT / "runtime" / "core",
+                    ROOT / "runtime" / "services",
+                    ROOT / "runtime" / "drivers",
+                    ROOT / "runtime" / "ui",
+                    ROOT / "features" / "photo" / "photo_fx",
+                    td_p,
+                ],
+                out_dir=obj_dir,
+            )
+            objs = [obj_dir / f"{s.stem}.o" for s in srcs]
 
             dis = "\n".join(subprocess.check_output(["llvm-objdump-21", "-d", str(o)], text=True) for o in objs)
             self.assertIn("dc\tivac", dis)

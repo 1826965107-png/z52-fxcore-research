@@ -30,7 +30,7 @@ from firmware.z52_c120.symbols import (
     STATE_RAM_SIZE,
     STATE_RAM_VA,
 )
-from tests.helpers import prepare_target_gen_dir
+from tests.helpers import assert_aarch64_pure_ro, prepare_target_gen_dir
 from tools.verify_reverse_restore import verify_reverse_restore
 from z52patch.builder import CaveAllocator, Feature, RamAllocator
 from z52patch.hooks import HookSpec, generate_hooks_source
@@ -200,30 +200,21 @@ class TestAllocators(unittest.TestCase):
 
             td_p = prepare_target_gen_dir(Path(td))
             generate_loader_slots_header(td_p / "z52_loader_slots_gen.h")
-            obj = td_p / "z52_loader_id.o"
-            cmd = [
-                "clang",
-                "--target=aarch64-none-elf",
-                "-O2",
-                "-ffreestanding",
-                "-fno-pic",
-                "-Wall",
-                "-Wextra",
-                "-Werror",
-                "-DZ52_LOADER_ID_VALUE=0xCAFEBABEu",
-                f"-I{td_p}",
-                f"-I{ROOT / 'runtime' / 'core'}",
-                f"-I{ROOT / 'runtime' / 'services'}",
-                f"-I{ROOT / 'runtime' / 'drivers'}",
-                f"-I{ROOT / 'firmware' / 'z52_c120'}",
-                "-c",
-                str(loader_c),
-                "-o",
-                str(obj),
-            ]
-            res = subprocess.run(cmd, capture_output=True, text=True)
-            self.assertEqual(res.returncode, 0, f"clang failed with Z52_LOADER_ID_VALUE:\n{res.stderr}")
-            self.assertIn(b"\xBE\xBA\xFE\xCA", obj.read_bytes())
+            obj_dir = td_p / "_objs"
+            assert_aarch64_pure_ro(
+                self,
+                [loader_c],
+                include_dirs=[
+                    td_p,
+                    ROOT / "runtime" / "core",
+                    ROOT / "runtime" / "services",
+                    ROOT / "runtime" / "drivers",
+                    ROOT / "firmware" / "z52_c120",
+                ],
+                extra_flags=("-DZ52_LOADER_ID_VALUE=0xCAFEBABEu",),
+                out_dir=obj_dir,
+            )
+            self.assertIn(b"\xBE\xBA\xFE\xCA", (obj_dir / "z52_loader.o").read_bytes())
 
 
 class TestHookBus(unittest.TestCase):

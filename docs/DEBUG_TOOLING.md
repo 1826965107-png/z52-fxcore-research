@@ -20,9 +20,9 @@
 
 ### 内存布局（单一事实源：[layout.toml](../firmware/z52_c120/layout.toml)）
 
-- `ram.patch_ext`（`0x0A16480000..0x0A1657FFFF`，**1,024 KiB / 1 MiB**，从 `WL.PATCH` 2.5 MiB 代码洞尾部静态借出，有效代码上限 `1.5 MiB` `1,572,864 B`，零常驻 Loader 修改）：
-  - 低 **512 KiB**（`0x0A16480000..0x0A164FFFFF`）：`RamAllocator` 显式 `patch_ext` 预留与三级溢出（`debug full` 档 `ptp_debug` 占 37 KiB + `observer` 占 64 KiB，共 101 KiB）。
-  - 顶 **512 KiB**（`0x0A16500000..0x0A1657FFFF`）：2×256 KiB SD 乒乓/预读暂存槽（`Z52_SD_STAGING_VA`）。
+- `ram.patch_ext`（`0x0A163BC000..0x0A1657FFFF`，**1,808 KiB**，从 `WL.PATCH` 2.5 MiB 代码洞尾部静态借出，有效代码上限 `752 KiB` `770,048 B`，零常驻 Loader 修改）：
+  - 低 **288 KiB**（`0x0A163BC000..0x0A16403FFF`）：`RamAllocator` 显式 `patch_ext` 预留与三级溢出（`debug full` 占 `173,824 B`，含 `ui_pool` 64 KiB、`ptp_debug` 37 KiB、`observer` 64 KiB 与 64 B `staging_arb` 仲裁槽）。
+  - 顶 **1,520 KiB**（`0x0A16404000..0x0A1657FFFF`，`staging_pool_size`）：共享暂存池（`Z52_SD_STAGING_VA`），经 [z52_staging_pool.h](../runtime/services/z52_staging_pool.h) 与 BuildPlan 单源生成的 `staging_owners` 原子互斥仲裁，供 `ptp_debug` 2×256 KiB SD 乒乓/截图 V1、`pcnnp_af` NPU 模型暂存与 `shutter_sound` WAV/`.ZSM` 导入共享复用。
 - `ptp_debug` 核心区 **37 KiB**（含 8 KiB 任务栈 + 5 KiB 黑匣子/快照区 + 16 KiB 日志环）。
 
 ### 宿主机侧（[tools/ptp/](../tools/ptp/__init__.py) + [tools/z52_ptp.py](../tools/z52_ptp.py)）

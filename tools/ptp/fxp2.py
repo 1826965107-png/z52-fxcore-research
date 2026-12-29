@@ -192,9 +192,16 @@ from .transport import (
 class Fxp2Client:
     """High-level FXP2 protocol client over any PtpTransport."""
 
-    def __init__(self, transport: PtpTransport, *, target: TargetProfile | None = None) -> None:
+    def __init__(
+        self,
+        transport: PtpTransport,
+        *,
+        target: TargetProfile | None = None,
+        staging_owners: dict[int, str] | None = None,
+    ) -> None:
         self.transport = transport
         self.target: TargetProfile = target or load_target()
+        self.staging_owners: dict[int, str] = dict(staging_owners) if staging_owners else {0: "NONE"}
         self.session_id = 0
         self.generation = 0
         # Non-zero seed avoids colliding with the camera's replay tombstone across
@@ -1017,7 +1024,11 @@ class Fxp2Client:
 
     # ---- Stage 1: Display Diagnostics, Screenshot V1 & Audited RTOS Whitelist ----
     @staticmethod
-    def _unpack_disp_info(raw: bytes) -> DispInfo:
+    def _unpack_disp_info(
+        raw: bytes,
+        *,
+        staging_owners: dict[int, str] | None = None,
+    ) -> DispInfo:
         need = _DISP_INFO_HDR_STRUCT.size + 2 * _DISP_UNIT_INFO_STRUCT.size
         if len(raw) < need:
             raise PtpError(f"FXP2 DISP_INFO short response: {len(raw)} < {need}")
@@ -1072,12 +1083,13 @@ class Fxp2Client:
             menu_items_va=hdr[12],
             menu_events_va=hdr[13],
             units=(units[0], units[1]),
+            stage_owner_names=staging_owners,
         )
 
     def disp_info(self) -> DispInfo:
         """Read-only snapshot of DISP0/DISP1 MMIO descriptors and UI menu state."""
         raw = self.execute(FXP2_CMD_DISP_INFO)
-        return self._unpack_disp_info(raw)
+        return self._unpack_disp_info(raw, staging_owners=self.staging_owners)
 
     def disp_snap(
         self,
@@ -1182,7 +1194,7 @@ class Fxp2Client:
     def rtos_diag_disp(self) -> DispInfo:
         """Query read-only display & UI state via audited RTOS diagnostic op."""
         res = self.rtos_diag(FXP2_DIAG_OP_DISP_SUMMARY)
-        return self._unpack_disp_info(res.payload)
+        return self._unpack_disp_info(res.payload, staging_owners=self.staging_owners)
 
     def rtos_diag_ref_tsk(self, tid: int) -> RtosRefTaskInfo:
         """Query live TOPPERS-FMP `ref_tsk(tid)` state (requires write unlock)."""

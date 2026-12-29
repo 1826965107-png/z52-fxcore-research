@@ -667,8 +667,9 @@ def _cmd_pcnnp_status(ctx: _CtlCtx) -> None:
     va = resolve_feature_ram_va(ctx.manifest, "pcnnp_af")
     with ctx.qmp() as qmp:
         w = qmp.read_words(va, 45)
-        if len(w) != 45 or w[:2] != [0x5A353250, 4]:
-            raise SystemExit("ERROR: expected initialized PCNNP v4 state")
+        if len(w) != 45 or w[:2] != [0x5A353250, 5]:
+            raise SystemExit("ERROR: expected initialized PCNNP v5 state")
+        ipu = qmp.read_words(va + 240, 50)
         snor = decode_persist_word(qmp.read_words(PERSIST_WORD2_VA, 1)[0])
     errors = struct.pack("<3I", *w[42:45])[:10]
     _dump_json({
@@ -686,6 +687,21 @@ def _cmd_pcnnp_status(ctx: _CtlCtx) -> None:
         "last_error": w[27], "sd_drive": chr(w[28]) if w[28] in (65, 66, 81) else None,
         "sd_mount_gen": w[29], "sd_rec_skips": w[30], "sd_stock_mask": hex(w[31]),
         "sd_slot_bytes": w[32:42], "sd_slot_err": list(errors),
+        "ipu": {
+            "gate_word": hex(ipu[0]), "service_active": ipu[1], "service_hooked": bool(ipu[2]),
+            "gate_state": ipu[3], "observer_gap": bool(ipu[4]), "seq": ipu[5],
+            "pending_mask": hex(ipu[6]), "submits": ipu[7], "completes": ipu[8],
+            "inflight_peak": ipu[9], "blocked_submits": ipu[10], "resets": ipu[11],
+            "dma_hits": ipu[12], "baseline_dma": ipu[13], "baseline_reset": ipu[14],
+            "quiesce_waits": ipu[15], "quiet_diag": hex(ipu[16]), "live_mask": hex(ipu[17]),
+            "live_gen": ipu[18], "commit_count": ipu[19], "rollback_count": ipu[20],
+            "rollback_pending": bool(ipu[21]), "rollback_reason": ipu[22],
+            "fault_isolated": bool(ipu[23]), "last_gate_us": ipu[24], "max_gate_us": ipu[25],
+            "last_copy_us": ipu[26], "last_fail_offset": hex(ipu[27]),
+            "service_calls": ipu[28],
+            "live_crc32": [hex(x) for x in ipu[29:39]],
+            "rom_crc32": [hex(x) for x in ipu[39:49]],
+        },
     })
 
 

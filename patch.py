@@ -467,7 +467,11 @@ def cmd_build_patch(args: argparse.Namespace, target: TargetProfile) -> None:
         generate_loader_slots_header(stage_gen / "z52_loader_slots_gen.h", validated.slots)
 
         # Write pre-allocated RAM slots & SSOT target headers from BuildPlan (no secondary allocation)
-        write_ram_slots_header(ram_slots_dict, stage_gen / "z52_ram_slots.h")
+        write_ram_slots_header(
+            ram_slots_dict,
+            stage_gen / "z52_ram_slots.h",
+            staging_owners=plan.staging_owners,
+        )
         emit_target_headers(target, stage_gen)
 
         seeded_text_alloc = TextSlotAllocator.from_target(target)
@@ -642,6 +646,7 @@ def cmd_build_patch(args: argparse.Namespace, target: TargetProfile) -> None:
                 "camera_installed_state": "unknown",
             },
             "ram_slots": ram_slots_dict,
+            "staging_owners": plan.staging_owners_dict,
             "png_overrides": ctx.png_overrides,
             "settings": ctx.settings,
             "lv_pipeline": ctx.lv_pipeline,

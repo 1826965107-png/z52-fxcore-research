@@ -4,7 +4,6 @@
 #include "z52_crc32.h"
 #include "z52_file_browse.h"
 #include "z52_i18n.h"
-#include "z52_lut_io.h"
 #include "z52_mem.h"
 #include "z52_settings.h"
 #include "z52_ui_kit.h"
@@ -12,7 +11,7 @@
 #include "shutter_pcm.h"
 
 _Static_assert(Z52_SHUTTER_PCM_BYTES <= Z52_SHUTTER_PCM_BUF_BYTES, "Preset PCM exceeds buffer");
-_Static_assert(Z52_ZSM_FILE_SIZE_MAX <= Z52_SHUTTER_WORK_BYTES, "ZSM max file exceeds isolated work buffer");
+_Static_assert(Z52_WAV_WORK_BYTES_MIN <= Z52_SHUTTER_WORK_BYTES, "WAV work window exceeds staging slice");
 
 static uint64_t z52_shutter_pcm_buf_va(volatile const z52_shutter_sound_ram_t *ram) {
     return (uint64_t)(uintptr_t)&ram->custom_pcm[0];
@@ -215,9 +214,9 @@ static void z52_shutter_scan_drive(volatile z52_shutter_sound_ram_t *ram, char d
         return;
     }
 
-    if (!z52_lut_scratch_try_lock()) return;
-    /* Strictly use isolated 96 KiB shutter_work buffer: NEVER touches active custom_pcm! */
-    uint8_t *work = z52_shutter_work_buf();
+    if (!z52_staging_try_acquire(Z52_STAGE_OWNER_SHUTTER)) return;
+    /* Strictly use shared staging pool under Z52_STAGE_OWNER_SHUTTER: NEVER touches active custom_pcm! */
+    uint8_t *work = z52_staging_pool_ptr();
 
     for (uint32_t s = Z52_SHUTTER_WAV_MIN; s <= Z52_SHUTTER_WAV_MAX; s++) {
         uint32_t idx = s - Z52_SHUTTER_WAV_MIN;
@@ -245,7 +244,7 @@ static void z52_shutter_scan_drive(volatile z52_shutter_sound_ram_t *ram, char d
         }
     }
 
-    z52_lut_scratch_unlock();
+    z52_staging_release(Z52_STAGE_OWNER_SHUTTER);
     ram->managed_drive     = (uint8_t)d;
     ram->managed_mount_gen = mgen;
     ram->wav_scanned       = 1u;
@@ -528,7 +527,7 @@ static int z52_shutter_apply_mode(volatile z52_shutter_sound_ram_t *ram, uint32_
             pcm_bytes = ram->active_pcm_bytes;
         } else {
             /* Delayed reload from SD: verify full identity (drive, mount_gen, 128-bit CID,
-             * full_crc32, file_size, header + payload CRC32) in isolated shutter_work BEFORE
+             * full_crc32, file_size, header + payload CRC32) in shared staging pool BEFORE
              * touching custom_pcm! */
             if (z52_fs_is_recording_active()) return 0;
             char drv = (char)ram->active_drive;
@@ -536,8 +535,8 @@ static int z52_shutter_apply_mode(volatile z52_shutter_sound_ram_t *ram, uint32_
                     z52_asset_svc_global(), Z52_ASSET_CLASS_SHUTTER_SND, mode, drv)) {
                 return 0;
             }
-            if (!z52_lut_scratch_try_lock()) return 0;
-            uint8_t *work = z52_shutter_work_buf();
+            if (!z52_staging_try_acquire(Z52_STAGE_OWNER_SHUTTER)) return 0;
+            uint8_t *work = z52_staging_pool_ptr();
             uint32_t flen = 0u;
             z52_asset_file_meta_t meta;
             int ok = 0;
@@ -556,7 +555,7 @@ static int z52_shutter_apply_mode(volatile z52_shutter_sound_ram_t *ram, uint32_
                     ok = 1;
                 }
             }
-            z52_lut_scratch_unlock();
+            z52_staging_release(Z52_STAGE_OWNER_SHUTTER);
             if (!ok) {
                 /* File tampered / vanished / card changed during delayed load -> RESELECT */
                 ram->pending_slot     = mode;
@@ -596,9 +595,9 @@ static void z52_shutter_try_recover(volatile z52_shutter_sound_ram_t *ram) {
         return;
     }
     if (z52_fs_is_recording_active()) return;
-    if (!z52_lut_scratch_try_lock()) return;
+    if (!z52_staging_try_acquire(Z52_STAGE_OWNER_SHUTTER)) return;
 
-    uint8_t *work = z52_shutter_work_buf();
+    uint8_t *work = z52_staging_pool_ptr();
     char     rec_drv = '\0';
     uint32_t rec_gen = 0u;
     uint8_t  rec_cid[16];
@@ -651,7 +650,7 @@ static void z52_shutter_try_recover(volatile z52_shutter_sound_ram_t *ram) {
         ram->recovery_state = Z52_SHUTTER_REC_RESELECT;
     }
 
-    z52_lut_scratch_unlock();
+    z52_staging_release(Z52_STAGE_OWNER_SHUTTER);
     z52_mem_wmb();
 }
 
@@ -794,12 +793,12 @@ int z52_shutter_sound_pick_slot(uint32_t mode) {
         return Z52_COMMIT_ERR_REJECTED;
     }
 
-    if (!z52_lut_scratch_try_lock()) {
+    if (!z52_staging_try_acquire(Z52_STAGE_OWNER_SHUTTER)) {
         ram->last_select_err = Z52_ASSET_ERR_BUSY;
         return Z52_COMMIT_ERR_REJECTED;
     }
-    /* Strictly use isolated 96 KiB shutter_work buffer: NEVER clobbers live custom_pcm! */
-    uint8_t *work = z52_shutter_work_buf();
+    /* Strictly use shared staging pool under Z52_STAGE_OWNER_SHUTTER: NEVER clobbers live custom_pcm! */
+    uint8_t *work = z52_staging_pool_ptr();
     uint32_t pre_len = 0u;
     z52_asset_file_meta_t pre_meta;
 
@@ -809,14 +808,14 @@ int z52_shutter_sound_pick_slot(uint32_t mode) {
         &k_shutter_asset_spec, drive, cur_gen, mode, NULL,
         work, Z52_SHUTTER_WORK_BYTES, &pre_len, &pre_meta);
     if (rrc != Z52_ASSET_OK) {
-        z52_lut_scratch_unlock();
+        z52_staging_release(Z52_STAGE_OWNER_SHUTTER);
         ram->last_select_err = rrc;
         return Z52_COMMIT_ERR_REJECTED;
     }
     if (ram->wav_slots[widx].full_crc32 != 0u &&
         (pre_meta.full_crc32 != ram->wav_slots[widx].full_crc32 ||
          pre_meta.file_size != ram->wav_slots[widx].file_size)) {
-        z52_lut_scratch_unlock();
+        z52_staging_release(Z52_STAGE_OWNER_SHUTTER);
         ram->rescan_req      = 1u;
         ram->last_select_err = Z52_ASSET_ERR_SLOT_CHANGED;
         return Z52_COMMIT_ERR_REJECTED;
@@ -825,7 +824,7 @@ int z52_shutter_sound_pick_slot(uint32_t mode) {
     if (z52_zsm_validate_and_decode(work, pre_len, NULL, &pre_pcm_bytes) != Z52_ASSET_OK ||
         pre_pcm_bytes < 4u || pre_pcm_bytes > Z52_SHUTTER_PCM_BUF_BYTES ||
         (pre_pcm_bytes & 3u) != 0u) {
-        z52_lut_scratch_unlock();
+        z52_staging_release(Z52_STAGE_OWNER_SHUTTER);
         ram->last_select_err = Z52_ASSET_ERR_FORMAT;
         return Z52_COMMIT_ERR_REJECTED;
     }
@@ -840,7 +839,7 @@ int z52_shutter_sound_pick_slot(uint32_t mode) {
         drive, cur_gen, mode, ram->snor_witness, NULL,
         work, Z52_SHUTTER_WORK_BYTES, &new_witness, &meta, &rec);
     if (crc != Z52_ASSET_SEL_OK && crc != Z52_ASSET_SEL_PENDING_CFG) {
-        z52_lut_scratch_unlock();
+        z52_staging_release(Z52_STAGE_OWNER_SHUTTER);
         ram->last_select_err = crc;
         return Z52_COMMIT_ERR_REJECTED;
     }
@@ -849,7 +848,7 @@ int z52_shutter_sound_pick_slot(uint32_t mode) {
         z52_zsm_validate_and_decode(work, meta.file_size, NULL, &pcm_bytes) != Z52_ASSET_OK ||
         pcm_bytes < 4u || pcm_bytes > Z52_SHUTTER_PCM_BUF_BYTES ||
         (pcm_bytes & 3u) != 0u) {
-        z52_lut_scratch_unlock();
+        z52_staging_release(Z52_STAGE_OWNER_SHUTTER);
         ram->rescan_req      = 1u;
         ram->last_select_err = Z52_ASSET_ERR_SLOT_CHANGED;
         return Z52_COMMIT_ERR_REJECTED;
@@ -857,7 +856,7 @@ int z52_shutter_sound_pick_slot(uint32_t mode) {
 
     /* 3. Safe to switch active playback buffer custom_pcm & publish new active identity */
     z52_mem_copy_to_vol(&ram->custom_pcm[0], work + Z52_ZSM_HDR_SIZE, pcm_bytes);
-    z52_lut_scratch_unlock();
+    z52_staging_release(Z52_STAGE_OWNER_SHUTTER);
 
     st->persist_loaded              = 1u;
     st->mode                        = mode;
@@ -1125,11 +1124,11 @@ static int32_t shutter_mgr_import_file(
     volatile z52_shutter_sound_ram_t *ram = z52_shutter_sound_ram();
     z52_shutter_sound_init_if_needed(ram);
 
-    /* Hold core lut_scratch_lock for the ENTIRE WAV decode + two-phase write + verify transaction */
-    if (!z52_lut_scratch_try_lock()) return Z52_ASSET_ERR_BUSY;
+    /* Hold shared staging pool ownership for the ENTIRE WAV decode + two-phase write + verify transaction */
+    if (!z52_staging_try_acquire(Z52_STAGE_OWNER_SHUTTER)) return Z52_ASSET_ERR_BUSY;
 
-    /* Isolated 96 KiB Z52_RAM_SHUTTER_WORK_VA workspace: NEVER touches active custom_pcm or applied_mode! */
-    uint8_t *work = z52_shutter_work_buf();
+    /* Shared Z52_SD_STAGING_VA workspace (128 KiB slice): NEVER touches active custom_pcm or applied_mode! */
+    uint8_t *work = z52_staging_pool_ptr();
     z52_asset_file_meta_t meta;
     int32_t rc = z52_asset_exec_import_replace(
         z52_asset_svc_global(), &k_shutter_asset_spec,
@@ -1148,7 +1147,7 @@ static int32_t shutter_mgr_import_file(
             z52_mem_wmb();
         }
     }
-    z52_lut_scratch_unlock();
+    z52_staging_release(Z52_STAGE_OWNER_SHUTTER);
     return rc;
 }
 
