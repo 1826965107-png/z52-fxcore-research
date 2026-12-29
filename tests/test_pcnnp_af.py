@@ -69,8 +69,8 @@ class TestPcnnpAfFeature(unittest.TestCase):
         self.assertEqual(items[0].title, Text("AI识别增强", "AI Subject AF"))
         widget = items[0].widget
         self.assertIsInstance(widget, PanelWidget)
-        self.assertEqual(len(widget.rows), 2)
-        sens_row, model_row = widget.rows
+        self.assertEqual(len(widget.rows), 4)
+        sens_row, model_row, all_slots_row, restore_all = widget.rows
         self.assertEqual(sens_row.id, "sensitivity")
         self.assertEqual(sens_row.kind, "stepper")
         self.assertEqual(
@@ -86,20 +86,43 @@ class TestPcnnpAfFeature(unittest.TestCase):
         self.assertEqual(model_row.sub_page, "pcnnp_af_model")
         self.assertIsNone(model_row.sub_page_sym)
         self.assertEqual(model_row.value_label_fn, "z52_pcnnp_model_row_value")
+        self.assertEqual(all_slots_row.id, "all_slots")
+        self.assertEqual(all_slots_row.kind, "subpage")
+        self.assertEqual(all_slots_row.sub_page, "pcnnp_af_slots")
+        self.assertEqual(all_slots_row.value_label_fn, "z52_pcnnp_slots_summary")
+        self.assertEqual(restore_all.id, "restore_all")
+        self.assertEqual(restore_all.kind, "action")
+        self.assertEqual(restore_all.visible_if_fn, "z52_pcnnp_has_live")
+        self.assertEqual(restore_all.action_fn, "z52_pcnnp_restore_all_action")
         self.assertEqual(len(widget.short_options), 4)
         self.assertEqual(widget.get_short_label_fn, "z52_pcnnp_short_label")
 
-        self.assertEqual(len(items[0].subpages), 1)
-        sp = items[0].subpages[0]
+        self.assertEqual(len(items[0].subpages), 3)
+        sp, sp_slots, sp_err = items[0].subpages
         self.assertIsInstance(sp, SubPageSpec)
         self.assertEqual(sp.id, "pcnnp_af_model")
-        self.assertEqual(sp.title, Text("SD模型", "SD Model"))
+        self.assertEqual(sp.title, Text("加载SD模型", "Load SD Model"))
         self.assertTrue(sp.uses_ui_pool)
         self.assertIsInstance(sp.widget, FilePickerWidget)
         self.assertEqual(sp.widget.root_dir, "IMPORT\\PCNNP")
-        self.assertEqual(sp.widget.extensions, (".pcn",))
-        self.assertEqual(sp.widget.fixed_first_item, Text("内置默认", "Stock (ROM)"))
+        self.assertEqual(sp.widget.extensions, (".pcn", ".bin"))
+        self.assertIsNone(sp.widget.fixed_first_item)
         self.assertEqual(sp.widget.on_pick_fn, "z52_pcnnp_model_on_pick")
+        self.assertEqual(sp.widget.next_page, "pcnnp_af_err")
+
+        self.assertIsInstance(sp_slots, SubPageSpec)
+        self.assertEqual(sp_slots.id, "pcnnp_af_slots")
+        self.assertEqual(sp_slots.title, Text("模型槽位", "Model Slots"))
+        self.assertTrue(sp_slots.uses_ui_pool)
+        self.assertIsInstance(sp_slots.widget, PanelWidget)
+        self.assertEqual(len(sp_slots.widget.rows), 10)
+        self.assertEqual(sp_slots.widget.rows[9].label, Text("S09:飞机(754)", "S09 Plane (754)"))
+        self.assertEqual(sp_slots.widget.rows[9].is_disabled_fn, "z52_pcnnp_slot_is_stock_9")
+
+        self.assertIsInstance(sp_err, SubPageSpec)
+        self.assertEqual(sp_err.id, "pcnnp_af_err")
+        self.assertEqual(sp_err.widget_kind, "info_viewer")
+        self.assertEqual(sp_err.widget.get_text_fn, "z52_pcnnp_error_detail")
 
         specs = feat.hooks()
         self.assertEqual(len(specs), 39)
@@ -142,7 +165,7 @@ class TestPcnnpAfFeature(unittest.TestCase):
                 self.assertNotIn("asset_svc", plan.ram_slots_dict)
                 self.assertNotIn("card_cfg", plan.ram_slots_dict)
                 self.assertEqual(len(plan.menus), 1)
-                self.assertEqual(plan.menus[0].max_depth, 2)
+                self.assertEqual(plan.menus[0].max_depth, 3)
                 self.assertIn("file_picker", plan.menus[0].reachable_kinds)
                 self.assertNotIn("asset_manager", plan.menus[0].reachable_kinds)
 
@@ -590,6 +613,23 @@ int main(void) {
     /* Unknown non-zero tag rejected even if raw slot < 10 */
     build_z8m1_hdr(zh, 4u, PAYLOAD, 0xEEDC884Bu, 999u);
     assert(z52_pcnnp_detect_z8m1_slot(zh, 64u, &det_slot) == 0);
+    /* Z8 Bird 744 Z8M1 container routing: raw_slot=0, tag=1..99, payload=0x178E2E, hdr_end=0xB0 -> Slot 8 */
+    build_z8m1_hdr(zh, 0u, FW_PCNNP_Z8_BIRD744_PAYLOAD, 0x12345678u, 4u);
+    put32(zh + 0x1Cu, FW_PCNNP_Z8_BIRD744_HDR_END);
+    assert(z52_pcnnp_detect_z8m1_slot(zh, 64u, &det_slot) == 1 && det_slot == 8u);
+    /* Negative Bird 744 routing checks: tag>=100, raw_slot!=0, wrong payload, wrong hdr_end */
+    build_z8m1_hdr(zh, 0u, FW_PCNNP_Z8_BIRD744_PAYLOAD, 0x12345678u, 100u);
+    put32(zh + 0x1Cu, FW_PCNNP_Z8_BIRD744_HDR_END);
+    assert(z52_pcnnp_detect_z8m1_slot(zh, 64u, &det_slot) == 0);
+    build_z8m1_hdr(zh, 1u, FW_PCNNP_Z8_BIRD744_PAYLOAD, 0x12345678u, 4u);
+    put32(zh + 0x1Cu, FW_PCNNP_Z8_BIRD744_HDR_END);
+    assert(z52_pcnnp_detect_z8m1_slot(zh, 64u, &det_slot) == 0);
+    build_z8m1_hdr(zh, 0u, PAYLOAD, 0x12345678u, 4u);
+    put32(zh + 0x1Cu, FW_PCNNP_Z8_BIRD744_HDR_END);
+    assert(z52_pcnnp_detect_z8m1_slot(zh, 64u, &det_slot) == 0);
+    build_z8m1_hdr(zh, 0u, FW_PCNNP_Z8_BIRD744_PAYLOAD, 0x12345678u, 4u);
+    put32(zh + 0x1Cu, 0x90u);
+    assert(z52_pcnnp_detect_z8m1_slot(zh, 64u, &det_slot) == 0);
     /* Legacy tag==0 falls back to raw slot +0x08 */
     build_z8m1_hdr(zh, 2u, PAYLOAD, 0xEEDC884Bu, 0u);
     assert(z52_pcnnp_detect_z8m1_slot(zh, 64u, &det_slot) == 1 && det_slot == 2u);
@@ -599,6 +639,8 @@ int main(void) {
 
     assert(z52_pcnnp_parse_filename_slot("SLOT00.PCN") == 0);
     assert(z52_pcnnp_parse_filename_slot("slot09.pcn") == 9);
+    assert(z52_pcnnp_parse_filename_slot("SLOT09.BIN") == 9);
+    assert(z52_pcnnp_parse_filename_slot("SUB\\slot08.bin") == 8);
     assert(z52_pcnnp_parse_filename_slot("SUB\\SLOT09.PCN") == 9);
     assert(z52_pcnnp_parse_filename_slot("SUB/NESTED/slot03.pcn") == 3);
     assert(z52_pcnnp_parse_filename_slot("FURSUIT_V33C.PCN") == -1);
@@ -845,6 +887,8 @@ extern uint32_t g_loader_step_word;
 #define FW_PCNNP_MAGIC_HI            0x00000050u
 #define FW_PCNNP_HDR_SIZE            0x48u
 #define FW_PCNNP_VERSION             0x0201u
+#define FW_PCNNP_Z8_BIRD744_PAYLOAD  0x178E2Eu
+#define FW_PCNNP_Z8_BIRD744_HDR_END  0xB0u
 #define FW_PCNNP_SLOT_COUNT          10u
 #define FW_PCNNP_TABLE_STRIDE        24u
 #define FW_PCNNP_TABLE_VA            ((uint64_t)(uintptr_t)g_pcnnp_table_buf)
@@ -1193,7 +1237,8 @@ static void init_stock_rom_and_models(void) {
     g_vfiles[2] = (mock_vfile_t){ "A:\\IMPORT\\PCNNP\\FAT32\\SHORT~1.PCN", g_z8m1_file, MOCK_Z8M1_SIZE };
     g_vfiles[3] = (mock_vfile_t){ "B:\\IMPORT\\PCNNP\\CARD_B.PCN", g_z8m1_file, MOCK_Z8M1_SIZE };
     g_vfiles[4] = (mock_vfile_t){ "A:\\IMPORT\\PCNNP\\V33\\BAD_FP16.PCN", g_bad_fp16_z8m1, MOCK_Z8M1_SIZE };
-    g_vfile_count = 5u;
+    g_vfiles[5] = (mock_vfile_t){ "A:\\IMPORT\\PCNNP\\V33\\BAD_FP16.BIN", g_bad_fp16_z8m1, MOCK_Z8M1_SIZE };
+    g_vfile_count = 6u;
 }
 
 /* ---- Virtual browse_io for FilePickerWidget tests ---- */
@@ -1231,7 +1276,10 @@ static int32_t bio_enum(
     if (d == 'A' && strcmp(rel, "IMPORT\\PCNNP\\V33") == 0) {
         z52_browse_raw_entry_t f1 = { "FURSUIT_V33C.PCN", "FURSUIT.PCN", MOCK_Z8M1_SIZE, 0u, 0u, 1u, 0u };
         z52_browse_raw_entry_t f2 = { "SLOT09.PCN", "SLOT09.PCN", MOCK_TOTAL, 0u, 0u, 1u, 0u };
-        emit(ectx, &f1); emit(ectx, &f2);
+        z52_browse_raw_entry_t f3 = { "BAD_FP16.BIN", "BADFP16.BIN", MOCK_Z8M1_SIZE, 0u, 0u, 1u, 0u };
+        z52_browse_raw_entry_t f4 = { "notes.txt", "NOTES.TXT", 16u, 0u, 0u, 1u, 0u };
+        z52_browse_raw_entry_t f5 = { "._apple.bin", "._APPLE.BIN", 16u, 0u, 0u, 1u, 0u };
+        emit(ectx, &f1); emit(ectx, &f2); emit(ectx, &f3); emit(ectx, &f4); emit(ectx, &f5);
         return Z52_ASSET_OK;
     }
     if (d == 'A' && strcmp(rel, "IMPORT\\PCNNP\\FAT32") == 0) {
@@ -1337,12 +1385,25 @@ int main(void) {
     assert(z52_ui_mem_init(mem, g_pool_raw, 32768u, 16384u, 16384u) == Z52_UI_MEM_OK);
     z52_view_stack_t *vs = z52_ui_view_stack();
 
+    static const z52_widget_info_viewer_t k_pcnnp_err_cfg = {
+        .title        = {"模型加载失败", "Model Load Failed"},
+        .body_zh      = NULL,
+        .body_en      = NULL,
+        .get_text     = z52_pcnnp_error_detail,
+        .max_line_px  = 980u,
+        .max_line_u16 = 38u,
+    };
+    static const z52_page_binding_t k_pcnnp_err_bind = {
+        &k_z52_widget_info_viewer_page.base, &k_pcnnp_err_cfg, 1u, 102u, Z52_NAV_STAY,
+        Z52_BIND_F_USES_UI_POOL, 0u
+    };
     static const z52_widget_file_picker_t k_pcnnp_fp = {
-        .title            = {"SD模型", "SD Model"},
+        .title            = {"加载SD模型", "Load SD Model"},
         .dir              = "IMPORT\\PCNNP",
-        .ext_filter       = ".pcn",
+        .ext_filter       = ".pcn;.bin",
         .fixed_first_item = {"内置默认", "Stock (ROM)"},
         .on_file_picked   = z52_pcnnp_model_on_pick,
+        .next_binding     = &k_pcnnp_err_bind,
         .browse_io        = &k_bio,
     };
     static const z52_page_binding_t k_pcnnp_fp_bind = {
@@ -1366,7 +1427,10 @@ int main(void) {
     vs->frames[0].row = 2u; /* Enter V33/ */
     assert(send_evt(vs, Z52_FW_EVT_OK, g_gen_a) == Z52_VIEW_EVT_CONSUMED);
     assert(vs->depth == 1u);
-    vs->frames[0].row = 1u; /* Row 0 = "..", Row 1 = FURSUIT_V33C.PCN */
+    /* Multi-extension ".pcn;.bin": Row 0="..", Row 1=BAD_FP16.BIN, Row 2=FURSUIT_V33C.PCN, Row 3=SLOT09.PCN (.txt & ._apple.bin filtered out!) */
+    assert(z52_widget_build_top_snapshot(vs, FW_LANG_EN, &snap));
+    assert(snap.row_count == 4u);
+    vs->frames[0].row = 2u; /* FURSUIT_V33C.PCN */
     assert(send_evt(vs, Z52_FW_EVT_OK, g_gen_a) == Z52_VIEW_EVT_CLOSED);
     assert(vs->depth == 0u && z52_ui_mem_page_used(mem) == 0u);
 
@@ -1380,22 +1444,45 @@ int main(void) {
     assert(memcmp(g_nc_slot9 + MOCK_HDR_END, g_z8m1_file + Z52_PCNNP_Z8M1_HEADER_SIZE, MOCK_PAYLOAD) == 0);
     assert(z52_staging_owner_load() == Z52_STAGE_OWNER_NONE);
     assert(strcmp(g_last_opened_path, "A:\\IMPORT\\PCNNP\\V33\\FURSUIT_V33C.PCN") == 0);
-    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "FURSUIT_V33C (LIVE)") == 0);
-    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_ZH, vbuf, sizeof(vbuf)), "FURSUIT_V33C(已生效)") == 0);
+    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "") == 0);
+    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_ZH, vbuf, sizeof(vbuf)), "") == 0);
 
-    /* 2b. Navigate root -> V33/ -> pick SLOT09.PCN (stock raw match restores NC DRAM to ROM) */
+    /* 2b. Overwrite confirmation when target slot is ALREADY live:
+     * (1) Picking BAD_FP16.BIN while Slot 9 is live -> confirm -> YES pushes pcnnp_af_err InfoViewer via Z52_NAV_PUSH (0 recursive_blocks)!
+     * (2) Picking SLOT09.PCN -> cancel (BACK) leaves Slot 9 live; confirm (OK) replaces Slot 9 with stock ROM! */
     z52_view_stack_init(vs, 0u, '\0', 0u, FW_LANG_ZH);
     z52_view_stack_attach_mem(vs, mem);
     assert(z52_view_push(vs, &k_pcnnp_fp_bind, 0u) == Z52_VIEW_OK);
     vs->frames[0].row = 2u; /* V33/ */
     assert(send_evt(vs, Z52_FW_EVT_OK, g_gen_a) == Z52_VIEW_EVT_CONSUMED);
-    vs->frames[0].row = 2u; /* SLOT09.PCN */
+    vs->frames[0].row = 1u; /* BAD_FP16.BIN (valid Z8M1 header targeting live Slot 9 -> triggers confirm!) */
+    assert(send_evt(vs, Z52_FW_EVT_OK, g_gen_a) == Z52_VIEW_EVT_CONSUMED);
+    assert(vs->edit.mode == Z52_VIEW_EDIT_CONFIRM);
+    assert(send_evt(vs, Z52_FW_EVT_OK, g_gen_a) == Z52_VIEW_EVT_CONSUMED);
+    assert(vs->recursive_blocks == 0u && vs->depth == 2u);
+    assert((const z52_page_binding_t *)(uintptr_t)vs->frames[1].binding_va == &k_pcnnp_err_bind);
+    assert(st->last_error == Z52_PCNNP_ERR_FP16_INVALID && st->ipu.live_mask == (1u << 9u));
+    /* BACK pops InfoViewer cleanly back to FilePickerWidget at depth 1 */
+    assert(send_evt(vs, Z52_FW_EVT_BACK, g_gen_a) == Z52_VIEW_EVT_CONSUMED);
+    assert(vs->depth == 1u && (const z52_page_binding_t *)(uintptr_t)vs->frames[0].binding_va == &k_pcnnp_fp_bind);
+    /* P1 #4 regression: overwrite probe STILL works even when selected_rel_path[0] == '\0'! */
+    z52_pcnnp_ram()->selected_rel_path[0] = '\0';
+    vs->frames[0].row = 3u; /* SLOT09.PCN (targets live Slot 9 -> triggers overwrite confirm!) */
+    assert(send_evt(vs, Z52_FW_EVT_OK, g_gen_a) == Z52_VIEW_EVT_CONSUMED);
+    assert(vs->edit.mode == Z52_VIEW_EDIT_CONFIRM);
+    assert(st->ipu.live_mask == (1u << 9u)); /* Still live before user confirms */
+    /* Cancel confirm with BACK -> stays on FilePicker, zero overwrite */
+    assert(send_evt(vs, Z52_FW_EVT_BACK, g_gen_a) == Z52_VIEW_EVT_CONSUMED);
+    assert(vs->edit.mode == Z52_VIEW_EDIT_NONE && st->ipu.live_mask == (1u << 9u));
+    /* Pick again and confirm with OK -> executes overwrite & closes */
+    assert(send_evt(vs, Z52_FW_EVT_OK, g_gen_a) == Z52_VIEW_EVT_CONSUMED);
+    assert(vs->edit.mode == Z52_VIEW_EDIT_CONFIRM);
     assert(send_evt(vs, Z52_FW_EVT_OK, g_gen_a) == Z52_VIEW_EVT_CLOSED);
     assert(st->last_error == Z52_PCNNP_ERR_OK);
     assert(st->sd_stock_mask == (1u << 9u));
     assert(st->ipu.live_mask == 0u);
     assert(memcmp(g_nc_slot9 + MOCK_HDR_END, g_stock_rom_slot9 + MOCK_HDR_END, MOCK_PAYLOAD) == 0);
-    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_ZH, vbuf, sizeof(vbuf)), "SLOT09(内置)") == 0);
+    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_ZH, vbuf, sizeof(vbuf)), "S09(同内置)") == 0);
 
     /* 2c. FAT32 8.3 SFN fallback when LFN stat fails on same locked volume */
     z52_view_stack_init(vs, 0u, '\0', 0u, FW_LANG_EN);
@@ -1420,8 +1507,8 @@ int main(void) {
     assert(st->ipu.live_mask == 0u && st->ipu.rollback_count == rb_before + 1u);
     assert(memcmp(g_nc_slot9 + MOCK_HDR_END, g_stock_rom_slot9 + MOCK_HDR_END, MOCK_PAYLOAD) == 0);
     assert(z52_pcnnp_ram()->selected_rel_path[0] == '\0');
-    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "Stock") == 0);
-    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_ZH, vbuf, sizeof(vbuf)), "内置默认") == 0);
+    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "") == 0);
+    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_ZH, vbuf, sizeof(vbuf)), "") == 0);
 
     /* 3. Recording gate: FilePicker does 0 SD enum & on_pick rejects without spawning worker */
     g_rec_active_word = 2u;
@@ -1536,7 +1623,7 @@ int main(void) {
     /* QSD2 generation bump immediately invalidates previously verified state */
     strcpy(q_ref.rel_path, "SUB\\SLOT09.PCN");
     strcpy(q_ref.display_name, "SLOT09.PCN");
-    (void)z52_pcnnp_model_on_pick(1u, &q_ref, NULL);
+    (void)z52_pcnnp_model_on_pick(1u, &q_ref, Z52_FP_PICK_CONFIRMED);
     assert(st->last_error == Z52_PCNNP_ERR_OK && st->sd_stock_mask == (1u << 9u));
     g_gen_q += 2u;
     assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "Card Changed") == 0);
@@ -1571,7 +1658,11 @@ int main(void) {
     assert(st->mode == Z52_PCNNP_MODE_HIGH_SENS && st->applied_mode == Z52_PCNNP_MODE_HIGH_SENS);
     assert(st->xm6_foreign == 0u && st->xm6_backup_ready == 1u);
     assert(st->sd_finished == 0u && z52_pcnnp_ram()->selected_rel_path[0] == '\0');
-    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "Stock") == 0);
+    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "") == 0);
+    assert(strcmp(z52_pcnnp_slots_summary(FW_LANG_EN, vbuf, sizeof(vbuf)), "All ROM") == 0);
+    assert(z52_pcnnp_has_live() == 0u);
+    assert(z52_pcnnp_slot_is_stock_9() == 1u);
+    assert(strcmp(z52_pcnnp_slot_value_9(FW_LANG_EN, vbuf, sizeof(vbuf)), "ROM") == 0);
 
     /* Post-wakeup pick on new mount_gen succeeds cleanly */
     g_gen_a = 5u;
@@ -1579,10 +1670,20 @@ int main(void) {
     (void)z52_pcnnp_model_on_pick(1u, &valid_ref, NULL);
     assert(st->last_error == Z52_PCNNP_ERR_OK && st->sd_crc_mask == (1u << 9u));
     assert(st->ipu.live_mask == (1u << 9u));
+    assert(z52_pcnnp_has_live() == 1u && z52_pcnnp_slot_is_stock_9() == 0u);
+    assert(strcmp(z52_pcnnp_slot_value_9(FW_LANG_EN, vbuf, sizeof(vbuf)), "FURSUIT_V33C") == 0);
+    assert(strcmp(z52_pcnnp_slots_summary(FW_LANG_EN, vbuf, sizeof(vbuf)), "1/10 Custom") == 0);
+    assert(strcmp(z52_pcnnp_restore_all_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "1 slot") == 0);
+    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "") == 0);
+    assert(strcmp(z52_pcnnp_short_label(Z52_PCNNP_MODE_HIGH_SENS), "HI+1") == 0);
     uint32_t commits_after_load = st->ipu.commit_count;
 
-    /* 8. Fast open-gate No-op: re-picking identical live model skips NC write */
-    (void)z52_pcnnp_model_on_pick(1u, &valid_ref, NULL);
+    /* 8. Overwrite confirm triggered when picking live slot; confirmed pick hits fast No-op */
+    z52_view_result_t ow = z52_pcnnp_model_on_pick(1u, &valid_ref, NULL);
+    assert(ow.op == Z52_VIEW_RES_BEGIN_CONFIRM && ow.param == 9u);
+    assert(strcmp(z52_ui_confirm_get_prompt(), "Overwrite S09 model?") == 0);
+    z52_view_result_t ow_ok = z52_pcnnp_model_on_pick(1u, &valid_ref, Z52_FP_PICK_CONFIRMED);
+    assert(ow_ok.op == Z52_VIEW_RES_POP);
     assert(st->last_error == Z52_PCNNP_ERR_OK && st->ipu.commit_count == commits_after_load);
 
     /* 9. Conservative hot-eject auto-rollback + reinsert (NO auto-reload) + explicit re-pick WITHOUT reboot */
@@ -1605,7 +1706,7 @@ int main(void) {
     assert(vs->bound_drive == 'A' && vs->bound_mount_gen == 7u);
     vs->frames[0].row = 2u; /* V33/ */
     assert(send_evt(vs, Z52_FW_EVT_OK, g_gen_a) == Z52_VIEW_EVT_CONSUMED);
-    vs->frames[0].row = 1u; /* FURSUIT_V33C.PCN */
+    vs->frames[0].row = 2u; /* FURSUIT_V33C.PCN */
     assert(send_evt(vs, Z52_FW_EVT_OK, g_gen_a) == Z52_VIEW_EVT_CLOSED);
     assert(st->last_error == Z52_PCNNP_ERR_OK && st->ipu.live_mask == (1u << 9u));
     assert(st->sd_drive == 'A' && st->sd_mount_gen == 7u);
@@ -1620,14 +1721,18 @@ int main(void) {
     assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "Stage Busy") == 0);
     z52_staging_release(Z52_STAGE_OWNER_PTP_FS);
 
-    /* 11. Bad FP16 candidate (valid CRC, contains NaN) rejected before closing IPU gate */
+    /* 11. Bad FP16 candidate (valid CRC, contains NaN) pushes error detail popup before closing IPU gate */
     z52_file_ref_t fp16_ref = valid_ref;
     strcpy(fp16_ref.rel_path, "V33\\BAD_FP16.PCN");
     strcpy(fp16_ref.display_name, "BAD_FP16.PCN");
-    (void)z52_pcnnp_model_on_pick(1u, &fp16_ref, NULL);
+    z52_view_result_t err_res = z52_pcnnp_model_on_pick(1u, &fp16_ref, NULL);
+    assert(err_res.op == Z52_VIEW_RES_PUSH);
     assert(st->last_error == Z52_PCNNP_ERR_FP16_INVALID && st->ipu.live_mask == 0u);
     assert(st->ipu.last_fail_offset == 20u);
-    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "BAD_FP16 (FP16)") == 0);
+    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "S09 (FP16)") == 0);
+    char ebuf[256];
+    const char *ed = z52_pcnnp_error_detail(FW_LANG_EN, ebuf, sizeof(ebuf));
+    assert(strstr(ed, "BAD_FP16.PCN") != NULL && strstr(ed, "Invalid FP16") != NULL);
 
     /* 12. IPU admission hooks (Slots 80..85): ready_acq/probe, take, post, submit, complete */
     uint64_t r[8] = {0};
@@ -1704,15 +1809,46 @@ int main(void) {
     z52_pcnnp_tick();
     assert(st->ipu.fault_isolated == 0u && st->ipu.live_mask == (1u << 9u));
 
-    /* 14e. P2-1: Multi-slot UI check — Stock slot 0 while Slot 9 is live MUST NOT show (LIVE) */
+    /* 14e. P2-1 + Plan B: Multi-slot UI check & single-slot rollback leaves other live slots intact */
     st->sd_slot = 0u;
     st->sd_stock_mask = 1u;
     strcpy(z52_pcnnp_ram()->selected_name, "SLOT00.PCN");
-    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "SLOT00 (Stock)") == 0);
+    assert(strcmp(z52_pcnnp_model_row_value(FW_LANG_EN, vbuf, sizeof(vbuf)), "S00 (Stock)") == 0);
+    assert(z52_pcnnp_slot_is_stock_9() == 0u);
+    assert(strcmp(z52_pcnnp_slot_value_9(FW_LANG_EN, vbuf, sizeof(vbuf)), "FURSUIT_V33C") == 0);
+    /* Simulate a second live slot on Card B (Slot 2) coexisting with Slot 9 on Card A */
+    g_gen_b = 3u;
+    strcpy(z52_pcnnp_ram()->slot_name[2], "CUSTOM_S02");
+    z52_pcnnp_ram()->slot_vol[2] = z52_pcnnp_pack_vol('B', 3u);
+    st->ipu.live_mask |= (1u << 2u);
+    assert(strcmp(z52_pcnnp_slots_summary(FW_LANG_EN, vbuf, sizeof(vbuf)), "2/10 Custom") == 0);
+    assert(strcmp(z52_pcnnp_short_label(Z52_PCNNP_MODE_STOCK), "STD+2") == 0);
+    /* Per-slot hot-eject test: ejecting Card A rolls back ONLY Slot 9, leaving Card B Slot 2 live! */
+    uint32_t saved_gen_a = g_gen_a;
+    g_gen_a = saved_gen_a + 1u;
+    z52_pcnnp_tick();
+    assert((z52_pcnnp_ram()->rollback_slot_mask & (1u << 9u)) != 0u);
+    assert((z52_pcnnp_ram()->rollback_slot_mask & (1u << 2u)) == 0u);
+    z52_pcnnp_scan_pending();
+    assert(st->ipu.live_mask == (1u << 2u));
+    assert(z52_pcnnp_slot_is_stock_9() == 1u && z52_pcnnp_slot_is_stock_2() == 0u);
+    assert(strcmp(z52_pcnnp_slot_value_2(FW_LANG_EN, vbuf, sizeof(vbuf)), "CUSTOM_S02") == 0);
+    assert(strcmp(z52_pcnnp_slot_value_9(FW_LANG_EN, vbuf, sizeof(vbuf)), "ROM") == 0);
+    g_gen_a = saved_gen_a;
+    /* Re-load Slot 9 on Card A, then verify manual single-slot restore of Slot 9 preserves Slot 2 */
+    (void)z52_pcnnp_model_on_pick(1u, &valid_ref, NULL);
+    assert(st->ipu.live_mask == ((1u << 9u) | (1u << 2u)));
     st->sd_slot = 9u;
-    /* Restore stock before next scenarios */
-    (void)z52_pcnnp_model_on_pick(0u, NULL, NULL);
-    assert(st->ipu.live_mask == 0u);
+    assert(z52_pcnnp_slot_restore_9() == Z52_COMMIT_OK);
+    assert(st->ipu.live_mask == (1u << 2u));
+    assert(z52_pcnnp_slot_is_stock_9() == 1u && z52_pcnnp_slot_is_stock_2() == 0u);
+    assert(strcmp(z52_pcnnp_slot_value_2(FW_LANG_EN, vbuf, sizeof(vbuf)), "CUSTOM_S02") == 0);
+    assert(strcmp(z52_pcnnp_slot_value_9(FW_LANG_EN, vbuf, sizeof(vbuf)), "ROM") == 0);
+    /* Clean up synthetic Slot 2 bit before next scenarios */
+    st->ipu.live_mask = 0u;
+    z52_pcnnp_ram()->slot_name[2][0] = '\0';
+    z52_pcnnp_ram()->slot_vol[2] = 0ULL;
+    g_gen_b = 1u;
 
     /* 14f. P1-2: Cancellation mid-write rolls back cleanly (never leaves cancelled weights live) */
     g_host_sd_req_ptr = &st->sd_request;
@@ -1792,6 +1928,7 @@ int main(void) {
                     ROOT / "runtime" / "ui" / "z52_widgets.c",
                     ROOT / "runtime" / "ui" / "widgets" / "confirm.c",
                     ROOT / "runtime" / "ui" / "widgets" / "file_picker.c",
+                    ROOT / "runtime" / "ui" / "widgets" / "info_viewer.c",
                     ROOT / "runtime" / "ui" / "z52_ui_kit.c",
                     FEAT_DIR / "pcnnp_validate.c",
                     FEAT_DIR / "pcnnp_ipu_gate.c",

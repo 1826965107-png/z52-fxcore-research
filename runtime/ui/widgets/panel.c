@@ -540,6 +540,9 @@ static const char *panel_format_row_value(
     if (rd->kind == Z52_PANEL_ROW_ACTION) {
         if (rd->is_busy && rd->is_busy()) {
             z52_ui_strlcpy(buf, z52_ui_tr(&k_str_panel_hint_busy, lang), cap);
+        } else if (rd->get_value_label) {
+            const char *vl = rd->get_value_label(lang, buf, cap);
+            if (vl && vl != buf) z52_ui_strlcpy(buf, vl, cap);
         }
         return buf;
     }
@@ -749,6 +752,27 @@ const char *z52_widget_panel_parent_value(const void *cfg, uint32_t lang, char *
     return "";
 }
 
+static uint32_t panel_on_refresh(
+    const z52_view_frame_t *frame, uint32_t dirty_mask, const void *cfg) {
+    const z52_widget_panel_t *w = (const z52_widget_panel_t *)cfg;
+    if (!frame || !w) return dirty_mask;
+    uint32_t vis_cnt = panel_visible_count(w);
+    uint16_t cur = frame->row;
+    if (vis_cnt == 0u) {
+        cur = 0u;
+    } else if (cur >= vis_cnt) {
+        cur = (uint16_t)(vis_cnt - 1u);
+    }
+    if (vis_cnt != frame->item_count || cur != frame->row) {
+        uint32_t abs_idx = 0u;
+        const z52_panel_row_desc_t *rd = panel_map_visible_row(w, cur, &abs_idx);
+        uint32_t sid = rd ? row_stable_id(rd, abs_idx) : 0u;
+        z52_view_frame_set_list((z52_view_frame_t *)frame, (uint16_t)vis_cnt, cur, sid, frame->scroll_top);
+        dirty_mask |= Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_ROW;
+    }
+    return dirty_mask;
+}
+
 const z52_widget_page_t k_z52_widget_panel_page = {
     .base = {
         .flags            = Z52_VIEW_PAGE_F_IMMEDIATE,
@@ -757,7 +781,7 @@ const z52_widget_page_t k_z52_widget_panel_page = {
         .on_pause         = NULL,
         .on_resume        = panel_on_resume,
         .on_exit          = NULL,
-        .on_refresh       = NULL,
+        .on_refresh       = panel_on_refresh,
         .on_event         = panel_on_event,
         .on_preview       = panel_on_preview,
         .on_cancel        = panel_on_cancel,

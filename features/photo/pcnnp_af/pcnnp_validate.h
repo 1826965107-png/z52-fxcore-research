@@ -34,7 +34,7 @@
 #define Z52_PCNNP_ERR_FAULT_ISOLATED 21u
 
 #define Z52_PCNNP_HEADER_BYTES       256u
-#define Z52_PCNNP_CHUNK_BYTES        1024u
+#define Z52_PCNNP_CHUNK_BYTES        512u
 #define Z52_PCNNP_STREAM_CHUNK_BYTES 16384u
 
 /* Pure shared inline helpers (avoid duplication between pcnnp_validate.c & pcnnp_af.c). */

@@ -63,16 +63,30 @@ static int fb_strcasecmp_n(const char *a, const char *b, uint32_t n) {
 }
 #endif
 
-static int fb_ends_with_nocase(const char *s, const char *suffix) {
-    if (!suffix || suffix[0] == '\0') return 1;
+static int fb_ends_with_nocase(const char *s, const char *suffix_list) {
+    if (!suffix_list || suffix_list[0] == '\0') return 1;
     if (!s) return 0;
     uint32_t sl = fb_strlen(s);
-    uint32_t xl = fb_strlen(suffix);
-    if (sl < xl) return 0;
-    for (uint32_t i = 0u; i < xl; i++) {
-        if (fb_to_upper(s[sl - xl + i]) != fb_to_upper(suffix[i])) return 0;
+    const char *p = suffix_list;
+    while (*p != '\0') {
+        while (*p == ';') p++;
+        if (*p == '\0') break;
+        const char *q = p;
+        while (*q != '\0' && *q != ';') q++;
+        uint32_t xl = (uint32_t)(q - p);
+        if (xl > 0u && sl >= xl) {
+            int match = 1;
+            for (uint32_t i = 0u; i < xl; i++) {
+                if (fb_to_upper(s[sl - xl + i]) != fb_to_upper(p[i])) {
+                    match = 0;
+                    break;
+                }
+            }
+            if (match) return 1;
+        }
+        p = q;
     }
-    return 1;
+    return 0;
 }
 
 char z52_browse_norm_drive(char drive) {

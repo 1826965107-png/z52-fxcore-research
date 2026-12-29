@@ -11,6 +11,7 @@
 #include "z52_fs.h"
 #include "z52_file_browse.h"
 #include "z52_view_stack.h"
+#include "z52_widgets.h"
 #include "z52_crc32.h"
 #include "z52_rtos.h"
 #include "z52_cam_state.h"
@@ -37,6 +38,8 @@
 #define Z52_PCNNP_ROOT_DIR           "IMPORT\\PCNNP"
 #define Z52_PCNNP_REL_PATH_CAP       Z52_FILE_REF_PATH_MAX
 #define Z52_PCNNP_NAME_CAP           Z52_FILE_REF_NAME_MAX
+#define Z52_PCNNP_SLOT_NAME_CAP      24u
+#define Z52_PCNNP_ALL_SLOTS_MASK     ((1u << FW_PCNNP_SLOT_COUNT) - 1u)
 
 /* IPU gate_word bit encoding & drain parameters. */
 #define Z52_IPU_GATE_CLOSED          (1u << 31)
@@ -74,6 +77,7 @@ typedef struct z52_pcnnp_verified_model {
     uint32_t payload_crc32;
     uint32_t request;          /* Monotonic sd_request for cancellation checks */
     const uint8_t *staged_payload; /* Owned staging pool pointer [0..payload_bytes) */
+    const char *disp_name;     /* Display filename stem source (published before live_mask) */
 } z52_pcnnp_verified_model_t;
 
 /* Phase-2 IPU admission gate, quiesce telemetry & live NPU transaction state. */
@@ -136,12 +140,21 @@ typedef struct z52_pcnnp_af_state {
 typedef struct z52_pcnnp_ram {
     z52_pcnnp_af_state_t state;
     _Alignas(64) uint8_t header[Z52_PCNNP_HEADER_BYTES];
+    _Alignas(64) uint8_t probe_hdr[Z52_PCNNP_HEADER_BYTES];
     _Alignas(64) uint8_t chunk[Z52_PCNNP_CHUNK_BYTES];
     _Alignas(64) uint8_t stack[4096];
     _Alignas(64) char selected_rel_path[Z52_PCNNP_REL_PATH_CAP];
     _Alignas(64) char selected_short_rel[Z52_PCNNP_REL_PATH_CAP];
     _Alignas(64) char selected_name[Z52_PCNNP_NAME_CAP];
+    uint64_t slot_vol[FW_PCNNP_SLOT_COUNT]; /* low32=mount_gen, bits32..39=drive (atomic STLR/LDAR) */
+    char slot_name[FW_PCNNP_SLOT_COUNT][Z52_PCNNP_SLOT_NAME_CAP];
+    uint32_t rollback_slot_mask;
+    char short_label_buf[16];
 } z52_pcnnp_ram_t;
+
+static inline uint64_t z52_pcnnp_pack_vol(char drive, uint32_t mount_gen) {
+    return (((uint64_t)(uint8_t)drive) << 32u) | (uint64_t)mount_gen;
+}
 
 #include "z52_ram_slots.h"
 #if !defined(Z52_RAM_PCNNP_AF_VA) || !defined(Z52_RAM_PCNNP_AF_SIZE)
@@ -193,6 +206,7 @@ void z52_pcnnp_ipu_retire_if_gapped(volatile z52_pcnnp_af_state_t *st);
 
 /* Phase-2 NPU model loading & conservative ROM rollback hooks. */
 uint32_t z52_pcnnp_npu_apply_verified(const z52_pcnnp_verified_model_t *verified);
+uint32_t z52_pcnnp_npu_restore_slots(uint32_t slot_mask);
 uint32_t z52_pcnnp_npu_restore_stock(void);
 
 void z52_pcnnp_init(void);
@@ -201,10 +215,32 @@ uint32_t z52_pcnnp_menu_get(void);
 uint32_t z52_pcnnp_sens_get(void);
 int z52_pcnnp_sens_set(uint32_t step);
 
-/* SD model declarative FilePicker subpage callbacks (PanelWidget row 1). */
+/* SD model declarative FilePicker & Plan-B per-slot UI callbacks. */
 const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap);
 z52_view_result_t z52_pcnnp_model_on_pick(
     uint32_t idx, const z52_file_ref_t *ref, const void *user_ctx);
+const char *z52_pcnnp_error_detail(uint32_t lang, char *buf, uint32_t cap);
+const char *z52_pcnnp_slots_summary(uint32_t lang, char *buf, uint32_t cap);
+uint8_t z52_pcnnp_has_live(void);
+uint8_t z52_pcnnp_is_busy(void);
+const char *z52_pcnnp_restore_all_value(uint32_t lang, char *buf, uint32_t cap);
+int z52_pcnnp_restore_all_action(void);
+
+#define Z52_PCNNP_DECL_SLOT_UI(s) \
+    uint8_t z52_pcnnp_slot_is_stock_##s(void); \
+    const char *z52_pcnnp_slot_value_##s(uint32_t lang, char *buf, uint32_t cap); \
+    int z52_pcnnp_slot_restore_##s(void)
+
+Z52_PCNNP_DECL_SLOT_UI(0);
+Z52_PCNNP_DECL_SLOT_UI(1);
+Z52_PCNNP_DECL_SLOT_UI(2);
+Z52_PCNNP_DECL_SLOT_UI(3);
+Z52_PCNNP_DECL_SLOT_UI(4);
+Z52_PCNNP_DECL_SLOT_UI(5);
+Z52_PCNNP_DECL_SLOT_UI(6);
+Z52_PCNNP_DECL_SLOT_UI(7);
+Z52_PCNNP_DECL_SLOT_UI(8);
+Z52_PCNNP_DECL_SLOT_UI(9);
 
 /* Slots 78..87 hook callbacks. */
 void z52_pcnnp_load_before(uint64_t *regs);

@@ -863,6 +863,14 @@ static int apply_post_commit_nav(
             (void)z52_view_refresh(vs, dirty_mask | Z52_VIEW_DIRTY_STATUS);
             return Z52_VIEW_EVT_CONSUMED;
 
+        case Z52_NAV_PUSH:
+            if (pop_target_binding && z52_view_push(vs, pop_target_binding, 0u) == Z52_VIEW_OK) {
+                (void)z52_view_refresh(vs, dirty_mask | Z52_VIEW_DIRTY_FULL | Z52_VIEW_DIRTY_TITLE);
+                return Z52_VIEW_EVT_CONSUMED;
+            }
+            (void)z52_view_refresh(vs, dirty_mask | Z52_VIEW_DIRTY_STATUS);
+            return Z52_VIEW_EVT_CONSUMED;
+
         case Z52_NAV_CLOSE:
             z52_view_reset(vs, Z52_VIEW_RESET_NORMAL);
             return Z52_VIEW_EVT_CLOSED;

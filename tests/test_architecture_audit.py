@@ -1172,8 +1172,10 @@ int main(void) {{
         self.assertEqual(REGISTRY["shutter_sound"]().menu_items()[0].widget_kind, "panel")
         pcnnp_specs = REGISTRY["pcnnp_af"]().menu_items()
         self.assertEqual([s.id for s in pcnnp_specs], ["pcnnp_af"])
-        self.assertEqual([sp.id for sp in pcnnp_specs[0].subpages], ["pcnnp_af_model"])
+        self.assertEqual([sp.id for sp in pcnnp_specs[0].subpages], ["pcnnp_af_model", "pcnnp_af_slots", "pcnnp_af_err"])
         self.assertEqual(pcnnp_specs[0].subpages[0].widget_kind, "file_picker")
+        self.assertEqual(pcnnp_specs[0].subpages[1].widget_kind, "panel")
+        self.assertEqual(pcnnp_specs[0].subpages[2].widget_kind, "info_viewer")
 
         all_ids = [s.id for cls in REGISTRY.values() for s in cls().menu_items()]
         for removed_id in ("photo_lut_strength", "photo_lut_mgr", "log_lut_mgr", "shutter_sound_mgr"):

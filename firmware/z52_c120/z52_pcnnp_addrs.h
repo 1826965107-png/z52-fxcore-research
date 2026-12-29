@@ -94,6 +94,9 @@ static inline int fw_pcnnp_model_id_to_slot(uint32_t model_id) {
 #define FW_PCNNP_MAGIC_HI           0x00000050u
 #define FW_PCNNP_HDR_SIZE           0x48u
 #define FW_PCNNP_VERSION            0x0201u
+/* Z8 Bird 744 Z8M1 container signature (verified unique to C1.20 Slot 8 / ID 744). */
+#define FW_PCNNP_Z8_BIRD744_PAYLOAD 0x178E2Eu
+#define FW_PCNNP_Z8_BIRD744_HDR_END 0xB0u
 
 /* CEVA-XM6 AI ELF and VA-to-DRAM translation table. */
 #define FW_XM6_ELF_AI_ROM_VA        0x417998E0ULL

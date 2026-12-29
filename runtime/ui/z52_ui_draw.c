@@ -89,9 +89,9 @@ void z52_ui_draw_compute_row_layout(
     if (has_val_col) {
         int32_t val_gap = (ctrl_w == 0) ? 0 : ((ctrl_kind == Z52_UI_CTRL_SUBPAGE) ? 8 : ((rw >= 400) ? 12 : 6));
         int32_t vx1     = cx0 - val_gap;
-        int32_t max_vw  = (ctrl_kind == Z52_UI_CTRL_SUBPAGE || ctrl_w == 0) ? 500 : 220;
+        int32_t max_vw  = (ctrl_kind == Z52_UI_CTRL_SUBPAGE || ctrl_w == 0) ? 500 : 420;
         int32_t vx0     = vx1 - max_vw;
-        int32_t min_vx0 = (int32_t)row_rect->x0 + ((ctrl_kind == Z52_UI_CTRL_SUBPAGE || ctrl_w == 0) ? (rw / 4) : (rw / 3));
+        int32_t min_vx0 = (int32_t)row_rect->x0 + (rw / 4);
         if (vx0 < min_vx0) vx0 = min_vx0;
         if (vx0 < vx1) {
             out->val_rect.x0 = (int16_t)vx0;

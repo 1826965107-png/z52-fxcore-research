@@ -498,6 +498,65 @@ static void reset_gui_fault_for_new_page(void) {
     }
 }
 
+static uint32_t menu_glyph_px(uint32_t cp) {
+    if (cp >= 0x80u) return 36u;
+    if (cp == 'W' || cp == 'M' || cp == 'w' || cp == 'm') return 24u;
+    if (cp >= 'A' && cp <= 'Z') return 22u;
+    if (cp == 'i' || cp == 'l' || cp == 'I' || cp == '1' || cp == ' ') return 12u;
+    if (cp == '(' || cp == ')' || cp == '[' || cp == ']' ||
+        cp == '/' || cp == '.' || cp == ',' || cp == ':' || cp == '-' || cp == 't' || cp == 'f') {
+        return 14u;
+    }
+    return 18u;
+}
+
+static uint32_t estimate_menu_text_px(const char *src) {
+    if (!src) return 0u;
+    uint32_t px = 0u;
+    const char *p = src;
+    while (*p != '\0') {
+        px += menu_glyph_px(z52_ui_utf8_next(&p));
+    }
+    return px;
+}
+
+static void clamp_leaf_value_px(
+    char *dst, uint32_t cap, const char *src, uint32_t max_px, uint32_t max_u16) {
+    if (!dst || cap == 0u) return;
+    if (!src) { dst[0] = '\0'; return; }
+    uint32_t total_px = 0u, total_u16 = 0u;
+    {
+        const char *p = src;
+        while (*p != '\0') {
+            total_px += menu_glyph_px(z52_ui_utf8_next(&p));
+            total_u16++;
+        }
+    }
+    if (total_px <= max_px && total_u16 <= max_u16) {
+        z52_ui_strlcpy(dst, src, cap);
+        return;
+    }
+    const uint32_t ell_px = 39u; /* "..." = 3 * ~13px */
+    uint32_t lim_px  = (max_px > ell_px) ? (max_px - ell_px) : max_px;
+    uint32_t lim_u16 = (max_u16 > 3u) ? (max_u16 - 3u) : max_u16;
+    uint32_t px = 0u, u16 = 0u, out = 0u;
+    const char *p = src;
+    while (*p != '\0') {
+        const char *prev = p;
+        uint32_t cp = z52_ui_utf8_next(&p);
+        uint32_t w = menu_glyph_px(cp);
+        uint32_t blen = (uint32_t)(p - prev);
+        if (px + w > lim_px || u16 + 1u > lim_u16 || out + blen + 4u >= cap) break;
+        for (uint32_t k = 0u; k < blen; k++) dst[out++] = prev[k];
+        px += w;
+        u16++;
+    }
+    if (max_px > ell_px && max_u16 > 3u && out + 3u < cap) {
+        dst[out++] = '.'; dst[out++] = '.'; dst[out++] = '.';
+    }
+    dst[out] = '\0';
+}
+
 static void sync_leaf_layout_and_vg(
     void *window, const z52_menu_entry_t *entry, const z52_ui_view_snapshot_t *snap, uint32_t cursor) {
     if (!window || !entry || !snap) return;
@@ -633,20 +692,30 @@ static void sync_leaf_layout_and_vg(
         void *val_w = fw_row_value(window, entry->opt_item_base + i, FW_MENU_VALUE_WIDGET);
         if (val_w) {
             if (show_val && !z52_vg_rect_is_empty(&lay.val_rect)) {
-                char clamped_val[48];
-                uint32_t max_u;
-                if (has_ctrl && ctrl.kind != Z52_UI_CTRL_SUBPAGE) {
-                    max_u = 12u;
-                } else {
-                    const char *left_lbl = snap->format_row
-                        ? snap->format_row(vs, top, i, lang, r->row_buf, sizeof(r->row_buf), snap->row_cfg)
-                        : "";
-                    uint32_t lbl_u = utf8_display_units(left_lbl);
-                    max_u = (29u > lbl_u + 1u) ? (29u - lbl_u) : 12u;
-                    if (max_u < 12u) max_u = 12u;
-                    if (max_u > 22u) max_u = 22u;
+                /* Dynamically split label vs right-value column from the actual left label pixel width
+                 * so short labels (e.g. "灵敏度") grant full remaining width to the right value instead
+                 * of needlessly truncating with large empty gaps. */
+                const char *left_lbl = snap->format_row
+                    ? snap->format_row(vs, top, i, lang, r->row_buf, sizeof(r->row_buf), snap->row_cfg)
+                    : "";
+                uint32_t lbl_px = estimate_menu_text_px(left_lbl);
+                int32_t vx1 = (int32_t)lay.val_rect.x1;
+                int32_t span = vx1 - (int32_t)row_rect.x0;
+                int32_t min_vw = (span > 240) ? (span / 3) : (span / 2);
+                int32_t max_vx0 = vx1 - min_vw;
+                int32_t min_vx0 = (int32_t)row_rect.x0 + 64;
+                int32_t dyn_vx0 = (int32_t)row_rect.x0 + 14 + (int32_t)lbl_px + 14;
+                if (dyn_vx0 < min_vx0) dyn_vx0 = min_vx0;
+                if (dyn_vx0 > max_vx0) dyn_vx0 = max_vx0;
+                if (dyn_vx0 < vx1) {
+                    lay.val_rect.x0 = (int16_t)dyn_vx0;
+                    lay.label_max_x = (int16_t)(dyn_vx0 - 10);
                 }
-                clamp_leaf_value_utf8(clamped_val, sizeof(clamped_val), val_txt, max_u);
+
+                char clamped_val[64];
+                int32_t avail_px = (int32_t)lay.val_rect.x1 - (int32_t)lay.val_rect.x0 - 6;
+                if (avail_px < 48) avail_px = 48;
+                clamp_leaf_value_px(clamped_val, sizeof(clamped_val), val_txt, (uint32_t)avail_px, 23u);
                 uint32_t vslot = (uint32_t)entry->val_slot_base + i;
                 z52_menu_set_value(clamped_val, vslot);
                 int16_t cur_vr[4] = {0, 0, 0, 0};
@@ -998,11 +1067,14 @@ static void redraw_active_subpage(void *window, const z52_menu_entry_t *entry, c
                        (uint32_t)*(volatile uint16_t *)(w + 0x58);
     uint32_t visible = (snap->row_count <= entry->capacity) ? (uint32_t)snap->row_count : entry->capacity;
     uint32_t cur = (visible > 0u && snap->cursor < visible) ? (uint32_t)snap->cursor : 0u;
-    if (old_row < entry->capacity && (visible == 0u || old_row != cur)) {
+    if (old_row < entry->capacity && (visible == 0u || old_row != cur) &&
+        fw_widget_find(entry->opt_item_base + old_row, w + 0x18) != NULL) {
         fw_menu_highlight(window, old_row, 0u);
     }
     render_view_snapshot(window, entry, snap, 0);
-    if (visible > 0u) {
+    *(volatile uint16_t *)(w + 0x30u) = (uint16_t)visible;
+    z52_mem_wmb();
+    if (visible > 0u && fw_widget_find(entry->opt_item_base + cur, w + 0x18) != NULL) {
         fw_menu_highlight(window, cur, 1u);
     }
     layout_rows_top_aligned(window);
@@ -1104,9 +1176,18 @@ static uint64_t z52_menu_sub_exit_domain(
     /* Unconditionally detach any active overlay mounted on this window BEFORE win_teardown runs,
      * even if the page descriptor was already restored to stock. */
     teardown_gui_overlay_for_window(window);
-    if (find_active_custom_item_in_domain(sub_domain) >= 0) {
+    int idx = find_active_custom_item_in_domain(sub_domain);
+    if (idx >= 0) {
+        const z52_menu_entry_t *entry = &k_z52_menu_entries[(uint32_t)idx];
         teardown_gui_overlay(1);
         *(volatile uint64_t *)(uintptr_t)(k_sub_page_va[sub_domain] + 0x00ULL) = FW_SUB_HDR_CLEAN_LIST;
+        /* Restore full dynamic-row capacity on PageDesc+0x20 before teardown so any
+         * subsequent window re-entry (e.g. returning from native 0x021 confirm dialog)
+         * allocates all entry->capacity row widgets instead of the last subpage's shrunken count. */
+        if (entry_is_dynamic_rows(entry)) {
+            *(volatile uint16_t *)(uintptr_t)(k_sub_page_va[sub_domain] + 0x20ULL) =
+                (uint16_t)entry->capacity;
+        }
         z52_mem_wmb();
 
         /* When transitioning into our own 0x021 confirm dialog, keep ViewStack alive until Yes/No returns.
@@ -1425,9 +1506,26 @@ static void confirm_popup_finish(uint32_t fw_evt) {
         }
     }
 
+    if (outcome != Z52_VIEW_EVT_CLOSED &&
+        vs->magic == Z52_VIEW_STACK_MAGIC &&
+        vs->edit.mode == Z52_VIEW_EDIT_CONFIRM) {
+        /* Native 0x021 has already closed; never leave Z52_VIEW_EDIT_CONFIRM trapped on return
+         * (e.g. if commit returned Z52_COMMIT_ERR_REJECTED after card eject or busy guard). */
+        z52_view_cancel_active_edit(vs);
+    }
+
     if (outcome == Z52_VIEW_EVT_CLOSED) {
         fw_menu_goto_page(0x6E3u);
     } else if (sub_domain < Z52_SUB_DOMAIN_COUNT) {
+        int idx = find_active_custom_item_in_domain(sub_domain);
+        if (idx >= 0) {
+            const z52_menu_entry_t *entry = &k_z52_menu_entries[(uint32_t)idx];
+            if (entry_is_dynamic_rows(entry)) {
+                *(volatile uint16_t *)(uintptr_t)(k_sub_page_va[sub_domain] + 0x20ULL) =
+                    (uint16_t)entry->capacity;
+                z52_mem_wmb();
+            }
+        }
         fw_menu_goto_page(k_sub_page_id[sub_domain]);
     } else {
         fw_menu_goto_page(0x6E3u);

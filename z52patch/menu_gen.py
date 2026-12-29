@@ -1020,7 +1020,7 @@ def _emit_widget_descriptors(
             has_sub = 1
         elif isinstance(w, FilePickerWidget):
             next_bind = _ensure_child(w.next_page, "next") if w.next_page is not None else "NULL"
-            ext_str = json.dumps(w.extensions[0], ensure_ascii=False) if w.extensions else "NULL"
+            ext_str = json.dumps(";".join(w.extensions), ensure_ascii=False) if w.extensions else "NULL"
             dir_str = json.dumps(w.root_dir, ensure_ascii=False) if w.root_dir else "NULL"
             first_item = _c_bilingual(w.fixed_first_item) if w.fixed_first_item else "{NULL, NULL}"
             lines.extend([

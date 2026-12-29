@@ -51,7 +51,7 @@ The `full` preset includes all thirteen modules below. See [feature status](docs
 | Monitoring | **16 video LUT slots (`log_lut`)** | Built-in `01: Rec.709` uses zero-CPU hardware rendering; slots `02–16` import `.cube` files directly on-camera from `SD:/IMPORT/VIDEO/` with overwrite and delete. Active in Log tone only. |
 | Video | **N-RAW OpenGate (`nraw_opengate`)** | Enables FX `6K`/`4K` `3:2` OpenGate and `16:9` N-RAW (`24p`/`25p`/`30p`) with 4 quality levels and corrected MP4 proxy aspect ratio. |
 | Video | **H.265 3:2 OpenGate (`h265_opengate`)** | Enables FX `3840×2560` `3:2` OpenGate H.265 (8/10-bit `24p`/`25p`/`30p`) with clean 3:2 Live View framing. |
-| AI AF | **AI Subject AF (`pcnnp_af`)** | Provides CEVA-XM6 Animal/Vehicle sensitivity tuning (`Low`/`Med`/`High`) and IPU-gated NPU model hot-loading from `SD:/IMPORT/PCNNP/*.pcn` (PCNNP v2.01 / Z8M1 v1 across all 10 slots) with one-click & card-removal ROM rollback. |
+| AI AF | **AI Subject AF (`pcnnp_af`)** | Provides CEVA-XM6 Animal/Vehicle sensitivity tuning (`Low`/`Med`/`High`) and IPU-gated NPU model hot-loading from `SD:/IMPORT/PCNNP/` (`.pcn`/`.bin`, PCNNP v2.01 / Z8M1 v1 incl. Z8 Bird 744 across all 10 slots), with a dedicated 10-slot status/restore subpage, overwrite confirmation dialog, validation error detail popup, and per-slot card-removal ROM rollback. |
 | Photo color | **16 photo 3D LUT slots (`photo_lut`)** | Unified `Photo LUT` panel for slot selection (`OFF` + `01–16`), live 4-step strength adjustment (`25%`/`50%`/`75%`/`100%`; `OK` to save, `BACK`/`MENU` to cancel), and on-camera `.cube` import/delete from `SD:/IMPORT/PHOTO/`. Uses hardware color grading for both Live View and stills, isolates Picture Controls, and displays `[PC] LUT`. |
 | Photo effects | **Mist and film grain (`photo_fx`)** | White/Black Mist (`1/4`, `1/2`, `1`) and Film Grain (Fuji 400 / HP5, `Low`/`Med`/`High`) with live preview, single-shot JPEG output, and `(MIST)`/`(GRN)`/`(M+G)` badges. Automatically pauses in `C15`/`C30` high-speed bursts. |
 | Live Photo | **Continuous Live Photo (`live_photo`, Experimental)** | Hardware rolling buffer capturing ~3 s of video around the shutter plus 48 kHz stereo audio (Apple `.MOV`, Android Motion Photo, or both; automatically mutes electronic shutter sound during audio capture). Stored in a hidden folder, shows an `◎ LIVE` badge in playback, and plays with sound via `REC`. |
@@ -137,7 +137,7 @@ IMPORT/                     User source files (read-only on camera; never modifi
 ├── PHOTO/*.cube            Source 3D LUTs for photo import (17³ / 33³ / 65³ .cube)
 ├── VIDEO/*.cube            Source 3D LUTs for video monitoring import (17³ / 33³ / 65³ .cube)
 ├── SOUND/*.wav             Source shutter sounds (8/16/24-bit mono/stereo .wav)
-└── PCNNP/*.pcn             AI Subject AF NPU models (PCNNP v2.01 or Z8M1 v1; read-only on camera)
+└── PCNNP/*.pcn|*.bin       AI Subject AF NPU models (PCNNP v2.01 or Z8M1 v1 incl. Z8 Bird 744; read-only on camera)
 
 Z52/
 ├── WL.PATCH                Dynamic Pure-RO patch matching the installed resident Loader (ABI v3) loader_id
@@ -167,7 +167,7 @@ Z52/
 | Photo shooting → `Film grain` | `Style` (`OFF`/`Fuji 400`/`HP5`) and `Strength` (`Low`/`Med`/`High`); dynamic live grain, paused in C15/C30. |
 | Photo shooting → `Live Photo` | `Format` (`OFF`/`Apple`/`Android`/`Both`) and `Audio Rec` toggle (pauses electronic shutter sound while active). Playback shows `◎ LIVE` and plays with sound via `REC`. |
 | Photo shooting → Image quality, release mode `C15`/`C30` and `d3` | Uses existing menus. Select `RAW+NORMAL`, `RAW`, or `NORMAL` in C15/C30 and set pre-release duration via `d3`. |
-| Photo shooting → `AI Subject AF` | `Sensitivity` (`Low`/`Med`/`High` 3-step bar) and `SD Model` (browse `SD:/IMPORT/PCNNP/` to hot-load `.pcn` into NPU or pick `Stock (ROM)` to roll back; hot-eject auto-restores ROM). |
+| Photo shooting → `AI Subject AF` | 4-row panel (parent summary appends `+N` when custom models are active): `Sensitivity` (`Low`/`Med`/`High` 3-step bar), `Load SD Model` (browse `SD:/IMPORT/PCNNP/` for `.pcn`/`.bin` with overwrite confirmation & validation error detail popup), `Model Slots` (inspect all 10 slots & confirm single-slot ROM restore), and `Restore All ROM` (shown only when custom slots are live; per-slot hot-eject auto-restores ROM). |
 | Video recording → `H.265 3:2 OpenGate` | `OFF (16:9 UHD)` / `ON (3840x2560 3:2)` |
 | Video recording → `Log settings` | `N-Log`, `S-Log3`, `Log3G10` |
 | Video recording → `Video Log LUT` | `Current LUT` selects `OFF`, built-in `01: Rec.709`, or imported slots `02–16` (Log tone only, paused by False color); `Manage LUT` imports `.cube` files from `SD:/IMPORT/VIDEO/` or deletes slots. |

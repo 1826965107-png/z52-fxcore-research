@@ -111,6 +111,7 @@
 #define Z52_NAV_POP                   2u  /* Pop one layer after successful commit */
 #define Z52_NAV_CLOSE                 3u  /* Close root page back to native parent menu */
 #define Z52_NAV_POP_TO                4u  /* Pop to verified ancestor (binding + page_gen) */
+#define Z52_NAV_PUSH                  5u  /* Push target binding after commit (outside dispatch_lock) */
 
 /* Dirty / refresh flags (merged per dispatch cycle) */
 #define Z52_VIEW_DIRTY_NONE           0u

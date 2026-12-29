@@ -779,10 +779,10 @@ int main(void) {
         """P1-2 regression: pushing a nested ListWidget (get_row_control==NULL, format_row_value!=NULL)
         on top of a VG Panel MUST unpublish the batch AND mark both native_obj and list container dirty."""
         src = (ROOT / "runtime" / "ui" / "z52_menu_kit.c").read_text(encoding="utf-8")
-        # Extract utf8_display_units/clamp_leaf_value_utf8/mark_list_container_dirty + sync_leaf_layout_and_vg
-        h_start = src.index("static uint32_t utf8_display_units")
+        # Extract mark_list_container_dirty + dynamic px helpers + sync_leaf_layout_and_vg
+        h_start = src.index("static void mark_list_container_dirty")
         h_end = src.index("/* ---- Native GUI Overlay Object")
-        s_start = src.index("static void sync_leaf_layout_and_vg(")
+        s_start = src.index("static uint32_t menu_glyph_px(")
         s_end = src.index("#else\n\nstatic inline void teardown_gui_overlay")
         snippet = src[h_start:h_end] + "\n" + src[s_start:s_end]
 
@@ -810,6 +810,8 @@ static int g_fake_win = 1, g_fake_cont = 2, g_fake_native_obj = 3, g_fake_row_w 
 static uint32_t g_obj_dirty_calls = 0u;
 static uint32_t g_cont_dirty_calls = 0u;
 static uint32_t g_val_show_calls = 0u;
+static char g_last_val_txt[64];
+static int16_t g_last_val_rect[4];
 
 uint32_t z52_ui_effective_lang(void) { return FW_LANG_EN; }
 static z52_gui_mount_t *z52_ui_gui_mount(void) { return (z52_gui_mount_t *)(void *)z52_ui_ram()->gui_mount_storage; }
@@ -833,19 +835,47 @@ static void *fw_row_value(void *w, uint32_t id, uint32_t wid) { (void)w; (void)i
 static void fw_be_widget_get_rect(void *w, int16_t r[4]) { (void)w; r[0]=76; r[1]=58; r[2]=708; r[3]=116; }
 static void fw_be_widget_get_text_rect(void *w, int16_t r[4]) { (void)w; r[0]=88; r[1]=66; r[2]=500; r[3]=108; }
 static void fw_be_widget_set_text_rect(void *w, const int16_t r[4]) { (void)w; (void)r; }
-static void fw_be_widget_set_rect_full(void *w, const int16_t r[4]) { (void)w; (void)r; }
+static void fw_be_widget_set_rect_full(void *w, const int16_t r[4]) {
+    (void)w;
+    for (int k = 0; k < 4; k++) g_last_val_rect[k] = r[k];
+}
 static void fw_widget_set_align(void *w, uint32_t a) { (void)w; (void)a; }
 static void fw_widget_show(void *w, uint32_t v) { (void)w; if (v) g_val_show_calls++; }
-static void z52_menu_set_value(const char *s, uint32_t sl) { (void)s; (void)sl; }
+static void z52_menu_set_value(const char *s, uint32_t sl) {
+    (void)sl;
+    snprintf(g_last_val_txt, sizeof(g_last_val_txt), "%s", s ? s : "");
+}
 static void z52_menu_bind_utf8(void *w, uint32_t sl) { (void)w; (void)sl; }
 
 """ + snippet + r"""
+
+static const char *g_stub_lbl_txt = "";
+static const char *g_stub_val_txt = "";
+static uint8_t g_stub_ctrl_kind = Z52_UI_CTRL_NONE;
+
+static const char *stub_row_lbl(
+    const z52_view_stack_t *vs, const z52_view_frame_t *frame,
+    uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
+    (void)vs; (void)frame; (void)lang; (void)buf; (void)cap; (void)cfg;
+    return (row == 0u) ? g_stub_lbl_txt : "";
+}
 
 static const char *stub_row_val(
     const z52_view_stack_t *vs, const z52_view_frame_t *frame,
     uint32_t row, uint32_t lang, char *buf, uint32_t cap, const void *cfg) {
     (void)vs; (void)frame; (void)lang; (void)buf; (void)cap; (void)cfg;
+    if (g_stub_val_txt[0] != '\0') return (row == 0u) ? g_stub_val_txt : "";
     return (row == 1u) ? "Active" : "";
+}
+
+static uint8_t stub_row_ctrl(uint32_t row, const void *cfg, z52_ui_control_t *out) {
+    (void)cfg;
+    if (row != 0u || g_stub_ctrl_kind == Z52_UI_CTRL_NONE) return 0u;
+    memset(out, 0, sizeof(*out));
+    out->kind = g_stub_ctrl_kind;
+    out->count = 3u;
+    out->value = 2;
+    return 1u;
 }
 
 int main(void) {
@@ -887,6 +917,43 @@ int main(void) {
     assert(g_obj_dirty_calls == 1u);
     assert(g_cont_dirty_calls == 1u);
     assert(g_val_show_calls == 1u); /* Row 1 "Active" still rendered in 0x4B19! */
+
+    /* Dynamic right-value width regression via real sync_leaf_layout_and_vg():
+     * short left label ("灵敏度") + 3-segment VG bar grants full remaining width so
+     * "高(弱光/小目标)" and "High (LowLight)" are NOT truncated with "..."! */
+    {
+        const char *zh_lbl = "\xe7\x81\xb5\xe6\x95\x8f\xe5\xba\xa6"; /* 灵敏度 */
+        const char *zh_hi  = "\xe9\xab\x98(\xe5\xbc\xb1\xe5\x85\x89/\xe5\xb0\x8f\xe7\x9b\xae\xe6\xa0\x87)"; /* 高(弱光/小目标) */
+        z52_ui_view_snapshot_t p_snap;
+        memset(&p_snap, 0, sizeof(p_snap));
+        p_snap.row_count        = 1u;
+        p_snap.cursor           = 0u;
+        p_snap.format_row       = stub_row_lbl;
+        p_snap.format_row_value = stub_row_val;
+        p_snap.get_row_control  = stub_row_ctrl;
+
+        g_stub_ctrl_kind = Z52_UI_CTRL_SEGMENTS;
+        g_stub_lbl_txt   = zh_lbl;
+        g_stub_val_txt   = zh_hi;
+        g_last_val_txt[0] = '\0';
+        memset(g_last_val_rect, 0, sizeof(g_last_val_rect));
+        sync_leaf_layout_and_vg(&g_fake_win, &entry, &p_snap, 0u);
+        assert(strcmp(g_last_val_txt, zh_hi) == 0);
+        assert(g_last_val_rect[2] - g_last_val_rect[0] >= 300);
+
+        g_stub_lbl_txt = "Sensitivity";
+        g_stub_val_txt = "High (LowLight)";
+        sync_leaf_layout_and_vg(&g_fake_win, &entry, &p_snap, 0u);
+        assert(strcmp(g_last_val_txt, "High (LowLight)") == 0);
+        assert(g_last_val_rect[0] > 76 + 100 && g_last_val_rect[2] > g_last_val_rect[0]);
+
+        /* Overly long filename still truncates cleanly with "..." within pixel/u16 cap */
+        g_stub_val_txt = "VERY_LONG_CUSTOM_MODEL_FILENAME_0123456789";
+        sync_leaf_layout_and_vg(&g_fake_win, &entry, &p_snap, 0u);
+        size_t olen = strlen(g_last_val_txt);
+        assert(olen >= 4u && strcmp(g_last_val_txt + olen - 3u, "...") == 0);
+    }
+
     printf("MENU_KIT_VG_TO_LIST_DIRTY_OK\n");
     return 0;
 }

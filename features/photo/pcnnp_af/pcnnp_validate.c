@@ -228,18 +228,31 @@ int z52_pcnnp_detect_z8m1_slot(
     uint32_t *out_slot) {
     if (!header || !out_slot || available < 0x0Cu) return 0;
     if (pcnnp_rd_le32(header) != Z52_PCNNP_Z8M1_MAGIC) return 0;
-    /* Universal model tag (+0x20, e.g. 754 -> Z5 II Slot 9) takes precedence
-     * over source-body slot index (+0x08) to support cross-body Z8M1 containers. */
+    const uint32_t raw_slot = pcnnp_rd_le32(header + 0x08u);
+    /* Universal model tag (+0x20, e.g. 700/740/744/750/754 -> Z5 II slot) takes
+     * precedence over source-body slot index (+0x08) for cross-body Z8M1 files. */
     if (available >= 0x24u) {
         const uint32_t tag = pcnnp_rd_le32(header + 0x20u);
         if (tag != 0u) {
             const int mapped = fw_pcnnp_model_id_to_slot(tag);
-            if (mapped < 0) return 0;
-            *out_slot = (uint32_t)mapped;
-            return 1;
+            if (mapped >= 0) {
+                *out_slot = (uint32_t)mapped;
+                return 1;
+            }
+            /* Z8 Bird 744 Z8M1 containers store model revision (1..99) in +0x20
+             * with slot=0, unique payload & stock_hdr_end -> Z5 II Slot 8 (744). */
+            if (raw_slot == 0u && tag < 100u &&
+                pcnnp_rd_le32(header + 0x10u) == FW_PCNNP_Z8_BIRD744_PAYLOAD &&
+                pcnnp_rd_le32(header + 0x1Cu) == FW_PCNNP_Z8_BIRD744_HDR_END) {
+                const int bird_slot = fw_pcnnp_model_id_to_slot(744u);
+                if (bird_slot >= 0) {
+                    *out_slot = (uint32_t)bird_slot;
+                    return 1;
+                }
+            }
+            return 0;
         }
     }
-    const uint32_t raw_slot = pcnnp_rd_le32(header + 0x08u);
     if (raw_slot >= FW_PCNNP_SLOT_COUNT) return 0;
     *out_slot = raw_slot;
     return 1;
@@ -249,15 +262,20 @@ int z52_pcnnp_parse_filename_slot(const char *name) {
     if (!name) return -1;
     const char *base = pcnnp_basename(name);
     static const char k_prefix[5] = {'S', 'L', 'O', 'T', '0'};
-    static const char k_suffix[5] = {'.', 'P', 'C', 'N', '\0'};
+    static const char k_sfx_pcn[5] = {'.', 'P', 'C', 'N', '\0'};
+    static const char k_sfx_bin[5] = {'.', 'B', 'I', 'N', '\0'};
     for (uint32_t i = 0u; i < 5u; ++i) {
         if (pcnnp_ascii_upper(base[i]) != k_prefix[i]) return -1;
     }
     const char d = base[5];
     if (d < '0' || d > '9') return -1;
+    int match_pcn = 1, match_bin = 1;
     for (uint32_t i = 0u; i < 5u; ++i) {
-        if (pcnnp_ascii_upper(base[6u + i]) != k_suffix[i]) return -1;
+        char c = pcnnp_ascii_upper(base[6u + i]);
+        if (c != k_sfx_pcn[i]) match_pcn = 0;
+        if (c != k_sfx_bin[i]) match_bin = 0;
     }
+    if (!match_pcn && !match_bin) return -1;
     return (int)(d - '0');
 }
 

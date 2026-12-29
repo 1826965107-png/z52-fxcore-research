@@ -180,6 +180,9 @@ typedef struct z52_widget_list {
 
 /* ---- 4. Reusable SD FilePicker Widget (page_arena subdirectory & pagination) ---- */
 
+/* Sentinel passed as user_ctx when FilePickerWidget invokes on_file_picked from a confirmed 0x021 dialog. */
+#define Z52_FP_PICK_CONFIRMED ((const void *)(uintptr_t)1u)
+
 typedef struct z52_widget_file_picker {
     z52_bilingual_text_t      title;
     const char               *dir;

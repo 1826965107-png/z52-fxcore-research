@@ -485,7 +485,13 @@ z52_view_result_t z52_fp_event_with_cfg(
         inst->last_err       = Z52_ASSET_OK;
 
         if (fp->on_file_picked) {
-            return fp->on_file_picked(frame->row, &inst->picked_ref, fp->user_ctx);
+            z52_view_result_t pres = fp->on_file_picked(frame->row, &inst->picked_ref, fp->user_ctx);
+            if (pres.op == Z52_VIEW_RES_BEGIN_CONFIRM && pres.item_id == 0u) {
+                pres.item_id = ent->identity_hash;
+            } else if (pres.op == Z52_VIEW_RES_PUSH && !pres.next_binding && fp->next_binding) {
+                pres.next_binding = fp->next_binding;
+            }
+            return pres;
         }
         if (fp->next_binding) {
             res.op           = Z52_VIEW_RES_PUSH;
@@ -630,6 +636,25 @@ const char *z52_widget_file_picker_parent_value(const void *cfg, uint32_t lang, 
     return "";
 }
 
+static int fp_on_commit(
+    const z52_view_frame_t *frame, z52_view_commit_t *commit, const void *cfg) {
+    const z52_widget_file_picker_t *fp = (const z52_widget_file_picker_t *)cfg;
+    if (!frame || !commit || !fp || !fp->on_file_picked) return Z52_COMMIT_ERR_REJECTED;
+    z52_view_stack_t *vs = z52_ui_view_stack();
+    z52_fp_page_inst_t *inst =
+        (z52_fp_page_inst_t *)z52_view_page_get_instance(vs, frame);
+    if (!inst || inst->magic != Z52_FP_INST_MAGIC || inst->has_picked_ref == 0u) {
+        return Z52_COMMIT_ERR_REJECTED;
+    }
+    z52_view_result_t pres = fp->on_file_picked(commit->row, &inst->picked_ref, Z52_FP_PICK_CONFIRMED);
+    if (pres.op == Z52_VIEW_RES_PUSH && (pres.next_binding || fp->next_binding)) {
+        /* Defer push to apply_post_commit_nav() after dispatch_lock is released (zero recursion). */
+        commit->post_nav           = Z52_NAV_PUSH;
+        commit->pop_target_binding = pres.next_binding ? pres.next_binding : fp->next_binding;
+    }
+    return Z52_COMMIT_OK;
+}
+
 const z52_widget_page_t k_z52_widget_file_picker_page = {
     .base = {
         .flags            = Z52_VIEW_PAGE_F_CARD_BOUND,
@@ -642,7 +667,7 @@ const z52_widget_page_t k_z52_widget_file_picker_page = {
         .on_event         = fp_on_event,
         .on_preview       = NULL,
         .on_cancel        = NULL,
-        .on_commit        = NULL,
+        .on_commit        = fp_on_commit,
         .on_retry_save    = NULL,
         .get_state_ver    = NULL,
         .resolve_item_row = fp_resolve_row,
