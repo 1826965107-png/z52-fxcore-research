@@ -24,7 +24,7 @@
 | `h265_opengate` | FX H.265 8/10-bit `3840×2560` 3:2 OpenGate（24/25/30p，Pool 0x50 4 槽环 + NCTG 0x101 + 槽 18 6K 过采样待机 3:2 预览；支持机内回放，画面按 16:9 显示） | 通过 | — | 部分通过（FX 10-bit 30p `3840×2560` 实录成片与 `NCTG[0x0101]`、无闪屏 3:2 待机预览、机内 16:9 回放及与 `live_photo` 双向切换共存已实机验证；8-bit / 24p / 25p / DX 自动拦截待实机复核） | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
 | `raw_precapture` | C15/C30 零重压缩 HE RAW 预拍，联动原生画质、释放模式与 d3 | 通过 | 通过（无写卡） | 通过 | [静照](reference/STILL_CAPTURE.md) |
 | LiveView HUD | OpenGate 原生图标与槽 43 公共 PNG 服务（曲线名、`(FC)`/`(LUT)`、`[PC] LUT`） | 通过 | 通过 | 通过 | [菜单](reference/UI_MENU.md#liveview-hud-与原生菜单解锁隐藏开发指南可复用接口) |
-| `pcnnp_af` | 动物及车辆 XM6 灵敏度选择条（含 `.data.external.clone` 同步与暖唤醒自认领）与 Phase-2 IPU 门控 NPU 热加载：4 行根面板（`灵敏度` / `加载SD模型` / `模型槽位` / `全部还原内置`）、统一 `IMPORT\PCNNP` 多后缀浏览（`.pcn`/`.bin`）、全 10 槽含 Z8M1 跨机型 `tag` 与 Z8 Bird 744 映射、同槽覆盖 `0x021` 确认弹窗、校验失败 `InfoViewer` 详情页、独立 10 槽查看与单槽确认还原、Clean-Room IPU 骨架+FP16 校验、1,520 KiB 共享暂存池、闭门 64-bit Normal-NC 写入/回读与按槽热拔卡保守自动回滚/`FAULT_ISOLATED` | 通过 | 通过（单入口 `AI识别增强`：0-槽 `ipu_service` 包装、NaN FP16 精确偏移拦截、Z8M1 `slot=4,tag=754 -> Slot 9` 闭门 NC 写入/CRC32 回读与 `内置默认` 闭门 ROM 回滚全链已验） | 通过（Nikon Z5 II C1.20 实机已验：XM6 阈值/暖唤醒、`IMPORT\PCNNP` `.pcn`/`.bin` 读取、`FURSUIT_V33C.PCN` 槽 9 热加载 `2.03–2.05 ms` NC 写 / `107 ms` 闭门与 12,733+ 次 NPU 推理 1:1 零丢作业、`PCNNP700`/`740`/`750_CAL` 3 槽共存与 10 槽对齐查看、`灵敏度` 动态右值列零截断、热拔 A 卡自动回退 + 重插免重启重选，`Blackbox = 0`；同槽覆盖确认弹窗、校验失败详情页及按槽双卡独立回滚宿主已验，待实机确认） | [验证步骤](TESTING.md#pcnnp-af) |
+| `pcnnp_af` | 动物及车辆 XM6 灵敏度选择条（含 `.data.external.clone` 同步与暖唤醒自认领）与 Phase-2 IPU 门控 NPU 热加载：5 行根面板（`灵敏度` / `启用自定义模型` / `加载SD模型` / `模型槽位` / `全部还原内置`）、**零 SNOR 占用**（全配置与 10 槽 128-bit SD CID + 预期载荷 CRC32 索引落盘至双副本 `Z52/LIB/PCNNP{0,1}.BIN`，总开关统一控制即刻启用/回退原厂与开机自动恢复，关态保留记忆且手选模型自动联动开启）、统一 `IMPORT\PCNNP` 多后缀浏览（`.pcn`/`.bin`）、全 10 槽含 Z8M1 跨机型 `tag` 与 Z8 Bird 744 映射、同槽覆盖 `0x021` 确认弹窗、校验失败 `InfoViewer` 详情页、独立 10 槽查看与单槽确认还原、Clean-Room IPU 骨架+FP16 校验、1,520 KiB 共享暂存池、闭门 64-bit Normal-NC 写入/回读与按槽热拔卡保守自动回滚/`FAULT_ISOLATED` | 通过 | 通过（单入口 `AI识别增强`：0-槽 `ipu_service` 包装、NaN FP16 精确偏移拦截、Z8M1 `slot=4,tag=754 -> Slot 9` 闭门 NC 写入/CRC32 回读与 `内置默认` 闭门 ROM 回滚全链已验） | 通过（Nikon Z5 II C1.20 实机全链已验：XM6 阈值/暖唤醒、`IMPORT\PCNNP` `.pcn`/`.bin` 读取、`PCNNP700`/`740`/`750_CAL`/`744_V4`/`754` 5 槽同时在线与 NPU 零丢作业推理、双副本 `PCNNP{0,1}.BIN` 零 SNOR 持久化、暖待机认领与拔电池断电冷启 5 槽+`高敏` 自动全量恢复、总开关原地秒切回退/热恢复与 `高敏/5槽` 短标、关态冷启保留 `已记忆5`、热拔 A 卡回退与重插免重启重选，全程 `Blackbox = 0`） | [验证步骤](TESTING.md#pcnnp-af) |
 | `ptp_debug` (`debug`) | FXP2 USB/PTP 调试、`VBAR_EL1` 兜底/黑匣子、日志流、3 核 HW WP/BP、2×256 KiB 异步 SD I/O、`disp` 只读显示诊断、`screenshot` V1（LCD 静态菜单 PNG 与 SD 槽互斥）、`rtos` 白名单诊断、`shell` 与 GDB RSP | 通过 | 通过（含 `--usbip` 中英文菜单 `screenshot` V1 与 QMP `screendump` 100% 像素一致、暂存槽互斥及 `rtos` 白名单回归） | 部分通过（`--wpd` `shell`/GDB/8 MiB 吞吐、热拔卡 FXP2 熔断，及 `G1` 实机 `disp`、6 项 `rtos` 白名单自动复锁、`screenshot` V1 静态菜单 5 连拍 `P-DBG-04` 已验；录像态写拒绝与无 `WL.DBG` 130 操作码透传留 `G2` 复核） | [调试工具链](DEBUG_TOOLING.md) |
 | `observer` (`debug`) | EventTrace 事件追踪、LiveView NV12 ROI FrameSample 与 16 路运行时热探针 | 通过 | 通过 | 通过（FXCore 重构后实机全通零故障） | [调试工具链](DEBUG_TOOLING.md) |
 
@@ -71,7 +71,7 @@
 | 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | 114,688 B | 0 B | `shutter_sound` 96 KiB + `live_photo` 16 KiB；顶 16 KiB（`0x0A1659C000`）为 UI 共享区（C7 物理删除 `dir_items[64]` 释放 5,632 B）与 ViewStack |
 | 补丁扩容 RAM（`0x0A163BC000..0x0A1657FFFF`） | 1,808 KiB | `release`: 70,400 B（`ui_pool 64 KiB` + 溢出槽）；`debug`: 173,824 B（+ `ptp_debug` / `observer` / `staging_arb` / 溢出槽）+ 共享暂存池 1,520 KiB | 功能区 118–219 KiB | 有效代码上限 `752 KiB`（`770,048 B`），静态上限同步收紧至 `0x409BC000`；顶 `1,520 KiB`（`0x0A16404000..0x0A1657FFFF`）由 `z52_staging_pool.h` 与 BuildPlan `staging_owners` 原子仲裁供 `shutter_sound` / `pcnnp_af` / `ptp_debug` 复用，回收 `shutter_work` 96 KiB |
 | 共享 LUT 池（`0x0A165A0000..0x0A165DFFFF`） | 256 KiB | 192 KiB | 64 KiB | 照片 16 槽 + 拟合区 + 视频当前槽/暂存 + 临时区 |
-| SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 49 bit；`debug`: 49 bit | 3 bit | 均为 u8 宿主项（含 C5 三类资产 3×2-bit 见证位），见[持久化](ARCHITECTURE.md#断电持久化) |
+| SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 47 bit；`debug`: 47 bit | 5 bit | 均为 u8 宿主项（含 C5 三类资产 3×2-bit 见证位；`pcnnp_af` 迁至零 SNOR 双副本卡配释放 Word 2 bits 3–4），见[持久化](ARCHITECTURE.md#断电持久化) |
 
 | 模块 | `ram_bytes` | 逻辑槽 | SNOR 位 | 菜单入口 |
 | --- | ---: | --- | --- | --- |
@@ -86,5 +86,5 @@
 | `live_photo` | 16,384 | 10、14、15、21、22、23、34、43（经 `png_service`）、46、48、53 | W4 10–12；W2 0–1 | 照片 `0x01A` 子面板 |
 | `nraw_opengate` | 32,592 | 24 槽（含共享槽 37） | W1 6–7/10–11；W2 8–12 | 原生 `0x111`、`0x113` |
 | `h265_opengate` | 512 | 70–77 + 共享槽 5/16/18/20/25/26/28/45/47/54–56/59/60 | W2 2 | 视频 `0x105` 首屏 |
-| `pcnnp_af` | 6,400（含 v5 IPU 遥测、4 KiB 任务栈、10 槽元数据与子目录路径） | 78–87 | W2 3–4 | 照片 `0x01A → 0x0BC`（`AI识别增强` 4 行面板 + `加载SD模型`/`模型槽位`/`模型加载失败` 3 子页） |
+| `pcnnp_af` | 6,400（含 v5 IPU 遥测、4 KiB 任务栈、10 槽元数据与 SD 配置状态） | 78–87 | —（零 SNOR，双副本 `Z52/LIB/PCNNP{0,1}.BIN`） | 照片 `0x01A → 0x0BC`（`AI识别增强` 5 行面板 + `加载SD模型`/`模型槽位`/`模型加载失败` 3 子页） |
 | `raw_precapture` | 5,888 | 30–42（含共享槽 37） | — | 原生 `0x01A`、`0x02D` |

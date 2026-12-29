@@ -808,6 +808,7 @@ uint8_t g_ui_ram_buf[0x4000] __attribute__((aligned(16)));
 static int g_fake_win = 1, g_fake_cont = 2, g_fake_native_obj = 3, g_fake_row_w = 4, g_fake_val_w = 5;
 
 static uint32_t g_obj_dirty_calls = 0u;
+static uint32_t g_row_dirty_calls = 0u;
 static uint32_t g_cont_dirty_calls = 0u;
 static uint32_t g_val_show_calls = 0u;
 static char g_last_val_txt[64];
@@ -827,7 +828,11 @@ typedef struct {
 static const uint32_t k_sub_page_id[Z52_SUB_DOMAIN_COUNT] = { 0x0BCu, 0x114u, 0x23Fu, 0x2D7u };
 static void *fw_be_win_list_container(void *w) { (void)w; return &g_fake_cont; }
 int fw_gui_container_mark_dirty(void *c, uint32_t f) { (void)c; (void)f; g_cont_dirty_calls++; return 0; }
-static void fw_be_gui_obj_mark_dirty(void *o, uint32_t f) { (void)o; (void)f; g_obj_dirty_calls++; }
+static void fw_be_gui_obj_mark_dirty(void *o, uint32_t f) {
+    (void)f;
+    if (o == &g_fake_native_obj) g_obj_dirty_calls++;
+    else if (o == &g_fake_row_w || o == &g_fake_val_w) g_row_dirty_calls++;
+}
 static void teardown_gui_overlay(int tv) { (void)tv; }
 static int ensure_gui_overlay_mounted(void *w, uint32_t pid) { (void)w; (void)pid; return 1; }
 static void *fw_widget_find(uint32_t id, void *list) { (void)id; (void)list; return &g_fake_row_w; }
@@ -915,6 +920,7 @@ int main(void) {
     z52_ui_mem_get_stats(uim, &st);
     assert(st.batch_published_seq == 0u);
     assert(g_obj_dirty_calls == 1u);
+    assert(g_row_dirty_calls == 4u); /* Both rows mark val_w & row_w dirty for in-place redraw */
     assert(g_cont_dirty_calls == 1u);
     assert(g_val_show_calls == 1u); /* Row 1 "Active" still rendered in 0x4B19! */
 

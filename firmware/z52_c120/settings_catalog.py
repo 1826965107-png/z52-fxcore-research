@@ -76,7 +76,7 @@ SNOR_KEY_LAYOUT: dict[str, dict[str, int]] = {
     "live_photo.audio_off": {"word": 2, "shift": 0, "mask": 0x1, "encoding_version": 1},
     # bit 1: free (retired live_photo.shutter_mute_off, key_id 0x0803)
     "h265_opengate.mode": {"word": 2, "shift": 2, "mask": 0x1, "encoding_version": 1},
-    "pcnnp_af.mode": {"word": 2, "shift": 3, "mask": 0x3, "encoding_version": 1},
+    # bits 3..4: free (retired pcnnp_af.mode, key_id 0x0A01; migrated to SD dual-copy PCNNP0/1.BIN)
     "shutter_sound.witness": {"word": 2, "shift": 5, "mask": 0x3, "encoding_version": 1},
     # bit 7: free (1 bit)
     "nraw_opengate.restore_tag": {"word": 2, "shift": 8, "mask": 0x1F, "encoding_version": 1},
@@ -96,4 +96,5 @@ SNOR_KEY_LAYOUT: dict[str, dict[str, int]] = {
 #   0x0002: legacy Word 2 4-bit photo_lut slot (migrated to Word 4)
 #   0x0003: legacy Word 2 4-bit log_lut slot (migrated to Word 4)
 #   0x0803: retired Word 2 bit 1 live_photo.shutter_mute_off (replaced by automatic audio-busy mute)
-SETTINGS_RETIRED_KEY_IDS: frozenset[int] = frozenset({0x0001, 0x0002, 0x0003, 0x0803})
+#   0x0A01: retired Word 2 bits 3..4 pcnnp_af.mode (migrated to zero-SNOR SD dual-copy Z52\LIB\PCNNP0/1.BIN)
+SETTINGS_RETIRED_KEY_IDS: frozenset[int] = frozenset({0x0001, 0x0002, 0x0003, 0x0803, 0x0A01})

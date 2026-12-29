@@ -730,8 +730,12 @@ static void sync_leaf_layout_and_vg(
                 fw_widget_set_align(val_w, FW_WIDGET_ALIGN_RIGHT);
                 z52_menu_bind_utf8(val_w, vslot);
                 fw_widget_show(val_w, 1u);
+                fw_be_gui_obj_mark_dirty(val_w, 1u);
+                fw_be_gui_obj_mark_dirty(row_w, 1u);
             } else {
                 fw_widget_show(val_w, 0u);
+                fw_be_gui_obj_mark_dirty(val_w, 1u);
+                fw_be_gui_obj_mark_dirty(row_w, 1u);
             }
         }
 

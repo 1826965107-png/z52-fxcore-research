@@ -6,7 +6,6 @@
 
 #include "fw_api.h"
 #include "z52_gate.h"
-#include "z52_settings.h"
 #include "z52_mem.h"
 #include "z52_fs.h"
 #include "z52_file_browse.h"
@@ -16,19 +15,35 @@
 #include "z52_rtos.h"
 #include "z52_cam_state.h"
 #include "z52_staging_pool.h"
+#include "pcnnp_cfg.h"
 #include "pcnnp_validate.h"
 
 #define Z52_PCNNP_MAGIC              0x5A353250u
 #define Z52_PCNNP_VERSION            5u
 
 /*
- * SNOR Word 2, bits 3..4. Keep this encoding stable.
+ * Persisted in SD dual-copy Z52\LIB\PCNNP{0,1}.BIN (0 bit SNOR).
  * applied_mode represents the effective XM6 threshold mode only.
  */
 #define Z52_PCNNP_MODE_STOCK         0u
 #define Z52_PCNNP_MODE_HIGH_SENS     1u
 #define Z52_PCNNP_MODE_STRICT        2u
 #define Z52_PCNNP_MODE_SD_STOCK      3u
+
+/* Boot / warm-wakeup async restore states */
+#define Z52_PCNNP_RESTORE_IDLE       0u
+#define Z52_PCNNP_RESTORE_PENDING    1u
+#define Z52_PCNNP_RESTORE_RUNNING    2u
+#define Z52_PCNNP_RESTORE_DONE       3u
+#define Z52_PCNNP_RESTORE_MAX_TRIES  5u
+
+/* Per-slot boot restore skip reasons (shown in Model Slots subpage) */
+#define Z52_PCNNP_RERR_NONE          0u
+#define Z52_PCNNP_RERR_NO_CARD       1u
+#define Z52_PCNNP_RERR_CID_MISMATCH  2u
+#define Z52_PCNNP_RERR_NOT_FOUND     3u
+#define Z52_PCNNP_RERR_MODIFIED      4u
+#define Z52_PCNNP_RERR_INVALID       5u
 
 #define Z52_PCNNP_PREPARING          1u
 #define Z52_PCNNP_QUEUED             2u
@@ -61,6 +76,7 @@
 int z52_pcnnp_ensure_worker(void);
 void z52_pcnnp_scan_pending(void);
 void z52_pcnnp_notify_and_wait(uint32_t timeout_ms);
+void z52_pcnnp_notify_cfg_wait(uint32_t prev_flush_gen, uint32_t timeout_ms);
 uint32_t z52_pcnnp_build_model_path(
     char *out, uint32_t cap, char drive, const char *rel_path);
 
@@ -150,7 +166,33 @@ typedef struct z52_pcnnp_ram {
     char slot_name[FW_PCNNP_SLOT_COUNT][Z52_PCNNP_SLOT_NAME_CAP];
     uint32_t rollback_slot_mask;
     char short_label_buf[16];
+    /* Zero-SNOR SD dual-copy config summary & boot/warm-wakeup async restore state */
+    uint32_t saved_mask;
+    uint32_t pending_clear_mask;
+    uint32_t persist_lost_mask;
+    uint32_t cfg_flush_gen;
+    uint32_t cfg_bound_gen;
+    uint32_t user_mode_edit;   /* atomic (gen << 8) | mode: 0 => no menu edit yet */
+    uint32_t synced_mode_gen;  /* last user_mode_edit gen flushed to SD */
+    uint32_t user_auto_edit;   /* atomic (gen << 8) | auto_load: 0 => no menu edit yet */
+    uint32_t synced_auto_gen;  /* last user_auto_edit gen flushed to SD */
+    uint8_t  cfg_loaded;
+    uint8_t  cfg_dirty;
+    uint8_t  auto_load_en;
+    uint8_t  boot_restore_state;
+    uint8_t  boot_restore_tries;
+    uint8_t  boot_ready_ticks;
+    uint8_t  boot_restore_backoff;
+    uint8_t  cfg_retry_backoff;
+    char     cfg_bound_drive;
+    uint8_t  restore_slot_err[FW_PCNNP_SLOT_COUNT];
 } z52_pcnnp_ram_t;
+
+static inline uint32_t z52_pcnnp_add64(uint64_t a, uint64_t b, uint64_t *out) {
+    if (b > UINT64_MAX - a) return 0u;
+    *out = a + b;
+    return 1u;
+}
 
 static inline uint64_t z52_pcnnp_pack_vol(char drive, uint32_t mount_gen) {
     return (((uint64_t)(uint8_t)drive) << 32u) | (uint64_t)mount_gen;
@@ -183,6 +225,22 @@ static inline volatile z52_pcnnp_af_state_t *z52_pcnnp_af_state(void) {
     return &z52_pcnnp_ram()->state;
 }
 
+/* Internal module boundaries across pcnnp_{af,xm6,npu,menu}.c */
+void z52_pcnnp_init_if_needed(volatile z52_pcnnp_af_state_t *st);
+uint32_t z52_pcnnp_effective_xm6_mode(uint32_t mode);
+uint32_t z52_pcnnp_selected_mode(volatile z52_pcnnp_af_state_t *st);
+uint32_t z52_pcnnp_scan_error(uint32_t request);
+uint64_t z52_pcnnp_rom_slot(uint32_t slot, uint32_t *cap);
+void z52_pcnnp_clear_slot_meta(z52_pcnnp_ram_t *ram, uint32_t slot);
+void z52_pcnnp_publish_slot_meta(
+    z52_pcnnp_ram_t *ram, uint32_t slot, char drive, uint32_t mount_gen, const char *disp_name);
+int z52_pcnnp_probe_live_overwrite_slot(
+    volatile z52_pcnnp_af_state_t *st, const z52_file_ref_t *ref, uint32_t *out_slot);
+int z52_pcnnp_restore_slots_request(
+    volatile z52_pcnnp_af_state_t *st, z52_pcnnp_ram_t *ram, uint32_t slot_mask);
+uint32_t z52_pcnnp_request_file_scan_ref(
+    volatile z52_pcnnp_af_state_t *st, const z52_file_ref_t *ref);
+
 const char *z52_pcnnp_short_label(uint32_t idx);
 
 uint32_t z52_pcnnp_apply_xm6_tables(
@@ -214,6 +272,8 @@ void z52_pcnnp_tick(void);
 uint32_t z52_pcnnp_menu_get(void);
 uint32_t z52_pcnnp_sens_get(void);
 int z52_pcnnp_sens_set(uint32_t step);
+uint32_t z52_pcnnp_auto_load_get(void);
+int z52_pcnnp_auto_load_set(uint32_t val);
 
 /* SD model declarative FilePicker & Plan-B per-slot UI callbacks. */
 const char *z52_pcnnp_model_row_value(uint32_t lang, char *buf, uint32_t cap);
@@ -258,10 +318,12 @@ void z52_pcnnp_ipu_reset_before(uint64_t *regs);
 void z52_pcnnp_dma_obs_before(uint64_t *regs);
 
 #ifdef Z52_PCNNP_HOST_SIM
-/* Host test seams for simulating hardware queues, NC DRAM slots, and fault injection. */
+/* Host test seams for simulating hardware queues, NC DRAM slots, CID & SD cfg I/O. */
 uint32_t z52_pcnnp_host_queues_diag(uint32_t *drv_free_out);
 uint64_t z52_pcnnp_host_npu_slot_dst(uint32_t slot, uint32_t *out_cap, uint64_t *out_rom_va);
 void z52_pcnnp_host_after_nc_write(uint32_t slot, uint8_t *nc_body, uint32_t len, int is_rollback);
+const z52_pcnnp_cfg_io_t *z52_pcnnp_host_cfg_io(void);
+int z52_pcnnp_host_read_cid(char drive, uint8_t out_cid[16]);
 #endif
 
 #endif /* Z52_FEAT_PCNNP_AF_H */

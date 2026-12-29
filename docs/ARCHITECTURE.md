@@ -228,7 +228,7 @@ LUT 池 `0x0A165A0000..0x0A165DFFFF`：照片槽 `01–16` 位于 `0x0A165A0000.
 | `0` | `live_photo.audio_off` | `live_photo` | `0=实况录音开（默认）, 1=关` |
 | `1` | *（空闲）* | — | 空闲 1 bit（已退役 `live_photo.shutter_mute_off`，`0x0803`） |
 | `2` | `h265_opengate.mode` | `h265_opengate` | `0=OFF (16:9 UHD), 1=3840×2560 3:2` |
-| `3..4` | `pcnnp_af.mode` | `pcnnp_af` | `0=标准, 1=高敏, 2=防误, 3=预留（标准阈值）`，开机恢复选项不会触发扫描 |
+| `3..4` | *（空闲）* | — | 空闲 2 bit（已退役 `pcnnp_af.mode`，`0x0A01`；`pcnnp_af` 全部配置已迁至零 SNOR 双副本卡配 `Z52\LIB\PCNNP{0,1}.BIN`） |
 | `5..6` | `Z52_PERSIST2_SHUTTER_WITNESS_*` | `shutter_sound` | 2-bit 滚动见证位（与卡配 `CFG0/CFG1` 交叉校验防跨卡旧记录误套用） |
 | `7` | *（空闲）* | — | 空闲 1 bit |
 | `8..12` | `Z52_PERSIST2_NRAW_*` | `nraw_opengate` | 写盘副本中 8–9 为画幅，10–11 为 30/25/24p 索引 0/1/2，12 为有效位 |

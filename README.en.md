@@ -51,7 +51,7 @@ The `full` preset includes all thirteen modules below. See [feature status](docs
 | Monitoring | **16 video LUT slots (`log_lut`)** | Built-in `01: Rec.709` uses zero-CPU hardware rendering; slots `02–16` import `.cube` files directly on-camera from `SD:/IMPORT/VIDEO/` with overwrite and delete. Active in Log tone only. |
 | Video | **N-RAW OpenGate (`nraw_opengate`)** | Enables FX `6K`/`4K` `3:2` OpenGate and `16:9` N-RAW (`24p`/`25p`/`30p`) with 4 quality levels and corrected MP4 proxy aspect ratio. |
 | Video | **H.265 3:2 OpenGate (`h265_opengate`)** | Enables FX `3840×2560` `3:2` OpenGate H.265 (8/10-bit `24p`/`25p`/`30p`) with clean 3:2 Live View framing. |
-| AI AF | **AI Subject AF (`pcnnp_af`)** | Provides CEVA-XM6 Animal/Vehicle sensitivity tuning (`Low`/`Med`/`High`) and IPU-gated NPU model hot-loading from `SD:/IMPORT/PCNNP/` (`.pcn`/`.bin`, PCNNP v2.01 / Z8M1 v1 incl. Z8 Bird 744 across all 10 slots), with a dedicated 10-slot status/restore subpage, overwrite confirmation dialog, validation error detail popup, and per-slot card-removal ROM rollback. |
+| AI AF | **AI Subject AF (`pcnnp_af`)** | Provides CEVA-XM6 Animal/Vehicle sensitivity tuning (`Low`/`Med`/`High`), a `Custom Models` master toggle (immediately switches between custom NPU slots and stock ROM while preserving saved slots, and governs boot auto-restore), and IPU-gated NPU model hot-loading from `SD:/IMPORT/PCNNP/` (`.pcn`/`.bin`, PCNNP v2.01 / Z8M1 v1 incl. Z8 Bird 744 across all 10 slots; compatible models can be obtained from [YCX81/expeed7-models](https://github.com/YCX81/expeed7-models) or [FurryKON](https://github.com/ye602a/FurryKON)). Uses zero SNOR bits (all settings and 10-slot CID+CRC metadata persist in dual-copy `Z52/LIB/PCNNP{0,1}.BIN`), with a dedicated 10-slot status/restore subpage, overwrite confirmation dialog, validation error detail popup, and per-slot card-removal ROM rollback. |
 | Photo color | **16 photo 3D LUT slots (`photo_lut`)** | Unified `Photo LUT` panel for slot selection (`OFF` + `01–16`), live 4-step strength adjustment (`25%`/`50%`/`75%`/`100%`; `OK` to save, `BACK`/`MENU` to cancel), and on-camera `.cube` import/delete from `SD:/IMPORT/PHOTO/`. Uses hardware color grading for both Live View and stills, isolates Picture Controls, and displays `[PC] LUT`. |
 | Photo effects | **Mist and film grain (`photo_fx`)** | White/Black Mist (`1/4`, `1/2`, `1`) and Film Grain (Fuji 400 / HP5, `Low`/`Med`/`High`) with live preview, single-shot JPEG output, and `(MIST)`/`(GRN)`/`(M+G)` badges. Automatically pauses in `C15`/`C30` high-speed bursts. |
 | Live Photo | **Continuous Live Photo (`live_photo`, Experimental)** | Hardware rolling buffer capturing ~3 s of video around the shutter plus 48 kHz stereo audio (Apple `.MOV`, Android Motion Photo, or both; automatically mutes electronic shutter sound during audio capture). Stored in a hidden folder, shows an `◎ LIVE` badge in playback, and plays with sound via `REC`. |
@@ -146,8 +146,12 @@ Z52/
 └── LIB/                    Converted library files managed by the camera's Import/Delete menus
     ├── PHOTO/S01..S16.ZPL  Photo 3D LUTs (3,264 B; 4-strength MIPU 2A hardware grades)
     ├── VIDEO/S02..S16.ZVL  Video monitoring LUTs (20,036 B; .ZVL v3 17³ tetrahedral 3D LUT)
-    └── SOUND/S04..S16.ZSM  Shutter sounds (<=96,064 B, up to 500 ms 48 kHz 16-bit stereo PCM; compatible with legacy 7,776 B)
+    ├── SOUND/S04..S16.ZSM  Shutter sounds (<=96,064 B, up to 500 ms 48 kHz 16-bit stereo PCM; compatible with legacy 7,776 B)
+    └── PCNNP{0,1}.BIN      AI Subject AF dual-copy config (2,048 B: sensitivity, Custom Models toggle, 10-slot CID/CRC index)
 ```
+
+> [!TIP]
+> **Where to get AI AF models:** This repository does not bundle third-party or stock NPU model weights. Download compatible EXPEED 7 `.bin` / `.pcn` / Z8M1 models from **[YCX81/expeed7-models](https://github.com/YCX81/expeed7-models)** (multi-subject model collection) or **[FurryKON](https://github.com/ye602a/FurryKON)**, copy them into `SD:/IMPORT/PCNNP/` (subdirectories supported), and load them on-camera via **Photo shooting → `AI Subject AF` → `Load SD Model`**.
 
 ### Disable or roll back a patch
 
@@ -167,7 +171,7 @@ Z52/
 | Photo shooting → `Film grain` | `Style` (`OFF`/`Fuji 400`/`HP5`) and `Strength` (`Low`/`Med`/`High`); dynamic live grain, paused in C15/C30. |
 | Photo shooting → `Live Photo` | `Format` (`OFF`/`Apple`/`Android`/`Both`) and `Audio Rec` toggle (pauses electronic shutter sound while active). Playback shows `◎ LIVE` and plays with sound via `REC`. |
 | Photo shooting → Image quality, release mode `C15`/`C30` and `d3` | Uses existing menus. Select `RAW+NORMAL`, `RAW`, or `NORMAL` in C15/C30 and set pre-release duration via `d3`. |
-| Photo shooting → `AI Subject AF` | 4-row panel (parent summary appends `+N` when custom models are active): `Sensitivity` (`Low`/`Med`/`High` 3-step bar), `Load SD Model` (browse `SD:/IMPORT/PCNNP/` for `.pcn`/`.bin` with overwrite confirmation & validation error detail popup), `Model Slots` (inspect all 10 slots & confirm single-slot ROM restore), and `Restore All ROM` (shown only when custom slots are live; per-slot hot-eject auto-restores ROM). |
+| Photo shooting → `AI Subject AF` | 5-row panel (zero SNOR bits; parent summary appends `/NS` when custom models are active, e.g. `HI/5S`): `Sensitivity` (`Low`/`Med`/`High` 3-step bar), `Custom Models` (master switch: `OFF` immediately restores stock ROM while keeping saved slots; `ON` immediately restores saved slots via CID+CRC and enables boot auto-load), `Load SD Model` (browse `SD:/IMPORT/PCNNP/` for `.pcn`/`.bin` with overwrite confirmation & validation error detail popup), `Model Slots` (inspect all 10 slots & confirm single-slot ROM restore), and `Restore All ROM` (shown when live or saved slots exist; clears saved slots; per-slot hot-eject auto-restores ROM). |
 | Video recording → `H.265 3:2 OpenGate` | `OFF (16:9 UHD)` / `ON (3840x2560 3:2)` |
 | Video recording → `Log settings` | `N-Log`, `S-Log3`, `Log3G10` |
 | Video recording → `Video Log LUT` | `Current LUT` selects `OFF`, built-in `01: Rec.709`, or imported slots `02–16` (Log tone only, paused by False color); `Manage LUT` imports `.cube` files from `SD:/IMPORT/VIDEO/` or deletes slots. |

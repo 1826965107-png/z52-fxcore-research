@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from z52patch.builder import Feature, SettingSpec
+from z52patch.builder import Feature
 from z52patch.hooks import HookSpec
 from z52patch.image import ROOT
 from z52patch.target import TargetProfile, load_target
@@ -59,35 +59,25 @@ class PcnnpAfFeature(Feature):
         "NPU hot-loading with ROM rollback"
     )
     supported_targets = ("z52_c120",)
-    required_capabilities = ("native_menu", "c120_pcnnp_af", "snor_settings")
+    required_capabilities = ("native_menu", "c120_pcnnp_af")
     requires = ("gate",)
     c_sources = (
         FEAT_DIR / "pcnnp_af.c",
+        FEAT_DIR / "pcnnp_cfg.c",
         FEAT_DIR / "pcnnp_ipu_gate.c",
+        FEAT_DIR / "pcnnp_menu.c",
+        FEAT_DIR / "pcnnp_npu.c",
         FEAT_DIR / "pcnnp_validate.c",
         FEAT_DIR / "pcnnp_worker.c",
+        FEAT_DIR / "pcnnp_xm6.c",
         ROOT / "runtime" / "services" / "z52_crc32.c",
     )
     include_dirs = (FEAT_DIR,)
     patch_init_fn = "z52_pcnnp_init"
     tick_fn = "z52_pcnnp_tick"
-    ram_bytes = 6400  # v5 state (+IPU telemetry) + aligned I/O + 4 KiB worker stack + per-slot metadata
+    ram_bytes = 6400  # v5 state (+IPU telemetry) + aligned I/O + 4 KiB worker stack + per-slot meta + SD cfg state
     ram_align = 64
     staging_owners = ("PCNNP",)
-
-    def settings(self) -> tuple[SettingSpec, ...]:
-        return (
-            SettingSpec(
-                key_id=0x0A01,
-                key="pcnnp_af.mode",
-                c_name="pcnnp_af_mode",
-                value_type="u8",
-                storage="snor",
-                default=0,
-                min_val=0,
-                max_val=3,
-            ),
-        )
 
     def menu_items(self) -> list[PageSpec]:
         root_rows = (
@@ -102,6 +92,14 @@ class PcnnpAfFeature(Feature):
                 get_fn="z52_pcnnp_sens_get",
                 set_fn="z52_pcnnp_sens_set",
                 kind="stepper",
+            ),
+            PanelRowSpec(
+                id="auto_load",
+                label=Text("启用自定义模型", "Custom Models"),
+                values=(Text("关", "OFF"), Text("开", "ON")),
+                get_fn="z52_pcnnp_auto_load_get",
+                set_fn="z52_pcnnp_auto_load_set",
+                kind="toggle",
             ),
             PanelRowSpec(
                 id="model",
@@ -139,7 +137,7 @@ class PcnnpAfFeature(Feature):
                     short_options=(
                         Text("标准", "STD"),
                         Text("高敏", "HIGH"),
-                        Text("防误", "STRC"),
+                        Text("低敏", "LOW"),
                         Text("标准", "STD"),
                     ),
                     get_short_label_fn="z52_pcnnp_short_label",
