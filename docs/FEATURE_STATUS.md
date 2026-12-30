@@ -67,9 +67,9 @@
 | Loader 逻辑槽 | 128 槽 | `release`: 80 槽（167+9 点）；`debug`: 86 槽（179+9 点） | 42–48 槽 | `sd_mount_state` 6 点为 0 槽被动服务；`70..77`（`h265_opengate`）与 `78..87`（`pcnnp_af`）已转正进 `release`，仅 `64..69`（`ptp_debug`）保持 `debug` 专属 |
 | Loader 代码洞（`0x408D4000..0x408FFFFF`） | 180,224 B | `release`: 36,660 B；`debug`: 37,252 B | 142,972–143,564 B | 均须刷写匹配同版 `loader_id` 的 `.bi`（见 [CHANGELOG](CHANGELOG.md#当前版本)） |
 | Loader 状态页（`+0xF000`） | 4,096 B | 2,480 B | 1,616 B | `st`/`ticks`/`hooks[128][2]`/`api`/`mount_gen` |
-| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 待构建复核；`debug`: 待构建复核 | — | 业务固定状态槽（超出自动溢出至 `ext`/`patch_ext`）；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
-| 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | `release`: 待构建复核；`debug`: 待构建复核 | — | `ext` 固定状态槽；顶 16 KiB（`0x0A1659C000`）为 UI 共享区与 ViewStack |
-| 补丁扩容 RAM（`0x0A163BC000..0x0A1657FFFF`） | 1,808 KiB | 待构建复核 + 共享暂存池 1,520 KiB | — | 顶 `1,520 KiB`（`0x0A16404000..0x0A1657FFFF`）由 `z52_staging_pool.h` 与 BuildPlan `staging_owners` 原子仲裁供 `shutter_sound`（224 KiB 分片）/ `pcnnp_af` / `ptp_debug` 复用 |
+| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 51,920 B；`debug`: 51,920 B | 1,072 B | 业务固定状态与公共服务槽（`png_service`/`card_cfg`/`w5_dec_cb`/`file_browse`/`asset_svc`/`staging_arb`）；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
+| 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | `release`: 0 B；`debug`: 103,424 B | 11,264–114,688 B | `debug` 存放 `ptp_debug`（37 KiB）+ `observer`（64 KiB）；顶 16 KiB（`0x0A1659C000`）为 UI 共享区与 ViewStack |
+| 补丁扩容 RAM（`0x0A163B6000..0x0A1657FFFF`） | 1,832 KiB | 非暂存区 `316,416 B`（`309 KiB`：`ui_pool 64 KiB` + `shutter_sound 192 KiB` + `photo_fx_scratch 12 KiB` + `raw_precapture 25 KiB` + `live_photo 16 KiB`）+ 共享暂存池 1,520 KiB | 功能区 3 KiB | 有效代码上限 `728 KiB`（`745,472 B`），静态上限同步收紧至 `0x409B6000`；顶 `1,520 KiB`（`0x0A16404000..0x0A1657FFFF`）由 `z52_staging_pool.h` 与 BuildPlan `staging_owners` 原子仲裁供 `shutter_sound`（224 KiB 分片）/ `pcnnp_af` / `ptp_debug` 复用 |
 | 共享 LUT 池（`0x0A165A0000..0x0A165DFFFF`） | 256 KiB | 192 KiB | 64 KiB | 照片 16 槽 + 拟合区 + 视频当前槽/暂存 + 临时区 |
 | SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 47 bit；`debug`: 47 bit | 5 bit | 均为 u8 宿主项（含 C5 三类资产 3×2-bit 见证位；`pcnnp_af` 迁至零 SNOR 双副本卡配释放 Word 2 bits 3–4），见[持久化](ARCHITECTURE.md#断电持久化) |
 

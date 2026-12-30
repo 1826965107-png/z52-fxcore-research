@@ -1191,7 +1191,7 @@ class TestPhase0RecursivePageTreeAndStaticPatchExt(unittest.TestCase):
                 dry_run=True,
             )
             self.assertEqual(pb.cave.limit_va, Z52_C120_PROFILE.budgets.patch_ext_ram_code_va)
-            self.assertEqual(pb.cave.limit_va, 0x409BC000)
+            self.assertEqual(pb.cave.limit_va, 0x409B6000)
             self.assertEqual(rep["ram_slots"]["static_pext_demo"]["arena"], "patch_ext")
             self.assertEqual(rep["ram_slots"]["static_pext_demo"]["va"], Z52_C120_PROFILE.budgets.patch_ext_ram_va)
             disp_src = (out_dir / "gen" / "z52_dispatch.c").read_text(encoding="utf-8")
@@ -1205,14 +1205,14 @@ class TestPhase0RecursivePageTreeAndStaticPatchExt(unittest.TestCase):
         from z52patch.wl_patch import WL_HEADER_STRUCT, emit_wl_entry_source, pack_wl_patch, validate_wl_patch
 
         b = Z52_C120_PROFILE.budgets
-        self.assertEqual(b.patch_ext_ram_size, 1808 * 1024)
-        self.assertEqual(b.patch_ext_feature_ram_bytes, 288 * 1024)
-        self.assertEqual((b.patch_ext_ram_va, b.patch_ext_ram_limit_va), (0x0A163BC000, 0x0A16404000))
+        self.assertEqual(b.patch_ext_ram_size, 1832 * 1024)
+        self.assertEqual(b.patch_ext_feature_ram_bytes, 312 * 1024)
+        self.assertEqual((b.patch_ext_ram_va, b.patch_ext_ram_limit_va), (0x0A163B6000, 0x0A16404000))
         self.assertEqual((b.sd_staging_ram_va, b.sd_staging_ram_size), (0x0A16404000, 1520 * 1024))
-        self.assertEqual(b.effective_wl_code_max, 770_048)
-        self.assertEqual(b.static_code_limit_va, 0x409BC000)
+        self.assertEqual(b.effective_wl_code_max, 745_472)
+        self.assertEqual(b.static_code_limit_va, 0x409B6000)
 
-        # Exact 770,048 B (64 B header + 769,984 B code) accepted; +4 B aligned rejected
+        # Exact 745,472 B (64 B header + 745,408 B code) accepted; +4 B aligned rejected
         max_code_fit = b.effective_wl_code_max - WL_HEADER_STRUCT.size
         exact_blob = pack_wl_patch(
             b"\xc0\x03\x5f\xd6" * (max_code_fit // 4),
@@ -1220,7 +1220,7 @@ class TestPhase0RecursivePageTreeAndStaticPatchExt(unittest.TestCase):
             loader_id=0x12345678,
             code_max=b.effective_wl_code_max,
         )
-        self.assertEqual(len(exact_blob), 770_048)
+        self.assertEqual(len(exact_blob), 745_472)
         hdr_ok = validate_wl_patch(
             exact_blob,
             expected_loader_id=0x12345678,
@@ -1240,9 +1240,9 @@ class TestPhase0RecursivePageTreeAndStaticPatchExt(unittest.TestCase):
         ra = RamAllocator.from_target(Z52_C120_PROFILE, allow_ext=True, allow_patch_ext=True)
         ra.reserve("fill_pri", 50 * 1024)
         ra.reserve("fill_ext", 110 * 1024)
-        self.assertEqual(ra.reserve("big_buf", 256 * 1024), 0x0A163BC000)
+        self.assertEqual(ra.reserve("big_buf", 256 * 1024), 0x0A163B6000)
         with self.assertRaisesRegex(ValueError, "Patch-Extended .* RAM exhausted"):
-            ra.reserve("encroach_sd", 32 * 1024 + 64)
+            ra.reserve("encroach_sd", 56 * 1024 + 64)
 
         # Dynamic wl_patch_init zeroes patch_ext before hook registration and init_fns
         src_z, _ = emit_wl_entry_source(

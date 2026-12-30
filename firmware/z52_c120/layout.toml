@@ -6,8 +6,8 @@
 #
 # Cave overview (3.17 MiB linear RX <-> RW DRAM alias, delta = +0x09D5A0_0000):
 #   0x408D_4000..0x408F_FFFF  (176 KiB) : Resident Loader v3 code cave
-#   0x4090_0000..0x409B_BFFF  (752 KiB) : Dynamic WL.PATCH RX code (capped by patch_ext)
-#   0x409B_C000..0x40B7_FFFF (1808 KiB) : Patch-only extended RAM (0x0A163B_C000..0x0A1657_FFFF)
+#   0x4090_0000..0x409B_5FFF  (728 KiB) : Dynamic WL.PATCH RX code (capped by patch_ext)
+#   0x409B_6000..0x40B7_FFFF (1832 KiB) : Patch-only extended RAM (0x0A163B_6000..0x0A1657_FFFF)
 #   0x40B8_0000..0x40B9_BFFF  (112 KiB) : Extended feature RAM    (0x0A1658_0000..0x0A1659_BFFF)
 #   0x40B9_C000..0x40B9_FFFF   (16 KiB) : UI shared session RAM   (0x0A1659_C000..0x0A1659_FFFF)
 #   0x40BA_0000..0x40BD_FFFF  (256 KiB) : Fixed zero-heap LUT DRAM pool
@@ -71,7 +71,7 @@ ui_shared_size  = 0x0000_4000   # Top 16 KiB reserved for Layer-2 UI kit, asset 
 # To resize (e.g. 768 KiB -> 1 MiB), change ONLY `size` below (must be 4 KiB aligned).
 # va, limit_va, and code_va are derived automatically; dynamic wl_patch_init() and
 # static z52_static_early_reset_trampoline() zero used spans before first access.
-size               = 0x001C_4000   # 1,808 KiB (0x0A163B_C000..0x0A1657_FFFF)
+size               = 0x001C_A000   # 1,832 KiB (0x0A163B_6000..0x0A1657_FFFF)
 staging_pool_size  = 0x0017_C000   # Top 1,520 KiB (shared staging pool: PTP SD / Screenshot V1 / PCNNP / shutter_sound: 0x0A1640_4000..0x0A1657_FFFF)
 sd_chunk_size      = 0x0004_0000   # 256 KiB per ping-pong SD streaming slot
 

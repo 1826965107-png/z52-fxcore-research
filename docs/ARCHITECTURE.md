@@ -148,7 +148,7 @@ flowchart LR
 
 **为什么需要 `b_cond_skip`**　RAW 预拍需在 P1（`0x40E765DC`）与 P5（`0x40E719F0`）按条件跳过原指令以阻止提前释放，普通 `call` 跳板必定调原目标且看不到 `x19`/`x23`；`b_cond_skip` 保持零策略，细节见[静照专题](reference/STILL_CAPTURE.md)。
 
-**双视图 W^X 内存布局**　全目标 13 个内存分区由 [layout.toml](../firmware/z52_c120/layout.toml) 统一定义并在构建期执行无重叠校验（`python3 patch.py --show-layout`）。动态补丁 RX 视图 `0x40900000..0x40B7FFFF`、RW 别名 `0x0A16300000..0x0A1657FFFF`（总容量 `2.5 MiB`，尾部静态借出 `1,808 KiB` `ram.patch_ext`，有效代码上限锁定 `752 KiB` `0x40900000..0x409BBFFF`，静态构建代码上限同步收紧至 `0x409BC000` 并由 `z52_static_early_reset_trampoline` 在冷启/暖唤醒清零已分配 `patch_ext` 槽，格式见 [FIRMWARE_FORMAT](reference/FIRMWARE_FORMAT.md#启动挂点与动态加载)）。常驻代码位于 `0x408D4000..0x408FFFFF`，状态页在 `+0xF000`（`2,480 B / 4,096 B`，见 [z52_loader.h](../runtime/core/z52_loader.h)）。
+**双视图 W^X 内存布局**　全目标 13 个内存分区由 [layout.toml](../firmware/z52_c120/layout.toml) 统一定义并在构建期执行无重叠校验（`python3 patch.py --show-layout`）。动态补丁 RX 视图 `0x40900000..0x40B7FFFF`、RW 别名 `0x0A16300000..0x0A1657FFFF`（总容量 `2.5 MiB`，尾部静态借出 `1,832 KiB` `ram.patch_ext`，有效代码上限锁定 `728 KiB` `0x40900000..0x409B5FFF`，静态构建代码上限同步收紧至 `0x409B6000` 并由 `z52_static_early_reset_trampoline` 在冷启/暖唤醒清零已分配 `patch_ext` 槽，格式见 [FIRMWARE_FORMAT](reference/FIRMWARE_FORMAT.md#启动挂点与动态加载)）。常驻代码位于 `0x408D4000..0x408FFFFF`，状态页在 `+0xF000`（`2,480 B / 4,096 B`，见 [z52_loader.h](../runtime/core/z52_loader.h)）。
 
 ### 从伪色菜单到第一帧
 
@@ -187,7 +187,7 @@ flowchart LR
 
 | 地址范围（含末字节） | 用途 |
 | --- | --- |
-| 0x0A163BC000–0x0A1657FFFF | 1,808 KiB 补丁扩容 RAM（`ram.patch_ext`，代码洞物理别名 `0x409BC000..0x40B7FFFF`）：从 `WL.PATCH` 2.5 MiB 末尾静态划出并锁定 `WL_EFFECTIVE_CODE_MAX = 752 KiB`（`770,048 B`；零常驻 Loader 修改，动态模式由 `z52_wl_entry.c` 自动清零，静态模式代码上限收紧至 `0x409BC000` 并由 `z52_static_early_reset_trampoline` 在冷启与暖唤醒自动清零）；低 288 KiB（`0x0A163BC000..0x0A16403FFF`）供 `RamAllocator` 显式预留与三级溢出（当前 `ui_pool 64 KiB`、`shutter_sound 192 KiB`、`live_photo 16 KiB`，共 `272 / 288 KiB`），顶 1,520 KiB（`0x0A16404000..0x0A1657FFFF`）为 `Z52_SD_STAGING_VA` 共享暂存池，由 [z52_staging_pool.h](../runtime/services/z52_staging_pool.h) 原子互斥仲裁供 `shutter_sound` 224 KiB 转码窗、PTP 2×256 KiB SD 流、静态菜单截图 V1 与 PCNNP NPU 载荷两段暂存复用 |
+| 0x0A163B6000–0x0A1657FFFF | 1,832 KiB 补丁扩容 RAM（`ram.patch_ext`，代码洞物理别名 `0x409B6000..0x40B7FFFF`）：从 `WL.PATCH` 2.5 MiB 末尾静态划出并锁定 `WL_EFFECTIVE_CODE_MAX = 728 KiB`（`745,472 B`；零常驻 Loader 修改，动态模式由 `z52_wl_entry.c` 自动清零，静态模式代码上限收紧至 `0x409B6000` 并由 `z52_static_early_reset_trampoline` 在冷启与暖唤醒自动清零）；低 312 KiB（`0x0A163B6000..0x0A16403FFF`）供 `RamAllocator` 显式预留与三级溢出（当前 `ui_pool 64 KiB`、`shutter_sound 192 KiB`、`photo_fx_scratch 12 KiB`、`raw_precapture 25 KiB`、`live_photo 16 KiB`，共 `309 / 312 KiB`），顶 1,520 KiB（`0x0A16404000..0x0A1657FFFF`）为 `Z52_SD_STAGING_VA` 共享暂存池，由 [z52_staging_pool.h](../runtime/services/z52_staging_pool.h) 原子互斥仲裁供 `shutter_sound` 224 KiB 转码窗、PTP 2×256 KiB SD 流、静态菜单截图 V1 与 PCNNP NPU 载荷两段暂存复用 |
 | 0x0A16580000–0x0A1659FFFF | 128 KiB 扩展功能区 RAM：`0x0A16580000..0x0A1659BFFF`（112 KiB）供 `RamAllocator` 溢出分配（含按需 2,048 B `card_cfg` 槽，无卡上设置时不分配）；`0x0A1659C000..0x0A1659FFFF`（16 KiB）为 Layer-2 `z52_ui_shared_ram_t`（内嵌 8 层 `z52_view_stack_t`、75×40 字符 UTF-16LE 槽与双语字库缓存，冷启动与暖唤醒自动清零） |
 | 0x0A165A0000–0x0A165DFFFF | 共享 LUT 池 |
 | 0x0A165E0000–0x0A165EFFFF | QEMU 文件邮箱，QSD1 从区首开始，QSD2 目录在 +0xF000 |
