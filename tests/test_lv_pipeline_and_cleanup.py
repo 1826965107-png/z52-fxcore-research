@@ -444,7 +444,7 @@ int main(void) {
     assert(st.log_lut_frames == 2u && st.last_bypass_reason == Z52_LV_BYPASS_NONE);
     assert(ybuf[2][0] == 0x55u);
 
-    /* S-Log3 (+0xB0 == 1, +0x300 == "S-LOG3") -> GRADED */
+    /* S-Log3 (+0xB0 == 1, +0x360 == "S-LOG3") -> GRADED */
     memset(g_nctg_buf, 0, sizeof(g_nctg_buf));
     *(uint32_t *)(g_nctg_buf + FW_NCTG_TONE_TAG_OFF) = FW_NCTG_TONE_SDR;
     memcpy(g_nctg_buf + FW_NCTG_PC_NAME_OFF, "S-LOG3", 6u);
@@ -454,7 +454,7 @@ int main(void) {
     z52_lv_pipe_get_stats(&st);
     assert(st.log_lut_frames == 3u && ybuf[2][0] == 0x55u);
 
-    /* Log3G10 (+0xB0 == 1, +0x300 == "LOG3G10") -> GRADED */
+    /* Log3G10 (+0xB0 == 1, +0x360 == "LOG3G10") -> GRADED */
     memset(g_nctg_buf, 0, sizeof(g_nctg_buf));
     *(uint32_t *)(g_nctg_buf + FW_NCTG_TONE_TAG_OFF) = FW_NCTG_TONE_SDR;
     memcpy(g_nctg_buf + FW_NCTG_PC_NAME_OFF, "LOG3G10", 7u);

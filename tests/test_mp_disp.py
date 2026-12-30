@@ -83,6 +83,15 @@ class TestMpDispDriver(unittest.TestCase):
                 expected,
                 f"Expected BL {callee_va:#x} at {call_va:#x}: got {actual:#010x}, want {expected:#010x}",
             )
+        # Lock FW_NCTG_PC_NAME_OFF == 0x360 (desc[56] base +0x358 + name +0x8) against ROM
+        self.assertEqual(
+            struct.unpack_from("<I", fw, va_to_offset(0x406D6EA0))[0],
+            0x910D6112,  # add x18, x8, #0x358
+        )
+        self.assertEqual(
+            struct.unpack_from("<I", fw, va_to_offset(0x406D8E58))[0],
+            0x910022C0,  # add x0, x22, #0x8
+        )
 
     @unittest.skipUnless(shutil.which("clang") or shutil.which("cc"), "host C compiler required")
     def test_host_behavior_movieplay_cover_arbitration_and_nctg(self) -> None:

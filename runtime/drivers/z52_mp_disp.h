@@ -40,7 +40,7 @@ typedef struct z52_mp_disp_nctg {
     uint16_t orig_w;        /* +0x102: tag 0x1015 proxy original width */
     uint16_t orig_h;        /* +0x104: tag 0x1015 proxy original height */
     uint8_t  proxy_valid;   /* +0x106: 1 when tag 0x1015 parsed */
-    uint8_t  is_log;        /* 1 iff N-Log (+0xB0==2) or S-Log3/Log3G10 (+0xB0==1 + +0x300) */
+    uint8_t  is_log;        /* 1 iff N-Log (+0xB0==2) or S-Log3/Log3G10 (+0xB0==1 + +0x360) */
 } z52_mp_disp_nctg_t;
 
 /* Pure helper (MoviePlay): validate stock 16:9 LCD entry[0] geometry

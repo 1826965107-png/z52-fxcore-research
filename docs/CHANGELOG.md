@@ -43,7 +43,7 @@
   - 同步 CAS 包装单图解码/缩放邮箱回调（`0x0A049AE978 → 0x407E9468`），将 H.265 3:2 `.MOV` 与 N-RAW 3:2 `.NEV`/`.MP4` 代理（`NCM2 1920×1080` / `NCM1 640×360`）的 LCD 封面及概览/直方图子视口扩展至 `1024×682` 3:2（快翻 NCTG 未命中经 `0x406C6254(kind=2)` NCTH 安全填充，不改 `[img_info+0x39A/0x39C]`），实机全通。
 - **视频档 Log 回放与封面预览恢复自定义 3D LUT（[z52_lv_pipe.c](../runtime/drivers/z52_lv_pipe.c) / [z52_mp_disp.c](../runtime/drivers/z52_mp_disp.c) / [z52_log_lut.c](../features/video/log_lut/z52_log_lut.c) / [live_photo_pb.c](../features/photo/live_photo/live_photo_pb.c)）**：
   - 复用 `z52_lv_pipe_cache_t` 预留字 `+0x634` 作为原子 `pb_lut_inhibit_mask`，`live_photo` 借壳播放期间显式置位 `Z52_LV_PB_INHIBIT_LIVE_PHOTO` 并在完全退出后清除，零跨功能依赖；
-  - MoviePlay（槽 53）与单图封面预览（`0x407E9468` 解码后仅处理有效画面矩形、保留 16:9 纯黑边）在视频档开启自定义 3D LUT（`S02..S16`）时，仅对 NCTG 校验为 N-Log（`+0xB0==2`）或 S-Log3/Log3G10（`+0x300`）的 8-bit NV12 视频生效，实况照片、静照、SDR/HLG 视频、伪色与 `photo_fx` 严格豁免，实机验证通过。
+  - MoviePlay（槽 53）与单图封面预览（`0x407E9468` 解码后仅处理有效画面矩形、保留 16:9 纯黑边）在视频档开启自定义 3D LUT（`S02..S16`）时，仅对 NCTG 校验为 N-Log（`+0xB0==2`）或 S-Log3/Log3G10（`+0x360`）的 8-bit NV12 视频生效，实况照片、静照、SDR/HLG 视频、伪色与 `photo_fx` 严格豁免，实机验证通过。
 
 ### 2026-12-30 并行特性合入（双档常驻零漂移）
 

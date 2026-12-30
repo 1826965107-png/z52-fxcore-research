@@ -71,7 +71,7 @@
 #define FW_NCTG_PROXY_ORIG_W_OFF      0x102u          /* uint16_t: 4032 or 6048 */
 #define FW_NCTG_PROXY_ORIG_H_OFF      0x104u          /* uint16_t: 2688/4032 (3:2) or 2268/3402 (16:9) */
 #define FW_NCTG_PROXY_VALID_OFF       0x106u          /* uint8_t:  1 when tag 0x1015 parsed */
-#define FW_NCTG_PC_NAME_OFF           0x300u          /* char[20]: Picture Control name parsed by 0x406E9214 ("S-LOG3"/"LOG3G10") */
+#define FW_NCTG_PC_NAME_OFF           0x360u          /* char[20]: Picture Control name ("S-LOG3"/"LOG3G10"; desc[56] 0x406D6EA0 +0x358, 0x406D8E58 +0x8) */
 #define FW_NCTG_LOAD_PREVIEW_DIMS_VA  0x406C6254ULL   /* int32_t (*)(u32 kind, u32 ext, u32 fid, u16 wh[2]); locks NCTG mutex */
 #define FW_NCTG_LOAD_KIND_NCTH        2u              /* 0x43F55C40[1]=0 (NCTH 160x120); kind=1 (NCVW) rejects 3840x2560 & wipes cache */
 
