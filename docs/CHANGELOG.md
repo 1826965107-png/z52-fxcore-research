@@ -8,10 +8,20 @@
 
 | 项 | 值 |
 | --- | --- |
-| 日期 / 分支 | 2026-12-30 · `main` · **`cave_secondary` 内存扩容（`WL.PATCH` 恢复 2.5 MiB、`patch_ext` 扩至 3.5 MiB，`primary` 释出 33.6 KiB，双档常驻零漂移）** |
-| 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：**双档常驻逐字节零漂移、免重刷 `.bi`**——`release` **`0x53f14b68`**（80 / 128 槽，167+9 点，cave `36,660 / 180,224 B`）；`debug` **`0x751f5a4a`**（86 / 128 槽，179+9 点，cave `37,252 / 180,224 B`）。未刷入本版 `loader_id` 时须先按 [P-LDR-05](PITFALLS.md#p-ldr-05-已加载-debug-补丁时直接机内刷机卡死在-2030) 进纯原厂态重刷匹配 `eg2270_loader.bi` 并同步替换 `WL.PATCH`（`WL.SKIP` 不可撤销常驻刷写）。 |
-| 动态补丁 (`debug full` / `release full`) | `debug full`（13 模块，含 `ptp_debug`, `observer`）：`745,064 B`（`code = 745,000 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0xdbf7f62e`，`primary = 19,392 / 52,992 B, ext = 103,424 / 114,688 B, patch_ext = 349,056 / 1,572,864 B` + 2,048 KiB 共享暂存池）；`release full`（11 动态模块）：`671,912 B`（`code = 671,848 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0x9baabcdb`，`primary = 19,392 B, ext = 0 B`）。 |
-| 验证 | **宿主**：`selftest.py` 268 项全量通过（Pure-RO `data = 0 B, bss = 0 B`，双档常驻零漂移，`check_docs` 0 问题）。**QEMU**：`qemu_ptp_e2e.py`（Stage 2 + `DISP_SNAP` EN/ZH 像素级 100% 匹配 + 2 MiB `cave_secondary` 暂存互斥）与 `qemu_observer_e2e.py`（Stage 3 EventTrace/FrameSample/Hot-Probe/WP/BP/GDB Stub）全通。**实机**：Nikon Z5 II C1.20 已实机验证通过（`0xdbf7f62e`）：`0x0A16C77000..0x0A16FFFFFF` 全片未写底噪确认；新版 `cave_secondary` 补丁冷启/暖唤醒/菜单/N-RAW/快门音/实况与 2 MiB `staging_pool`（`crc32` 15.24 MiB/s、`acquire_count=12`、`busy=0`）全链正常，`shutter_sound`/`nraw_opengate`/`live_photo` 新槽位魔数就绪，36 KiB 护栏与未用高区零越界，`err_cnt=0`、`Blackbox=0`。 |
+| 日期 / 分支 | 2026-12-30 · `main` · **常驻 Loader 异步工作任务调度根治冷启半按掉帧（`0x41013668` 降至 `<1 µs`，双档 `loader_id` 更新，须重刷匹配 `.bi` + `WL.PATCH`）** |
+| 常驻 Loader (`release` / `debug`) | FXCore / ABI v3（**本次常驻已更新，须先按 [P-LDR-05](PITFALLS.md#p-ldr-05-已加载-debug-补丁时直接机内刷机卡死在-2030) 进纯原厂态重刷匹配 `eg2270_loader.bi` 并同步替换 `WL.PATCH`**）：`release` **`0xa1ded303`**（80 / 128 槽，167+9 点，cave `38,308 / 180,224 B`，`Z5_2_0120_loader.bin.DO_NOT_FLASH` `VERIFIED`，含配对 `.fxpatch`）；`debug` **`0x9ecb479b`**（86 / 128 槽，179+9 点，cave `38,900 / 180,224 B`，`Z5_2_0120_loader.bin.DO_NOT_FLASH` `VERIFIED`，含配对 `.fxpatch`）。`WL.SKIP` 不可撤销常驻刷写。 |
+| 动态补丁 (`debug full` / `release full`) | `debug full`（13 模块，含 `ptp_debug`, `observer`）：`747,112 B`（`code = 747,048 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0x3a8f6b96`，`primary = 23,488 / 44,800 B, ext = 103,424 / 114,688 B, patch_ext = 357,248 / 1,572,864 B` + 2,048 KiB 共享暂存池）；`release full`（11 动态模块）：`673,752 B`（`code = 673,688 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0x9c700904`，`primary = 23,488 / 44,800 B, ext = 0 B`）。 |
+| 验证 | **宿主**：`selftest.py` 270 项全量通过（含 `test_real_loader_host_async_worker_and_fallback` 多线程 pthread 非阻塞读卡/单核优先级反转退让/空闲抑制/无卡零任务/热拔插/已启任务拔卡超时收敛/失败回退/并发压测、`test_asset_svc_concurrent_cfg_lock_stress` 并发 `card_cfg` 压测、Pure-RO `data = 0 B, bss = 0 B`、`check_docs` 0 问题）。**QEMU**：`qemu_ptp_e2e.py`（Stage 2 + `DISP_SNAP` EN/ZH 像素级 100% 匹配）、`qemu_observer_e2e.py`（Stage 3 全项）及双档异步 Loader 回归全通（无卡 `IDLE`、`WL.SKIP`/`BAD_CRC`/有效包异步加载、菜单暂停/退出恢复、`fallbacks=0`，8 KiB 工作栈峰值 `release=1,200 B` / `debug=1,256 B`）。**实机（`debug` 档 `0x9ecb479b`）**：冷启暗场半按 AF 掉帧彻底消失；暖唤醒自动重载及 `log_lut`/`pcnnp_af`（5 槽 `live_mask=0x319`）恢复正常；`worker_tid=310`（`pri=185`, `prcid=3`, `worker_sync_fallbacks=0`）；8 KiB `loader_stack` 实机峰值 `3,664 / 8,192 B`（44.7%，余 `4,528 B`），`Blackbox = 0`。随后已将 `pcnnp_af` / `live_photo` 3 个后台任务栈统一扩至 8 KiB（仅改 `WL.PATCH`，免重刷 `.bi`；新 `WL.PATCH` 栈扩后待下次实机冷启复核）。 |
+
+### 2026-12-30 框架层常驻异步工作任务根治冷启半按掉帧（须重刷双档 `.bi` + `WL.PATCH`）
+
+- **实机与 C1.20 ROM 根因闭环（[P-LV-09](PITFALLS.md#p-lv-09-liveview-tick-同步-sd-io-阻塞-0x41013668-导致半按丢帧)）**：
+  - C1.20 反汇编与实机 R4-FULL vs R4-CTRL 对照证实：原厂 Mode-5 `R0C1` 每帧 VSYNC 严格限速 `<= 1` 帧且不丢弃 FIFO 积压；常驻挂点 `0x41013668` 位于持 LiveView 互斥锁 `0xA03FB9088` 的主循环 `0x41002148` 中。冷启时同步执行常驻读卡（~50 ms）+ `wl_patch_init()`（`observer_init` ~7.5–16.3 ms）+ 首拍业务 tick 恢复（`log_lut` `37.7 ms` + `photo_lut` `10.6 ms`）导致 `R0C0` 突发涌入 `R0C1` FIFO，造成 `p1/p2`/`a1/a2` 永久滞后并触发 `A+0x910=1` 跳帧（进出菜单重建 LiveView 后清零）。
+- **框架层统一根治与并发加固（[z52_loader.c](../runtime/core/z52_loader.c) / [z52_loader.h](../runtime/core/z52_loader.h) / [z52_asset_svc.c](../runtime/services/z52_asset_svc.c) / [layout.toml](../firmware/z52_c120/layout.toml) / [z52_ctl.py](../tools/z52_ctl.py)）**：
+  - 在 `ram.primary` `+0xB000..+0xCFFF`（由 `z52_gate_early_reset_trampoline` 在冷启与暖唤醒自动清零）划出 8 KiB 常驻工作栈（主功能区余 `21,312 B`），并在 `z52_loader_ram_t` 末尾 `+0x9B0..+0x9CF` 追加 32 B 异步工作任务状态（保持 `0x000..0x9AF` 与 `z52_loader_api_t` 192 B ABI v3 零偏移变动）；
+  - `z52_loader_tick()` 仅做 `<1 µs` 轻量状态检测与 Dekker 唤醒（含单核优先级反转退让与已启任务拔卡超时收敛），将 `z52_loader_try_load()`（含 `wl_patch_init()`）与全部 `ram->ticks[]` 周期分发统一卸载至按需创建的低优先级常驻后台 RTOS 任务（`FW_RTOS_PRIO_BG_LOW=185`、`FW_RTOS_CPU_WORKER=2`，稳态 `<=100 Hz` 合并节拍，菜单/回放自动静默休眠，无卡不创建任务，创建失败安全回退同步路径）；双档 `loader_id` 更新为 `release 0xa1ded303` / `debug 0x9ecb479b`；
+  - 针对后台低优先级 worker 与 `MenuApp` 并发窗口，在 `z52_asset_svc` 复用 `reserved0[0]` 增加叶锁 `cfg_lock` 串行化共享 `z52_card_cfg_ctx_t`（`z52_asset_svc_init` 同步改为 CAS + 休眠退让），并在 `photo_lut`/`log_lut`/`shutter_sound` 的 `*_try_recover()` 落盘发布前复核 `(recovery_state, pending_slot, snor_witness)` 防过期冷启恢复覆写用户菜单选择；
+  - **全仓自建 RTOS 任务栈实机审计与统一扩至 8 KiB（免重刷 `.bi`）**：实机 `stack 310..314` 排查发现原厂 `fw_fs_*` 调用栈普遍占 `3.5–4.0 KiB`，`live_photo` `mux_task`（`3,744 / 4,096 B`）、`cap_task`（`3,968 / 4,864 B`）与 `pcnnp_af` `scan_task`（`3,472 / 4,096 B`）余量仅 `352–896 B`；现将三者统一扩至 `8,192 B`（`pcnnp_af` `ram_bytes` `6,400 → 10,496 B`，`live_photo` `ram_bytes` `16,384 → 24,576 B`），与 `loader_worker`、`ptp_debug` 对齐全仓 8 KiB 基准。
 
 ### 2026-12-30 `cave_secondary` 内存扩容与历史布局解耦（免重刷 `.bi`）
 
@@ -50,7 +60,8 @@
 
 | 日期 | `loader_id` (`rel` / `dbg`) | 里程碑 |
 | --- | --- | --- |
-| 2026-12-30 | `0x53f14b68` / `0x751f5a4a` | `pcnnp_af` 零 SNOR 双副本 SD 持久化（`PCNNP{0,1}.BIN`，释放 2 bit SNOR）、5 行面板 +「启用自定义模型」总开关、按职责拆分为 6 个 TU 并完成对抗审查收口。 |
+| 2026-12-30 | `0xa1ded303` / `0x9ecb479b` | 常驻 Loader 异步工作任务调度（`+0xB000` 8 KiB 工作栈，`0x41013668` `<1 µs` 仅唤醒）与 `z52_asset_svc` `cfg_lock`/恢复防覆写加固，将冷启读卡、`wl_patch_init()` 与全部 `*_tick()` 统一迁离 LiveView 持锁主循环，根治冷启半按对焦掉帧（须重刷双档 `.bi` + `WL.PATCH`）。 |
+| 2026-12-30 | `0x53f14b68` / `0x751f5a4a` | `cave_secondary` 3.5 MiB 扩容（`WL.PATCH` 恢复 2.5 MiB）、3:2 满屏回放与 Log 回放 3D LUT、实况撕裂修复与 `pcnnp_af` 零 SNOR 双副本 SD 持久化。 |
 | 2026-12-29 | `0x53f14b68` / `0x751f5a4a` | 常驻 Loader 零盲等就绪边缘触发（移除 ~1.5 s 固定等待）、无 `Z52` 目录剪枝、免写成功 `WL.LOG`、`256 KiB` 读块与 8-bit 查表 CRC32 提速。 |
 | 2026-12-29 | `0x23bca089` / `0x610d9399` | `pcnnp_af` 4 行 UI 重构、`.pcn`/`.bin` 多后缀与 Z8 Bird 744 兼容、覆盖/错误弹窗与对抗审查 P0–P2 收口；`pcnnp_af` 与 `h265_opengate` 正式转正进 `--profile release`（`release` 80 槽）；共享暂存池 `staging_owners` 单一事实源并回收 `shutter_work` 96 KiB。 |
 | 2026-12-28 | `0xa0ec6e4a` / `0x610d9399` | `pcnnp_af` Phase-2 落地：IPU 门控槽 `80..87`、1,520 KiB 共享暂存池、`z52_staging_pool.h`、Clean-Room IPU 校验、闭门 64-bit NC 写入与热拔卡保守 ROM 回滚。 |

@@ -418,11 +418,21 @@ static void photo_lut_try_recover(volatile z52_photo_lut_state_t *st) {
     uint32_t rec_len = 0u;
     z52_asset_file_meta_t meta;
 
+    uint8_t witness = st->snor_witness;
     int32_t rrc = z52_asset_recover_selection(
         z52_asset_svc_global(), &k_photo_asset_spec,
-        slot, st->snor_witness, NULL,
+        slot, witness, NULL,
         stage, Z52_PHOTO_STAGE_CAP,
         &rec_drv, &rec_gen, rec_cid, &rec_has_cid, &rec_len, &meta);
+
+    /* Abort publishing if MenuApp changed the selection while SD recovery was in flight. */
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (st->recovery_state != Z52_PHOTO_REC_PENDING ||
+        st->pending_slot != slot ||
+        st->snor_witness != witness) {
+        z52_lut_scratch_unlock();
+        return;
+    }
 
     if (rrc == Z52_ASSET_RECOVER_OK) {
         z52_mipu_grade_t *grades = z52_photo_lut_slot_grades(slot);

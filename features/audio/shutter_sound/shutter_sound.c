@@ -433,40 +433,47 @@ static void z52_shutter_sync_card_cfg(volatile z52_shutter_sound_ram_t *ram, int
 
 #ifdef Z52_RAM_CARD_CFG_VA
     z52_card_cfg_ctx_t *cfg = z52_card_cfg_global();
-    if (cfg && cfg->magic == Z52_CARD_CFG_CTX_MAGIC) {
-        if (ram->cfg_pending_mask != 0u &&
-            (cfg->drive != ram->cfg_pending_drive || cfg->bound_mount_gen != ram->cfg_pending_gen)) {
-            shutter_drop_pending_cfg(ram);
-        }
+    if (cfg && z52_asset_cfg_try_lock(svc)) {
+        int      cfg_ok    = (cfg->magic == Z52_CARD_CFG_CTX_MAGIC) ? 1 : 0;
+        uint8_t  cfg_drv   = cfg_ok ? cfg->drive : 0u;
+        uint32_t cfg_gen   = cfg_ok ? cfg->bound_mount_gen : 0u;
+        uint8_t  cfg_vol   = cfg_ok ? z52_setting_get_shutter_sound_vol(cfg) : Z52_SHUTTER_VOL_DEFAULT;
+        uint8_t  cfg_mech  = cfg_ok ? z52_setting_get_shutter_mech_sound(cfg) : Z52_SHUTTER_MECH_DEFAULT;
+        z52_asset_cfg_unlock(svc);
 
-        if ((ram->cfg_pending_mask & 1u) != 0u) {
-            int32_t crc = z52_asset_cfg_commit_u8(
-                svc, Z52_SET_ID_SHUTTER_SOUND_VOL, ram->vol_level, NULL);
-            if (crc != Z52_ASSET_ERR_RECORDING) {
-                ram->cfg_pending_mask &= (uint8_t)~1u;
+        if (cfg_ok) {
+            if (ram->cfg_pending_mask != 0u &&
+                (cfg_drv != ram->cfg_pending_drive || cfg_gen != ram->cfg_pending_gen)) {
+                shutter_drop_pending_cfg(ram);
             }
-        } else {
-            uint8_t v = z52_setting_get_shutter_sound_vol(cfg);
-            ram->vol_level = (v < Z52_SHUTTER_VOL_LEVEL_COUNT) ? v : Z52_SHUTTER_VOL_DEFAULT;
-        }
 
-        if ((ram->cfg_pending_mask & 2u) != 0u) {
-            int32_t crc = z52_asset_cfg_commit_u8(
-                svc, Z52_SET_ID_SHUTTER_MECH_SOUND, ram->mech_shutter_sound, NULL);
-            if (crc != Z52_ASSET_ERR_RECORDING) {
-                ram->cfg_pending_mask &= (uint8_t)~2u;
+            if ((ram->cfg_pending_mask & 1u) != 0u) {
+                int32_t crc = z52_asset_cfg_commit_u8(
+                    svc, Z52_SET_ID_SHUTTER_SOUND_VOL, ram->vol_level, NULL);
+                if (crc != Z52_ASSET_ERR_RECORDING) {
+                    ram->cfg_pending_mask &= (uint8_t)~1u;
+                }
+            } else {
+                ram->vol_level = (cfg_vol < Z52_SHUTTER_VOL_LEVEL_COUNT) ? cfg_vol : Z52_SHUTTER_VOL_DEFAULT;
             }
-        } else {
-            uint8_t m = z52_setting_get_shutter_mech_sound(cfg);
-            ram->mech_shutter_sound = (m <= 1u) ? m : Z52_SHUTTER_MECH_DEFAULT;
-        }
 
-        if (ram->cfg_pending_mask == 0u) {
-            shutter_drop_pending_cfg(ram);
+            if ((ram->cfg_pending_mask & 2u) != 0u) {
+                int32_t crc = z52_asset_cfg_commit_u8(
+                    svc, Z52_SET_ID_SHUTTER_MECH_SOUND, ram->mech_shutter_sound, NULL);
+                if (crc != Z52_ASSET_ERR_RECORDING) {
+                    ram->cfg_pending_mask &= (uint8_t)~2u;
+                }
+            } else {
+                ram->mech_shutter_sound = (cfg_mech <= 1u) ? cfg_mech : Z52_SHUTTER_MECH_DEFAULT;
+            }
+
+            if (ram->cfg_pending_mask == 0u) {
+                shutter_drop_pending_cfg(ram);
+            }
+            ram->cfg_drive      = cfg_drv;
+            ram->cfg_loaded_gen = cfg_gen;
+            z52_mem_wmb();
         }
-        ram->cfg_drive      = cfg->drive;
-        ram->cfg_loaded_gen = cfg->bound_mount_gen;
-        z52_mem_wmb();
     }
 #endif
 }
@@ -828,11 +835,22 @@ static void z52_shutter_try_recover(volatile z52_shutter_sound_ram_t *ram) {
     uint32_t rec_len = 0u;
     z52_asset_file_meta_t meta;
 
+    uint8_t witness = ram->snor_witness;
     int32_t rrc = z52_asset_recover_selection(
         z52_asset_svc_global(), &k_shutter_asset_spec,
-        slot, ram->snor_witness, NULL,
+        slot, witness, NULL,
         work, Z52_SHUTTER_WORK_BYTES,
         &rec_drv, &rec_gen, rec_cid, &rec_has_cid, &rec_len, &meta);
+
+    /* Abort publishing if MenuApp changed the selection while SD recovery was in flight. */
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (ram->recovery_state != Z52_SHUTTER_REC_PENDING ||
+        ram->pending_slot != slot ||
+        ram->snor_witness != witness ||
+        ram->state.mode != Z52_SHUTTER_MODE_STOCK) {
+        z52_staging_release(Z52_STAGE_OWNER_SHUTTER);
+        return;
+    }
 
     if (rrc == Z52_ASSET_RECOVER_OK) {
         uint32_t pcm_bytes = 0u;

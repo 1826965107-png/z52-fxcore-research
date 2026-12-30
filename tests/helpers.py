@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parents[1]
 DEFAULT_FW_DIR = ROOT / "firmware" / "z52_c120"
 
 # Canonical frozen release Loader v3 baseline (single source of truth for tests)
-RELEASE_LOADER_ID = 0x53F14B68
+RELEASE_LOADER_ID = 0xA1DED303
 
 # ---------------------------------------------------------------------------
 # 1. Target generated headers & mock RAM slots

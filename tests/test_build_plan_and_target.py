@@ -1281,7 +1281,7 @@ class TestPhase0RecursivePageTreeAndStaticPatchExt(unittest.TestCase):
 
         # Spillover into cave_secondary patch_ext and strict rejection before 2048 KiB staging window (0x0A16E00000)
         ra = RamAllocator.from_target(Z52_C120_PROFILE, allow_ext=True, allow_patch_ext=True)
-        ra.reserve("fill_pri", 50 * 1024)
+        ra.reserve("fill_pri", b.primary_feature_ram_bytes - 1024)
         ra.reserve("fill_ext", 110 * 1024)
         self.assertEqual(ra.reserve("big_buf", 1500 * 1024), 0x0A16C80000)
         with self.assertRaisesRegex(ValueError, "Patch-Extended .* RAM exhausted"):

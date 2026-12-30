@@ -105,6 +105,8 @@ class TargetBudgets:
     isp_mipu_ram_size: int = 0x1000
     disp_va_ram_size: int = 0x1000
     loader_ram_size: int = 0x1000
+    loader_stack_va: int = 0
+    loader_stack_size: int = 0
     qsd_mailbox_va: int = 0
     qsd_mailbox_size: int = 0
     qsd_vfs_va: int = 0
@@ -138,6 +140,21 @@ class TargetBudgets:
                 f"Primary feature RAM limit {self.feature_ram_limit_va:#x} encroaches on "
                 f"driver RAM base {self.isp_mipu_ram_va:#x}"
             )
+        if self.loader_stack_size > 0:
+            if (self.loader_stack_va & 15) != 0 or self.loader_stack_size < 4096:
+                raise ValueError(
+                    f"Invalid loader_stack budget: va={self.loader_stack_va:#x}, size={self.loader_stack_size:#x}"
+                )
+            if self.feature_ram_limit_va > self.loader_stack_va:
+                raise ValueError(
+                    f"Primary feature RAM limit {self.feature_ram_limit_va:#x} encroaches on "
+                    f"loader stack {self.loader_stack_va:#x}"
+                )
+            if self.loader_stack_va + self.loader_stack_size > self.isp_mipu_ram_va:
+                raise ValueError(
+                    f"Loader stack ({self.loader_stack_va:#x}..{self.loader_stack_va + self.loader_stack_size:#x}) "
+                    f"encroaches on driver RAM base {self.isp_mipu_ram_va:#x}"
+                )
         if self.ext_ram_limit_va < self.ext_ram_va:
             raise ValueError(
                 f"Invalid extended RAM budget: limit {self.ext_ram_limit_va:#x} < start {self.ext_ram_va:#x}"
@@ -250,6 +267,8 @@ class TargetBudgets:
             "static_code_limit_va": hex(self.static_code_limit_va),
             "state_ram_va": hex(self.state_ram_va),
             "state_ram_size": self.state_ram_size,
+            "loader_stack_va": hex(self.loader_stack_va),
+            "loader_stack_size": self.loader_stack_size,
             "primary_feature_ram_bytes": self.primary_feature_ram_bytes,
             "ext_feature_ram_bytes": self.ext_feature_ram_bytes,
             "patch_ext_feature_ram_bytes": self.patch_ext_feature_ram_bytes,
@@ -496,6 +515,7 @@ class TargetProfile:
             ("LUT DRAM Pool", b.lut_pool_va, b.lut_pool_va + b.lut_pool_size, b.lut_pool_size, "RW DRAM (zero-heap LUTs)"),
             ("QSD1/QSD2 Mailbox", b.qsd_mailbox_va, b.qsd_mailbox_va + b.qsd_mailbox_size, b.qsd_mailbox_size, "RW DRAM (QEMU SD staging)"),
             ("Primary Core + Feature", b.state_ram_va, b.feature_ram_limit_va, b.feature_ram_limit_va - b.state_ram_va, "RW DRAM (early_reset zeroed)"),
+            ("Loader Worker Stack", b.loader_stack_va, b.loader_stack_va + b.loader_stack_size, b.loader_stack_size, "RW DRAM (resident async worker)"),
             ("Drivers + Loader RAM", b.isp_mipu_ram_va, b.state_ram_va + b.state_ram_size, b.state_ram_va + b.state_ram_size - b.isp_mipu_ram_va, "RW DRAM (MIPU/DISP/Loader)"),
             ("Patch-Ext Feature RAM", b.patch_ext_ram_va, b.patch_ext_ram_limit_va, b.patch_ext_feature_ram_bytes, "RW DRAM (cave_secondary, wl_patch_init/static early_reset zeroed)"),
             ("Shared Staging Pool", b.sd_staging_ram_va, b.sd_staging_ram_va + b.sd_staging_ram_size, b.sd_staging_ram_size, "RW DRAM (cave_secondary, atomic staging_arb)"),

@@ -25,6 +25,8 @@ from firmware.z52_c120.symbols import (
     ISP_MIPU_RAM_VA,
     LOADER_RAM_SIZE,
     LOADER_RAM_VA,
+    LOADER_STACK_SIZE,
+    LOADER_STACK_VA,
     LUT_POOL_SIZE,
     LUT_POOL_VA,
     STATE_RAM_SIZE,
@@ -168,8 +170,11 @@ class TestAllocators(unittest.TestCase):
         with self.assertRaises(ValueError):
             ram.reserve("feat2", 0x300)
 
-        # Default RamAllocator MUST reserve the top 12 KB (+0xD000..+0xFFFF) for fixed
-        # Layer-2 driver slots (ISP_MIPU +0xD000, DISP_VA +0xE000) and resident loader (+0xF000)
+        # Default RamAllocator MUST reserve the top 20 KB (+0xB000..+0xFFFF) for resident worker
+        # stack (+0xB000..+0xCFFF), Layer-2 driver slots (ISP_MIPU +0xD000, DISP_VA +0xE000),
+        # and resident loader (+0xF000)
+        self.assertEqual(LOADER_STACK_VA, 0x0A165FB000)
+        self.assertEqual(LOADER_STACK_SIZE, 0x2000)
         self.assertEqual(ISP_MIPU_RAM_VA, 0x0A165FD000)
         self.assertEqual(ISP_MIPU_RAM_SIZE, 0x1000)
         self.assertEqual(DISP_VA_RAM_VA, 0x0A165FE000)
@@ -177,7 +182,7 @@ class TestAllocators(unittest.TestCase):
         self.assertEqual(LOADER_RAM_VA, STATE_RAM_VA + STATE_RAM_SIZE - LOADER_RAM_SIZE)
         self.assertEqual(LOADER_RAM_VA, 0x0A165FF000)
         self.assertEqual(LOADER_RAM_SIZE, 0x1000)
-        self.assertEqual(FEATURE_RAM_LIMIT_VA, ISP_MIPU_RAM_VA)
+        self.assertEqual(FEATURE_RAM_LIMIT_VA, LOADER_STACK_VA)
         default_ram = RamAllocator()
         self.assertEqual(default_ram.start_va, STATE_RAM_VA + CORE_RAM_SIZE)
         self.assertEqual(default_ram.limit_va, FEATURE_RAM_LIMIT_VA)

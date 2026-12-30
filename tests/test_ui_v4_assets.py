@@ -1394,6 +1394,187 @@ int main(void) {
             )
             self.assertIn("C5_ASSET_SVC_ADVERSARIAL_ALL_OK", run.stdout)
 
+    def test_asset_svc_concurrent_cfg_lock_stress(self) -> None:
+        """Real-pthread concurrency stress: loader worker recovery/flush vs MenuApp cfg commits."""
+        harness = r"""
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include "z52_asset_svc.h"
+#include "z52_card_cfg.h"
+
+static pthread_mutex_t g_fs_mu = PTHREAD_MUTEX_INITIALIZER;
+static uint8_t  g_cfg_files[2][Z52_CARD_CFG_MAX_FILE];
+static uint32_t g_cfg_lens[2];
+static int      g_cfg_exists[2];
+static int      g_stop = 0;
+
+void z52_asset_svc_host_sleep_ms(uint32_t ms) {
+    struct timespec ts;
+    ts.tv_sec = 0;
+    ts.tv_nsec = (long)((ms > 1u ? 1u : ms) * 200000u);
+    (void)nanosleep(&ts, NULL);
+}
+
+static int cfg_slot_from_path(const char *rel) {
+    if (strcmp(rel, "Z52\\CFG0.BIN") == 0) return 0;
+    if (strcmp(rel, "Z52\\CFG1.BIN") == 0) return 1;
+    return -1;
+}
+
+static uint32_t io_mount_gen(void *u, char drv) { (void)u; return (drv == 'A') ? 1u : 0u; }
+static int io_is_rec(void *u) { (void)u; return 0; }
+static int32_t io_ensure_dir(void *u, char d, uint32_t g, const char *p) {
+    (void)u; (void)d; (void)g; (void)p; return Z52_CARD_CFG_OK;
+}
+static int32_t io_read_file(void *u, char d, uint32_t g, const char *rel,
+                            void *dst, uint32_t max_len, uint32_t *out_len) {
+    (void)u; (void)d; (void)g;
+    int s = cfg_slot_from_path(rel);
+    if (s < 0) return -3; /* Z52_FS_ERR_OPEN */
+    pthread_mutex_lock(&g_fs_mu);
+    if (!g_cfg_exists[s] || g_cfg_lens[s] > max_len) {
+        pthread_mutex_unlock(&g_fs_mu);
+        return -3; /* Z52_FS_ERR_OPEN */
+    }
+    memcpy(dst, g_cfg_files[s], g_cfg_lens[s]);
+    *out_len = g_cfg_lens[s];
+    pthread_mutex_unlock(&g_fs_mu);
+    return 0;
+}
+static int32_t io_write_file(void *u, char d, uint32_t g, const char *rel,
+                             const void *src, uint32_t len) {
+    (void)u; (void)d; (void)g;
+    int s = cfg_slot_from_path(rel);
+    if (s < 0 || len > Z52_CARD_CFG_MAX_FILE) return Z52_CARD_CFG_ERR_IO;
+    pthread_mutex_lock(&g_fs_mu);
+    memcpy(g_cfg_files[s], src, len);
+    g_cfg_lens[s] = len;
+    g_cfg_exists[s] = 1;
+    pthread_mutex_unlock(&g_fs_mu);
+    return Z52_CARD_CFG_OK;
+}
+
+static uint32_t aio_dcnt(void *u) { (void)u; return 1u; }
+static char aio_dat(void *u, uint32_t idx) { (void)u; return idx == 0u ? 'A' : '\0'; }
+static int aio_rcid(void *u, char d, uint8_t out[16]) { (void)u; (void)d; memset(out, 0x5A, 16); return 1; }
+
+static z52_asset_svc_ctx_t g_svc;
+static z52_card_cfg_ctx_t  g_cfg;
+static z52_card_cfg_io_t   g_cio = {
+    .mount_gen = io_mount_gen,
+    .is_recording = io_is_rec,
+    .ensure_dir = io_ensure_dir,
+    .read_file_gen = io_read_file,
+    .write_file_gen = io_write_file,
+};
+static z52_asset_io_t g_aio = {
+    .drive_count = aio_dcnt,
+    .drive_at = aio_dat,
+    .mount_gen = io_mount_gen,
+    .read_cid = aio_rcid,
+    .is_recording = io_is_rec,
+    .cfg_io = &g_cio,
+    .cfg_ctx = &g_cfg,
+    .patch_drive = 'A',
+    .patch_mount_gen = 1u,
+};
+static const z52_asset_spec_t g_spec = {
+    .asset_class = Z52_ASSET_CLASS_PHOTO_LUT,
+    .slot_min = 1u,
+    .slot_max = 16u,
+    .cfg_key_id = 10u,
+    .import_dir = "IMPORT\\PHOTO",
+    .lib_dir = "Z52\\LIB\\PHOTO",
+    .ext = "ZPL",
+};
+
+static void *worker_thread(void *arg) {
+    (void)arg;
+    uint8_t work[256];
+    char drv = 0;
+    uint32_t gen = 0u, flen = 0u;
+    uint8_t cid[16], has_cid = 0u;
+    z52_asset_file_meta_t meta;
+    while (!__atomic_load_n(&g_stop, __ATOMIC_ACQUIRE)) {
+        (void)z52_asset_cfg_ensure_loaded(&g_svc, &g_aio);
+        (void)z52_asset_cfg_flush_if_dirty(&g_svc, &g_aio);
+        (void)z52_asset_recover_selection(
+            &g_svc, &g_spec, 2u, 1u, &g_aio, work, sizeof(work),
+            &drv, &gen, cid, &has_cid, &flen, &meta);
+    }
+    return NULL;
+}
+
+int main(void) {
+    memset(&g_svc, 0, sizeof(g_svc));
+    memset(&g_cfg, 0, sizeof(g_cfg));
+    pthread_t th;
+    assert(pthread_create(&th, NULL, worker_thread, NULL) == 0);
+    for (uint32_t i = 0u; i < 80u; i++) {
+        uint8_t v = (uint8_t)(i & 0x7Fu);
+        assert(z52_asset_cfg_commit_u8(&g_svc, 20u, v, &g_aio) == Z52_ASSET_OK);
+        if ((i & 7u) == 0u) {
+            int32_t clr = z52_asset_clear_selection(&g_svc, &g_spec, &g_aio);
+            assert(clr == Z52_ASSET_SEL_OK);
+        }
+    }
+    __atomic_store_n(&g_stop, 1, __ATOMIC_RELEASE);
+    pthread_join(th, NULL);
+
+    assert(g_cfg.commit_errors == 0u);
+    assert(g_cfg.dirty == 0u);
+    uint8_t final_v = 0xFFu;
+    assert(z52_card_cfg_get_u8(&g_cfg, 20u, &final_v) == Z52_CARD_CFG_OK);
+    assert(final_v == 79u);
+
+    /* Fresh reload from dual-copy files must verify cleanly and recover final_v == 79 */
+    z52_card_cfg_ctx_t verify_cfg;
+    memset(&verify_cfg, 0, sizeof(verify_cfg));
+    assert(z52_card_cfg_load(&verify_cfg, 'A', 1u, &g_cio) == Z52_CARD_CFG_OK);
+    assert(verify_cfg.status == Z52_CARD_CFG_ST_OK);
+    uint8_t reloaded_v = 0xFFu;
+    assert(z52_card_cfg_get_u8(&verify_cfg, 20u, &reloaded_v) == Z52_CARD_CFG_OK);
+    assert(reloaded_v == 79u);
+    printf("ASSET_SVC_CFG_LOCK_STRESS_OK\n");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            src = td_p / "test_cfg_lock_stress.c"
+            src.write_text(harness, encoding="utf-8")
+            run = compile_and_run_host_c(
+                self,
+                [
+                    RUNTIME_DIR / "services" / "z52_crc32.c",
+                    RUNTIME_DIR / "services" / "z52_str.c",
+                    RUNTIME_DIR / "services" / "z52_card_cfg.c",
+                    RUNTIME_DIR / "services" / "z52_file_browse.c",
+                    RUNTIME_DIR / "services" / "z52_asset_svc.c",
+                    src,
+                ],
+                include_dirs=[RUNTIME_DIR / "services"],
+                extra_flags=(
+                    "-Wall", "-Wextra", "-Werror", "-Wno-missing-field-initializers",
+                    "-DZ52_FILE_BROWSE_HOST_STANDALONE",
+                    "-DZ52_ASSET_SVC_HOST_STANDALONE",
+                    "-DZ52_ASSET_SVC_HOST_SLEEP_HOOK",
+                    "-DZ52_CARD_CFG_HOST_STANDALONE",
+                ),
+                link_flags=("-pthread",),
+                work_dir=td_p,
+                include_runtime=False,
+                include_fw=False,
+                exe_name="test_cfg_lock_stress",
+            )
+            self.assertIn("ASSET_SVC_CFG_LOCK_STRESS_OK", run.stdout)
+
     def test_aarch64_pure_ro_and_stack_usage_under_4kb(self) -> None:
         """All C5 runtime modules must compile AArch64 Pure-RO (data=0, bss=0) with <= 4 KiB per-fn stack."""
         c5_sources = (

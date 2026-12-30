@@ -20,6 +20,7 @@
  */
 
 #define Z52_ASSET_SVC_MAGIC         0x5A354153u /* "Z5AS" */
+#define Z52_ASSET_SVC_MAGIC_INITING 0x494E4954u /* "INIT": transient SMP init sentinel */
 #define Z52_ASSET_REC_MAGIC         0x5A354152u /* "Z5AR" */
 #define Z52_ASSET_REC_VERSION       1u
 #define Z52_ASSET_JRN_MAGIC         0x5A354A4Eu /* "Z5JN" */
@@ -241,7 +242,8 @@ typedef struct z52_asset_svc_ctx {
     uint32_t        recoveries_done;
     uint32_t        recoveries_ambiguous;
     uint8_t         last_witness[Z52_ASSET_CLASS_MAX + 1u];
-    uint32_t        reserved0[4];
+    uint32_t        cfg_lock;            /* Atomic 0/1 leaf lock protecting shared z52_card_cfg_ctx_t */
+    uint32_t        reserved0[3];
     z52_asset_job_t job;
 } z52_asset_svc_ctx_t;
 
@@ -280,6 +282,21 @@ typedef struct z52_asset_stream {
 void    z52_asset_svc_init(z52_asset_svc_ctx_t *ctx);
 int     z52_asset_is_slot_write_locked(
     const z52_asset_svc_ctx_t *ctx, uint8_t asset_class, uint32_t slot, char drive);
+
+/* Leaf lock protecting shared z52_card_cfg_ctx_t across loader worker and MenuApp tasks. */
+static inline int z52_asset_cfg_try_lock(z52_asset_svc_ctx_t *ctx) {
+    if (!ctx) return 0;
+    uint32_t exp = 0u;
+    return __atomic_compare_exchange_n(
+               &ctx->cfg_lock, &exp, 1u, 0, __ATOMIC_ACQUIRE, __ATOMIC_RELAXED)
+               ? 1
+               : 0;
+}
+
+static inline void z52_asset_cfg_unlock(z52_asset_svc_ctx_t *ctx) {
+    if (!ctx) return;
+    __atomic_store_n(&ctx->cfg_lock, 0u, __ATOMIC_RELEASE);
+}
 
 /* ---- Locked-Volume FileRef Streaming (for pure codecs — zero A/B search!) ---- */
 

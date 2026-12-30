@@ -165,8 +165,8 @@
 ### P-LV-09 LiveView tick 同步 SD I/O 阻塞 `0x41013668` 导致半按丢帧
 
 - **现象**：冷启动首次进入 LiveView 后（即使关闭所有 LUT/FX/实况），在暗光 `30 → 60 fps` 半按对焦瞬间显示提交（槽 17）精确卡顿 `83.4 ms`（丢 4 帧），而上游 ISP（槽 12）无丢帧；进一次菜单重建 LiveView 后恢复。
-- **根因**：业务 `*_tick()` 运行在原厂 LiveView 管线线程 `0x41013668` 上，若在 tick 内调用 `z52_asset_ensure_dirs()` 或无条件 `z52_asset_cfg_sync()`，同步 SD VFS 建目录/读盘会阻塞 `0x41013668` 约 `230 ms`，破坏首次 LiveView 会话的显示节拍；此外关闭态无条件 `res->bypass_cache = 1` 与 `ptp_debug` 20 Hz `WL.DBG` 轮询也会在 LiveView 期间增加无谓开销。
-- **修法**：[asset_mgr.c](../runtime/ui/widgets/asset_mgr.c) 在菜单打开/换卡时按 `z52_asset_mgr_desc_t.import_dir` 统一调用 `z52_asset_ensure_dirs()`（`lib_dir` 已由 [z52_asset_svc.c](../runtime/services/z52_asset_svc.c) 导入时按需创建，不重复声明）；tick 内仅调用零 I/O 快路径 `z52_asset_cfg_flush_if_dirty()`；[test_architecture_audit.py](../tests/test_architecture_audit.py) 硬禁在 `z52_*_tick()` 中调用 `z52_asset_ensure_dirs(` / `z52_asset_cfg_sync(`。
+- **根因**：C1.20 ROM 反汇编与实机 R4 对照证实：原厂 Mode-5 `R0C1`（`0xA02BD8578`）每次消费都清 `0x50A8` 再等新硬件 VSYNC ISR，严格限速 `<= 1` 帧/VSYNC 且从不丢弃 FIFO 积压；而常驻周期挂点 `0x41013668` 位于持互斥锁 `0xA03FB9088` 的单线程 LiveView 帧管理主循环 `0x41002148` 内。冷启时同步执行常驻读卡（~50 ms，随补丁向 2.5 MiB 增长线性放大）+ `wl_patch_init()`（如 `z52_observer_init` 2 次 SD RPC）+ 首拍业务 tick 同步读卡恢复（`log_lut` `37.7 ms`、`photo_lut` `10.6 ms`、`shutter_sound` 用户 WAV 等）会引发多帧突发涌入 `R0C0 → R0C1` FIFO，把 `p1/p2` 与 `a1/a2` 永久卡在滞后状态，每次参数变动即置 `A+0x910=1` 连续跳过 2～4 帧显示提交（进出菜单重建 LiveView 后清零）。
+- **修法**：除已在 [asset_mgr.c](../runtime/ui/widgets/asset_mgr.c) / [test_architecture_audit.py](../tests/test_architecture_audit.py) 收口建目录与 `cfg_sync` 外，最终在**常驻框架层**（[z52_loader.c](../runtime/core/z52_loader.c) / [layout.toml](../firmware/z52_c120/layout.toml) `+0xB000..+0xCFFF` 8 KiB 工作栈）一劳永逸根治：`z52_loader_tick()` 在 `0x41013668` 上仅执行 `<1 µs` 轻量判断与 Dekker 唤醒，将 `z52_loader_try_load()`（含 `wl_patch_init()`）及全部 `ram->ticks[]` 周期回调统一卸载至低优先级常驻后台 RTOS 任务（`FW_RTOS_PRIO_BG_LOW=185`、`FW_RTOS_CPU_WORKER=2`，稳态 `<=100 Hz` 合并节拍，菜单/回放自动静默休眠，创建失败安全回退同步路径），彻底消除冷启与大补丁对 LiveView 主循环的阻塞。
 
 ### P-LV-10 槽 37 `flag_pred_eval` 常驻跳板高频保存恢复导致半按对焦掉帧
 

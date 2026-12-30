@@ -74,6 +74,7 @@ LV_CTRL_VA = STATE_RAM_VA + 0xC0
 LOADER_API_OFFSET = 0x8C0
 LOADER_TAIL_OFFSET = 0x980
 LOADER_PROFILE_NAMES = {0: "release", 1: "debug"}
+LOADER_WORKER_STATE_NAMES = {0: "IDLE", 1: "STARTING", 2: "RUNNING", 3: "FAILED"}
 
 # SNOR Persistence Words 2..4 (0x0F20, 0x0F2C, 0x0F4B)
 PERSIST_WORD2_VA = FW_DATA.PERSIST_WORD2_VA
@@ -828,7 +829,7 @@ def _cmd_loader_status(ctx: _CtlCtx) -> None:
     with ctx.qmp() as qmp:
         words = qmp.read_words(LOADER_STATE_VA, 16)
         api_words = qmp.read_words(LOADER_STATE_VA + LOADER_API_OFFSET, 16)
-        tail_words = qmp.read_words(LOADER_STATE_VA + LOADER_TAIL_OFFSET, 12)
+        tail_words = qmp.read_words(LOADER_STATE_VA + LOADER_TAIL_OFFSET, 20)
     (
         magic, abi_ver, loaded, source, patch_crc32, patch_size,
         feature_mask, tick_cnt, hook_cnt, profile_word, load_errs,
@@ -872,11 +873,21 @@ def _cmd_loader_status(ctx: _CtlCtx) -> None:
         (
             no_file_retries, read_err_retries, load_in_progress, mounted_mask,
             mg0, mg1, lpg0, lpg1, _t_pgen, _t_pdrv, qsd_pgen, _res_tail,
+            worker_tid_u, worker_state, worker_waiting, work_pending,
+            worker_passes, worker_tick_runs, worker_sync_fallbacks, _w_res,
         ) = tail_words
+        worker_tid = worker_tid_u - 0x100000000 if worker_tid_u >= 0x80000000 else worker_tid_u
         info.update({
             "mounted_mask": mounted_mask, "mount_gen": [mg0, mg1], "last_probe_gen": [lpg0, lpg1],
             "qsd_probe_gen": qsd_pgen, "no_file_retries": no_file_retries,
             "read_err_retries": read_err_retries, "load_in_progress": bool(load_in_progress),
+            "worker_tid": worker_tid,
+            "worker_state": LOADER_WORKER_STATE_NAMES.get(worker_state, f"UNKNOWN({worker_state})"),
+            "worker_waiting": bool(worker_waiting),
+            "work_pending": bool(work_pending),
+            "worker_passes": worker_passes,
+            "worker_tick_runs": worker_tick_runs,
+            "worker_sync_fallbacks": worker_sync_fallbacks,
         })
     try:
         meta = _read_loader_manifest_meta(ctx.manifest)

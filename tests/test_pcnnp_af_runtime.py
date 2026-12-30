@@ -27,7 +27,7 @@ class TestPcnnpAfRuntimeIntegration(unittest.TestCase):
 #include <stdint.h>
 #include <stddef.h>
 extern uint8_t  g_ui_ram_buf[0x4000];
-extern uint8_t  g_pcnnp_ram_buf[6400];
+extern uint8_t  g_pcnnp_ram_buf[10496];
 extern uint8_t  g_staging_arb_buf[64];
 extern uint8_t  g_sd_staging_buf[0x4000];
 extern uint8_t  g_qsd2_buf[2112];
@@ -187,10 +187,10 @@ static inline int z52_rtos_signal(int32_t tid) { (void)tid; return 0; }
 #ifndef Z52_RAM_SLOTS_H
 #define Z52_RAM_SLOTS_H
 #include <stdint.h>
-extern uint8_t g_pcnnp_ram_buf[6400];
+extern uint8_t g_pcnnp_ram_buf[10496];
 extern uint8_t g_staging_arb_buf[64];
 #define Z52_RAM_PCNNP_AF_VA      ((uint64_t)(uintptr_t)g_pcnnp_ram_buf)
-#define Z52_RAM_PCNNP_AF_SIZE    6400u
+#define Z52_RAM_PCNNP_AF_SIZE    10496u
 #define Z52_RAM_STAGING_ARB_VA   ((uint64_t)(uintptr_t)g_staging_arb_buf)
 #define Z52_RAM_STAGING_ARB_SIZE 64u
 #define Z52_STAGE_OWNER_PCNNP    1u
@@ -204,7 +204,7 @@ extern uint8_t g_staging_arb_buf[64];
 #include <string.h>
 
 uint8_t  g_ui_ram_buf[0x4000] __attribute__((aligned(16)));
-uint8_t  g_pcnnp_ram_buf[6400] __attribute__((aligned(64)));
+uint8_t  g_pcnnp_ram_buf[10496] __attribute__((aligned(64)));
 uint8_t  g_staging_arb_buf[64] __attribute__((aligned(64)));
 uint8_t  g_sd_staging_buf[0x4000] __attribute__((aligned(64)));
 uint8_t  g_qsd2_buf[2112] __attribute__((aligned(64)));

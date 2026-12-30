@@ -78,10 +78,39 @@ uint8_t z52_asset_next_witness(uint8_t prev_witness) {
     return next;
 }
 
+static void as_sleep_1ms(void) {
+#if defined(Z52_ASSET_SVC_HOST_SLEEP_HOOK)
+    extern void z52_asset_svc_host_sleep_ms(uint32_t ms);
+    z52_asset_svc_host_sleep_ms(1u);
+#elif !defined(Z52_ASSET_SVC_HOST_STANDALONE) && defined(FW_BE_BARE_METAL) && FW_BE_BARE_METAL
+    fw_be_rtos_sleep_ms(1u);
+#endif
+}
+
+static int as_cfg_lock_wait(z52_asset_svc_ctx_t *ctx) {
+    if (!ctx) return 0;
+    for (uint32_t i = 0u; i < 2000u; i++) {
+        if (z52_asset_cfg_try_lock(ctx)) return 1;
+        as_sleep_1ms();
+    }
+    return 0;
+}
+
 void z52_asset_svc_init(z52_asset_svc_ctx_t *ctx) {
     if (!ctx) return;
-    if (ctx->magic == Z52_ASSET_SVC_MAGIC) return;
-    as_zero(ctx, (uint32_t)sizeof(*ctx));
+    for (;;) {
+        uint32_t cur = __atomic_load_n(&ctx->magic, __ATOMIC_ACQUIRE);
+        if (cur == Z52_ASSET_SVC_MAGIC) return;
+        if (cur == Z52_ASSET_SVC_MAGIC_INITING) {
+            as_sleep_1ms();
+            continue;
+        }
+        if (__atomic_compare_exchange_n(&ctx->magic, &cur, Z52_ASSET_SVC_MAGIC_INITING, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            break;
+        }
+    }
+    as_zero((uint8_t *)ctx + sizeof(ctx->magic), (uint32_t)(sizeof(*ctx) - sizeof(ctx->magic)));
     ctx->next_req_id        = 1u;
     ctx->next_selection_ver = 1u;
 #ifndef Z52_ASSET_SVC_HOST_STANDALONE
@@ -89,7 +118,7 @@ void z52_asset_svc_init(z52_asset_svc_ctx_t *ctx) {
 #else
     __atomic_thread_fence(__ATOMIC_RELEASE);
 #endif
-    ctx->magic = Z52_ASSET_SVC_MAGIC;
+    __atomic_store_n(&ctx->magic, Z52_ASSET_SVC_MAGIC, __ATOMIC_RELEASE);
 }
 
 int z52_asset_is_slot_write_locked(
@@ -1533,27 +1562,9 @@ static const z52_card_cfg_io_t *as_get_cfg_io(const z52_asset_io_t *io) {
     return io ? io->cfg_io : NULL;
 }
 
-static int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io);
+static int32_t z52_asset_cfg_sync_locked(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io);
 
-int32_t z52_asset_cfg_flush_if_dirty(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io) {
-    if (!ctx || !ctx->cfg_loaded || aio_is_recording(io)) return Z52_ASSET_OK;
-    z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);
-    if (!cfg || cfg->magic != Z52_CARD_CFG_CTX_MAGIC || !cfg->dirty) {
-        return Z52_ASSET_OK;
-    }
-    /* Only auto-flush recording-deferred or fresh dirty commits in LiveView ticks;
-     * hard media failures (ERR_IO / ERR_VERIFY / ERR_LOCKED on write-protected, full,
-     * or read-only media) must not spin at 140 Hz. Explicit UI commits still retry. */
-    if (cfg->last_error != Z52_CARD_CFG_OK &&
-        cfg->last_error != Z52_CARD_CFG_ERR_RECORDING) {
-        return Z52_ASSET_OK;
-    }
-    return z52_asset_cfg_sync(ctx, io);
-}
-
-int32_t z52_asset_cfg_ensure_loaded(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io) {
-    if (!ctx) return Z52_ASSET_ERR_ARG;
-    z52_asset_svc_init(ctx);
+static int32_t z52_asset_cfg_ensure_loaded_locked(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io) {
     z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);
     if (!cfg) return Z52_ASSET_ERR_UNSUPPORTED;
     const z52_card_cfg_io_t *cio = as_get_cfg_io(io);
@@ -1587,30 +1598,67 @@ int32_t z52_asset_cfg_ensure_loaded(z52_asset_svc_ctx_t *ctx, const z52_asset_io
     return Z52_ASSET_OK;
 }
 
+int32_t z52_asset_cfg_flush_if_dirty(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io) {
+    if (!ctx || !ctx->cfg_loaded || aio_is_recording(io)) return Z52_ASSET_OK;
+    if (!z52_asset_cfg_try_lock(ctx)) return Z52_ASSET_OK;
+    int32_t rc = Z52_ASSET_OK;
+    z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);
+    if (ctx->cfg_loaded && cfg && cfg->magic == Z52_CARD_CFG_CTX_MAGIC && cfg->dirty) {
+        /* Only auto-flush recording-deferred or fresh dirty commits in LiveView ticks;
+         * hard media failures (ERR_IO / ERR_VERIFY / ERR_LOCKED on write-protected, full,
+         * or read-only media) must not spin at 140 Hz. Explicit UI commits still retry. */
+        if (cfg->last_error == Z52_CARD_CFG_OK ||
+            cfg->last_error == Z52_CARD_CFG_ERR_RECORDING) {
+            rc = z52_asset_cfg_sync_locked(ctx, io);
+        }
+    }
+    z52_asset_cfg_unlock(ctx);
+    return rc;
+}
+
+int32_t z52_asset_cfg_ensure_loaded(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io) {
+    if (!ctx) return Z52_ASSET_ERR_ARG;
+    z52_asset_svc_init(ctx);
+    if (!as_cfg_lock_wait(ctx)) return Z52_ASSET_ERR_BUSY;
+    int32_t rc = z52_asset_cfg_ensure_loaded_locked(ctx, io);
+    z52_asset_cfg_unlock(ctx);
+    return rc;
+}
+
 int32_t z52_asset_cfg_commit_u8(
     z52_asset_svc_ctx_t  *ctx,
     uint16_t              key_id,
     uint8_t               val,
     const z52_asset_io_t *io) {
     if (!ctx || key_id == 0u) return Z52_ASSET_ERR_ARG;
-    int32_t lrc = z52_asset_cfg_ensure_loaded(ctx, io);
-    if (lrc != Z52_ASSET_OK) return lrc;
+    z52_asset_svc_init(ctx);
+    if (!as_cfg_lock_wait(ctx)) return Z52_ASSET_ERR_BUSY;
 
-    z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);
-    if (!cfg) return Z52_ASSET_ERR_UNSUPPORTED;
-    if (cfg->drive == (uint8_t)'Q') return Z52_ASSET_ERR_READONLY;
-
-    int32_t src = z52_card_cfg_set_u8(cfg, key_id, val);
-    if (src == Z52_CARD_CFG_ERR_LOCKED) return Z52_ASSET_ERR_READONLY;
-    if (src != Z52_CARD_CFG_OK) return Z52_ASSET_ERR_IO;
-    cfg->last_error = Z52_CARD_CFG_OK;
-
-    return z52_asset_cfg_sync(ctx, io);
+    int32_t rc = z52_asset_cfg_ensure_loaded_locked(ctx, io);
+    if (rc == Z52_ASSET_OK) {
+        z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);
+        if (!cfg) {
+            rc = Z52_ASSET_ERR_UNSUPPORTED;
+        } else if (cfg->drive == (uint8_t)'Q') {
+            rc = Z52_ASSET_ERR_READONLY;
+        } else {
+            int32_t src = z52_card_cfg_set_u8(cfg, key_id, val);
+            if (src == Z52_CARD_CFG_ERR_LOCKED) {
+                rc = Z52_ASSET_ERR_READONLY;
+            } else if (src != Z52_CARD_CFG_OK) {
+                rc = Z52_ASSET_ERR_IO;
+            } else {
+                cfg->last_error = Z52_CARD_CFG_OK;
+                rc = z52_asset_cfg_sync_locked(ctx, io);
+            }
+        }
+    }
+    z52_asset_cfg_unlock(ctx);
+    return rc;
 }
 
-static int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io) {
+static int32_t z52_asset_cfg_sync_locked(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io) {
     if (!ctx) return Z52_ASSET_ERR_ARG;
-    z52_asset_svc_init(ctx);
     z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);
     if (!cfg) return Z52_ASSET_ERR_UNSUPPORTED;
     const z52_card_cfg_io_t *cio = as_get_cfg_io(io);
@@ -1718,7 +1766,7 @@ int32_t z52_asset_confirm_selection(
     rec.snor_witness  = new_w;
     rec.drive         = drv;
     rec.flags         = has_cid ? Z52_ASSET_REC_F_HAS_CID : 0u;
-    rec.selection_ver = ctx->next_selection_ver++;
+    rec.selection_ver = __atomic_fetch_add(&ctx->next_selection_ver, 1u, __ATOMIC_RELAXED);
     rec.full_crc32    = meta.full_crc32;
     rec.payload_crc32 = meta.payload_crc32;
     rec.file_size     = meta.file_size;
@@ -1735,15 +1783,19 @@ int32_t z52_asset_confirm_selection(
     if (!cfg || spec->cfg_key_id == 0u) {
         return Z52_ASSET_SEL_PENDING_CFG;
     }
-    int32_t sync_rc = z52_asset_cfg_sync(ctx, io);
-    if (sync_rc != Z52_ASSET_OK && sync_rc != Z52_ASSET_ERR_RECORDING) {
+    if (!as_cfg_lock_wait(ctx)) {
         return Z52_ASSET_SEL_PENDING_CFG;
     }
-    if (z52_card_cfg_set_bytes(cfg, spec->cfg_key_id, &rec, (uint32_t)sizeof(rec)) != Z52_CARD_CFG_OK) {
-        return Z52_ASSET_SEL_PENDING_CFG;
+    int32_t sel_rc = Z52_ASSET_SEL_PENDING_CFG;
+    int32_t sync_rc = z52_asset_cfg_sync_locked(ctx, io);
+    if (sync_rc == Z52_ASSET_OK || sync_rc == Z52_ASSET_ERR_RECORDING) {
+        if (z52_card_cfg_set_bytes(cfg, spec->cfg_key_id, &rec, (uint32_t)sizeof(rec)) == Z52_CARD_CFG_OK) {
+            int32_t commit_rc = z52_asset_cfg_sync_locked(ctx, io);
+            sel_rc = (commit_rc == Z52_ASSET_OK) ? Z52_ASSET_SEL_OK : Z52_ASSET_SEL_PENDING_CFG;
+        }
     }
-    int32_t commit_rc = z52_asset_cfg_sync(ctx, io);
-    return (commit_rc == Z52_ASSET_OK) ? Z52_ASSET_SEL_OK : Z52_ASSET_SEL_PENDING_CFG;
+    z52_asset_cfg_unlock(ctx);
+    return sel_rc;
 }
 
 int32_t z52_asset_clear_selection(
@@ -1757,14 +1809,17 @@ int32_t z52_asset_clear_selection(
     }
     z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);
     if (!cfg || spec->cfg_key_id == 0u) return Z52_ASSET_OK;
-    int32_t sync_rc = z52_asset_cfg_sync(ctx, io);
-    if (sync_rc != Z52_ASSET_OK && sync_rc != Z52_ASSET_ERR_RECORDING) {
-        return Z52_ASSET_SEL_PENDING_CFG;
+    if (!as_cfg_lock_wait(ctx)) return Z52_ASSET_SEL_PENDING_CFG;
+    int32_t sel_rc = Z52_ASSET_SEL_PENDING_CFG;
+    int32_t sync_rc = z52_asset_cfg_sync_locked(ctx, io);
+    if (sync_rc == Z52_ASSET_OK || sync_rc == Z52_ASSET_ERR_RECORDING) {
+        /* Overwrite TLV with zero-length bytes (clears old record when card_cfg commits) */
+        (void)z52_card_cfg_set_bytes(cfg, spec->cfg_key_id, NULL, 0u);
+        int32_t crc = z52_asset_cfg_sync_locked(ctx, io);
+        sel_rc = (crc == Z52_ASSET_OK) ? Z52_ASSET_SEL_OK : Z52_ASSET_SEL_PENDING_CFG;
     }
-    /* Overwrite TLV with zero-length bytes (clears old record when card_cfg commits) */
-    (void)z52_card_cfg_set_bytes(cfg, spec->cfg_key_id, NULL, 0u);
-    int32_t crc = z52_asset_cfg_sync(ctx, io);
-    return (crc == Z52_ASSET_OK) ? Z52_ASSET_SEL_OK : Z52_ASSET_SEL_PENDING_CFG;
+    z52_asset_cfg_unlock(ctx);
+    return sel_rc;
 }
 
 int32_t z52_asset_recover_selection(
@@ -1821,29 +1876,41 @@ int32_t z52_asset_recover_selection(
         return Z52_ASSET_RECOVER_RESELECT;
     }
 
-    /* Load single-owner card_cfg and validate paired recovery record */
+    /* Load single-owner card_cfg and snapshot paired recovery record under cfg_lock
+     * (released BEFORE slow SD slot-file streaming verification). */
     z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);
     if (!cfg || spec->cfg_key_id == 0u) {
         return Z52_ASSET_RECOVER_RESELECT;
     }
-    int32_t sync_rc = z52_asset_cfg_sync(ctx, io);
+    if (!as_cfg_lock_wait(ctx)) {
+        return Z52_ASSET_RECOVER_PENDING;
+    }
+    int32_t sync_rc = z52_asset_cfg_sync_locked(ctx, io);
+    uint32_t cfg_status = cfg->status;
+    z52_asset_recovery_rec_t rec;
+    uint32_t rlen = 0u;
+    as_zero(&rec, (uint32_t)sizeof(rec));
+    int32_t get_rc = Z52_CARD_CFG_ERR_NOT_FOUND;
+    if (sync_rc == Z52_ASSET_OK &&
+        cfg_status != Z52_CARD_CFG_ST_ALL_CORRUPT &&
+        cfg_status != Z52_CARD_CFG_ST_UNSUPPORTED &&
+        cfg_status != Z52_CARD_CFG_ST_EMPTY) {
+        get_rc = z52_card_cfg_get_bytes(cfg, spec->cfg_key_id, &rec, (uint32_t)sizeof(rec), &rlen);
+    }
+    z52_asset_cfg_unlock(ctx);
+
     if (sync_rc == Z52_ASSET_ERR_RECORDING) {
         return Z52_ASSET_RECOVER_PENDING;
     }
     if (sync_rc != Z52_ASSET_OK) {
         return Z52_ASSET_RECOVER_RESELECT;
     }
-    if (cfg->status == Z52_CARD_CFG_ST_ALL_CORRUPT ||
-        cfg->status == Z52_CARD_CFG_ST_UNSUPPORTED ||
-        cfg->status == Z52_CARD_CFG_ST_EMPTY) {
+    if (cfg_status == Z52_CARD_CFG_ST_ALL_CORRUPT ||
+        cfg_status == Z52_CARD_CFG_ST_UNSUPPORTED ||
+        cfg_status == Z52_CARD_CFG_ST_EMPTY) {
         return Z52_ASSET_RECOVER_RESELECT;
     }
-
-    z52_asset_recovery_rec_t rec;
-    uint32_t rlen = 0u;
-    as_zero(&rec, (uint32_t)sizeof(rec));
-    if (z52_card_cfg_get_bytes(cfg, spec->cfg_key_id, &rec, (uint32_t)sizeof(rec), &rlen) != Z52_CARD_CFG_OK ||
-        rlen != (uint32_t)sizeof(rec)) {
+    if (get_rc != Z52_CARD_CFG_OK || rlen != (uint32_t)sizeof(rec)) {
         return Z52_ASSET_RECOVER_RESELECT;
     }
 

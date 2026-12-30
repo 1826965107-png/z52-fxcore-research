@@ -30,6 +30,8 @@ from .layout import (  # noqa: E402
     LOADER_BOUNDARY_VA,
     LOADER_RAM_SIZE,
     LOADER_RAM_VA,
+    LOADER_STACK_SIZE,
+    LOADER_STACK_VA,
     LUT_POOL_SIZE,
     LUT_POOL_VA,
     PATCH_EXT_RAM_CODE_VA,

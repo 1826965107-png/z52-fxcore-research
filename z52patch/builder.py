@@ -46,6 +46,8 @@ FW_FUNCS = _DEFAULT_TARGET.fw_funcs
 ISP_MIPU_RAM_VA = _DEFAULT_BUDGETS.isp_mipu_ram_va
 LOADER_BOUNDARY_VA = _DEFAULT_TARGET.loader_boundary_va
 LOADER_RAM_VA = _DEFAULT_BUDGETS.loader_ram_va
+LOADER_STACK_SIZE = _DEFAULT_BUDGETS.loader_stack_size
+LOADER_STACK_VA = _DEFAULT_BUDGETS.loader_stack_va
 PATCH_EXT_RAM_LIMIT_VA = _DEFAULT_BUDGETS.patch_ext_ram_limit_va
 PATCH_EXT_RAM_VA = _DEFAULT_BUDGETS.patch_ext_ram_va
 STATE_RAM_CODE_VA = _DEFAULT_BUDGETS.cave_copy_end
@@ -108,7 +110,8 @@ class CaveAllocator:
 class RamAllocator:
     """Sequential, aligned, bounds-checked allocator inside the feature arena of RW state RAM.
 
-    Reserves the top 12 KB (+0xD000..+0xFFFF) for fixed Layer-2 driver & loader state slots:
+    Reserves the top 20 KB (+0xB000..+0xFFFF) for resident worker stack & fixed Layer-2 driver/loader slots:
+      - +0xB000..+0xCFFF (8 KB): Resident loader async worker stack (LOADER_STACK_VA)
       - +0xD000..+0xDFFF (4 KB): EXPEED 7 ISP MIPU_LV driver (ISP_MIPU_RAM_VA)
       - +0xE000..+0xEFFF (4 KB): EXPEED 7 DISP View Assist driver (DISP_VA_RAM_VA)
       - +0xF000..+0xFFFF (4 KB): Resident flash-once loader (LOADER_RAM_VA)
@@ -324,6 +327,8 @@ def write_memory_map_header(target: TargetProfile, out_h: Path) -> Path:
         f"#define Z52_MM_WL_EFFECTIVE_CODE_MAX  {b.effective_wl_code_max:#x}u",
         f"#define Z52_MM_STATE_RAM_VA           {b.state_ram_va:#x}ULL",
         f"#define Z52_MM_STATE_RAM_SIZE         {b.state_ram_size:#x}u",
+        f"#define Z52_MM_LOADER_STACK_VA        {b.loader_stack_va:#x}ULL",
+        f"#define Z52_MM_LOADER_STACK_SIZE      {b.loader_stack_size:#x}u",
         f"#define Z52_MM_EXT_RAM_VA             {b.ext_ram_va:#x}ULL",
         f"#define Z52_MM_EXT_RAM_SIZE           {b.ext_ram_size:#x}u",
         f"#define Z52_MM_EXT_RAM_LIMIT_VA       {b.ext_ram_limit_va:#x}ULL",
@@ -362,6 +367,8 @@ def write_memory_map_header(target: TargetProfile, out_h: Path) -> Path:
         *_ifndef("Z52_UI_SHARED_RAM_SIZE", f"{b.ui_shared_ram_size:#x}u"),
         *_ifndef("Z52_LUT_POOL_VA", f"{b.lut_pool_va:#x}ULL"),
         *_ifndef("Z52_LUT_POOL_SIZE", f"{b.lut_pool_size:#x}u"),
+        *_ifndef("Z52_RAM_LOADER_STACK_VA", f"{b.loader_stack_va:#x}ULL"),
+        *_ifndef("Z52_RAM_LOADER_STACK_SIZE", f"{b.loader_stack_size:#x}u"),
         *_ifndef("Z52_RAM_DRIVER_BASE_VA", f"{b.isp_mipu_ram_va:#x}ULL"),
         *_ifndef("Z52_RAM_ISP_MIPU_VA", f"{b.isp_mipu_ram_va:#x}ULL"),
         *_ifndef("Z52_RAM_ISP_MIPU_SIZE", f"{b.isp_mipu_ram_size:#x}u"),

@@ -33,8 +33,8 @@
 #define Z52_LIVE_AUX_BYTES         (Z52_LIVE_WORK_BYTES + Z52_LIVE_IO_BUF_BYTES + Z52_LIVE_PREV_BYTES)
 #define Z52_LIVE_SNAP_SLOTS        2u             /* Ping-pong tear-free LV snapshot buffers */
 #define Z52_LIVE_SNAP_SLOT_BYTES   (2u * 1024u * 1024u)
-#define Z52_LIVE_CAP_STACK_SZ      4864u          /* Realtime Wave5 + audio capture stack (+1.1 KiB margin) */
-#define Z52_LIVE_MUX_STACK_SZ      4096u          /* Async AAC-LC + SD mux stack (+1.6 KiB margin) */
+#define Z52_LIVE_CAP_STACK_SZ      8192u          /* Realtime Wave5 + audio capture stack (8 KiB; real-HW HWM ~4.0 KiB) */
+#define Z52_LIVE_MUX_STACK_SZ      8192u          /* Async AAC-LC + SD mux stack (8 KiB; real-HW HWM ~3.7 KiB) */
 
 /* Lock-free atomic state machine for cap_task -> mux_task handoff (zero UAF) */
 #define Z52_LIVE_MUX_IDLE          0u

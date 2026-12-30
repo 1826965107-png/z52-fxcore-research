@@ -158,7 +158,7 @@ typedef struct z52_pcnnp_ram {
     _Alignas(64) uint8_t header[Z52_PCNNP_HEADER_BYTES];
     _Alignas(64) uint8_t probe_hdr[Z52_PCNNP_HEADER_BYTES];
     _Alignas(64) uint8_t chunk[Z52_PCNNP_CHUNK_BYTES];
-    _Alignas(64) uint8_t stack[4096];
+    _Alignas(64) uint8_t stack[8192];
     _Alignas(64) char selected_rel_path[Z52_PCNNP_REL_PATH_CAP];
     _Alignas(64) char selected_short_rel[Z52_PCNNP_REL_PATH_CAP];
     _Alignas(64) char selected_name[Z52_PCNNP_NAME_CAP];

@@ -56,13 +56,15 @@ STATE_RAM_CODE_VA: int = int(_PRI["code_va"])
 STATE_RAM_VA: int = int(_PRI["va"])
 STATE_RAM_SIZE: int = int(_PRI["size"])
 CORE_RAM_SIZE: int = int(_PRI["core_size"])
+LOADER_STACK_VA: int = STATE_RAM_VA + int(_PRI["loader_stack_offset"])
+LOADER_STACK_SIZE: int = int(_PRI["loader_stack_size"])
 ISP_MIPU_RAM_VA: int = STATE_RAM_VA + int(_PRI["isp_mipu_offset"])
 ISP_MIPU_RAM_SIZE: int = int(_PRI["isp_mipu_size"])
 DISP_VA_RAM_VA: int = STATE_RAM_VA + int(_PRI["disp_va_offset"])
 DISP_VA_RAM_SIZE: int = int(_PRI["disp_va_size"])
 LOADER_RAM_VA: int = STATE_RAM_VA + int(_PRI["loader_offset"])
 LOADER_RAM_SIZE: int = int(_PRI["loader_size"])
-FEATURE_RAM_LIMIT_VA: int = ISP_MIPU_RAM_VA
+FEATURE_RAM_LIMIT_VA: int = LOADER_STACK_VA
 
 EXT_RAM_VA: int = int(_EXT["va"])
 EXT_RAM_SIZE: int = int(_EXT["size"])
@@ -137,6 +139,7 @@ def _validate_layout() -> None:
             ("qsd_mailbox", QSD_MAILBOX_VA, QSD_MAILBOX_VA + QSD_MAILBOX_SIZE),
             ("primary_core", STATE_RAM_VA, STATE_RAM_VA + CORE_RAM_SIZE),
             ("primary_feature", STATE_RAM_VA + CORE_RAM_SIZE, FEATURE_RAM_LIMIT_VA),
+            ("loader_stack", LOADER_STACK_VA, LOADER_STACK_VA + LOADER_STACK_SIZE),
             ("isp_mipu_drv", ISP_MIPU_RAM_VA, ISP_MIPU_RAM_VA + ISP_MIPU_RAM_SIZE),
             ("disp_va_drv", DISP_VA_RAM_VA, DISP_VA_RAM_VA + DISP_VA_RAM_SIZE),
             ("loader_ram", LOADER_RAM_VA, LOADER_RAM_VA + LOADER_RAM_SIZE),
@@ -200,6 +203,8 @@ BUDGETS_SPEC: dict[str, int] = {
     "face2_size": FACE2_SIZE,
     "ui_shared_ram_va": UI_SHARED_RAM_VA,
     "ui_shared_ram_size": UI_SHARED_RAM_SIZE,
+    "loader_stack_va": LOADER_STACK_VA,
+    "loader_stack_size": LOADER_STACK_SIZE,
     "isp_mipu_ram_va": ISP_MIPU_RAM_VA,
     "isp_mipu_ram_size": ISP_MIPU_RAM_SIZE,
     "disp_va_ram_va": DISP_VA_RAM_VA,

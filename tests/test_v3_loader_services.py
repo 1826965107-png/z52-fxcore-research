@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import json
+import platform
 import shutil
 import struct
 import subprocess
@@ -135,6 +136,8 @@ extern uint8_t g_sd_mounted[2];
 extern uint32_t g_rec_state;
 #define Z52_STATE_RAM_VA         ((uint64_t)(uintptr_t)&g_state_ram[0])
 #define Z52_STATE_RAM_SIZE       0x10000u
+#define Z52_RAM_LOADER_STACK_VA  ((uint64_t)(uintptr_t)&g_state_ram[0xB000])
+#define Z52_RAM_LOADER_STACK_SIZE 0x2000u
 #define Z52_RAM_LOADER_VA        ((uint64_t)(uintptr_t)&g_state_ram[0xF000])
 #define Z52_QEMU_STAGING_VA      ((uint64_t)(uintptr_t)&g_qsd_mb[0])
 #define Z52_QEMU_VFS_VA          ((uint64_t)(uintptr_t)&g_qsd_vfs[0])
@@ -496,6 +499,8 @@ extern uint8_t g_qsd_vfs[0x1000];
 extern uint8_t g_sd_init_done[2];
 #define Z52_STATE_RAM_VA         ((uint64_t)(uintptr_t)&g_state_ram[0])
 #define Z52_STATE_RAM_SIZE       0x10000u
+#define Z52_RAM_LOADER_STACK_VA  ((uint64_t)(uintptr_t)&g_state_ram[0xB000])
+#define Z52_RAM_LOADER_STACK_SIZE 0x2000u
 #define Z52_RAM_LOADER_VA        ((uint64_t)(uintptr_t)&g_state_ram[0xF000])
 #define Z52_QEMU_STAGING_VA      ((uint64_t)(uintptr_t)&g_qsd_mb[0])
 #define Z52_QEMU_VFS_VA          ((uint64_t)(uintptr_t)&g_qsd_vfs[0])
@@ -545,6 +550,16 @@ int32_t fw_fs_mkdir(const char *p);
 int32_t fw_fs_dir_exists(const char *p);
 int32_t fw_fs_unlink(const char *p);
 int32_t fw_fs_enum_dir(const char *d, uint8_t a, int32_t (*cb)(const void *));
+typedef struct fw_rtos_task_attr {
+    uint32_t attr; uint32_t pad0; uint64_t exinf; uint64_t entry;
+    uint32_t prio; uint32_t pad1; uint64_t stack_bytes; uint64_t stack;
+    uint32_t processor; int32_t affinity;
+} fw_rtos_task_attr_t;
+int32_t fw_cre_tsk(const void *pk_ctsk);
+int32_t fw_sta_tsk(int32_t tskid, uint64_t stacd);
+int32_t fw_tslp_tsk(int32_t tmout_ms);
+int32_t fw_wup_tsk(int32_t tskid);
+int32_t fw_dly_tsk(uint32_t dlytim_ms);
 #endif
 """,
                 encoding="utf-8",
@@ -636,6 +651,11 @@ int32_t fw_fs_close(int32_t fd) {{ (void)fd; return 0; }}
 int32_t fw_fs_mkdir(const char *p) {{ (void)p; return 0; }}
 int32_t fw_fs_unlink(const char *p) {{ (void)p; return 0; }}
 int32_t fw_fs_enum_dir(const char *d, uint8_t a, int32_t (*cb)(const void *)) {{ (void)d;(void)a;(void)cb; return 0; }}
+int32_t fw_cre_tsk(const void *p) {{ (void)p; return -1; }}
+int32_t fw_sta_tsk(int32_t id, uint64_t a) {{ (void)id; (void)a; return -1; }}
+int32_t fw_tslp_tsk(int32_t ms) {{ (void)ms; return 0; }}
+int32_t fw_wup_tsk(int32_t id) {{ (void)id; return 0; }}
+int32_t fw_dly_tsk(uint32_t ms) {{ (void)ms; return 0; }}
 uint32_t z52_persist_get_field(uint32_t s, uint32_t m, uint32_t d) {{ (void)s;(void)m; return d; }}
 void z52_persist_set_field(uint32_t s, uint32_t m, uint32_t v) {{ (void)s;(void)m;(void)v; }}
 int z52_osd_acquire(z52_osd_surface_t *o, uint32_t w, uint32_t h) {{ (void)o;(void)w;(void)h; return 0; }}
@@ -775,11 +795,652 @@ int main(void) {{
                     "-DZ52_LOADER_ID_VALUE=0x12345678u",
                 ),
                 work_dir=td_p,
-                include_fw=False,
+                include_fw=True,
                 compiler=cc,
                 exe_name="host_loader_fast",
             )
             self.assertIn("V3_HOST_LOADER_FAST_OK", run.stdout)
+
+    @unittest.skipUnless(
+        shutil.which("clang") and platform.machine() in ("x86_64", "AMD64"),
+        "clang on x86_64 host required for async worker pthread test",
+    )
+    def test_real_loader_host_async_worker_and_fallback(self) -> None:
+        """Link real z52_loader.c + z52_fs.c with real pthreads (-DZ52_RTOS_HOST_HOOKS) to verify:
+          1. z52_loader_tick() returns immediately while async worker blocks inside slow SD read
+          2. wl_patch_init() and registered ticks execute on the worker thread (not caller thread)
+          3. Idle suppression when z52_loader_tick() pauses, plus immediate wakeup on next tick
+          4. No-card timeout converges without spawning any worker task
+          5. Hot-swap (gen 1->2->3) wakes idle worker; WL.SKIP, BAD_CRC, INIT_FAIL rollback work
+          6. Task spawn failure cleanly falls back to synchronous execution (worker_state==FAILED)
+          7. Concurrent multi-thread z52_loader_tick() stress spawns exactly 1 worker with zero lost wakeups
+        """
+        cc = shutil.which("clang")
+        assert cc is not None
+        with tempfile.TemporaryDirectory() as td:
+            td_p = prepare_target_gen_dir(Path(td))
+            mock_dir = td_p / "mock_ldr_async"
+            mock_dir.mkdir()
+            generate_loader_slots_header(mock_dir / "z52_loader_slots_gen.h")
+            (mock_dir / "z52_memory_map_gen.h").write_text(
+                r"""
+#ifndef Z52_MEMORY_MAP_GEN_H
+#define Z52_MEMORY_MAP_GEN_H
+#include <stdint.h>
+extern uint8_t g_state_ram[0x10000];
+extern uint8_t g_qsd_mb[0x1000];
+extern uint8_t g_qsd_vfs[0x1000];
+extern uint8_t g_sd_init_done[2];
+#define Z52_STATE_RAM_VA          ((uint64_t)(uintptr_t)&g_state_ram[0])
+#define Z52_STATE_RAM_SIZE        0x10000u
+#define Z52_RAM_LOADER_STACK_VA   ((uint64_t)(uintptr_t)&g_state_ram[0xB000])
+#define Z52_RAM_LOADER_STACK_SIZE 0x2000u
+#define Z52_RAM_LOADER_VA         ((uint64_t)(uintptr_t)&g_state_ram[0xF000])
+#define Z52_QEMU_STAGING_VA       ((uint64_t)(uintptr_t)&g_qsd_mb[0])
+#define Z52_QEMU_VFS_VA           ((uint64_t)(uintptr_t)&g_qsd_vfs[0])
+#define Z52_LUT_POOL_VA           ((uint64_t)(uintptr_t)&g_state_ram[0])
+#define Z52_LUT_POOL_SIZE         0x1000u
+#define Z52_WL_LOAD_VA            0x40900000u
+#define Z52_WL_CODE_MAX           0x00100000u
+#define Z52_WL_DATA_VA            0x0A16580000ULL
+#define Z52_WL_VA_TO_RW_OFFSET    0ULL
+#define FW_SD_SLOT_INIT_DONE_VA   ((uint64_t)(uintptr_t)&g_sd_init_done[0])
+#define FW_PERSIST_WORD_VA        ((uint64_t)(uintptr_t)&g_state_ram[0x100])
+#define FW_PERSIST_WORD2_VA       ((uint64_t)(uintptr_t)&g_state_ram[0x104])
+#define FW_DRAM_BASE              0x0ULL
+#define FW_DRAM_LIMIT             0xFFFFFFFFFFFFULL
+#define FW_IMG_DRAM_BASE          0x0ULL
+#define FW_IMG_DRAM_LIMIT         0xFFFFFFFFFFFFULL
+#define FW_SD_STATUS_OK           0x04320080u
+#define FW_FS_O_RDONLY            0x000u
+#define FW_FS_O_CREAT_WRONLY      0x101u
+#define FW_FS_O_REPLACE           0x301u
+#define FW_FS_ATTR_NONE           0x00u
+#define FW_FS_ATTR_ARCHIVE        0x20u
+#define FW_FS_STAT_BUF_SIZE       0x240u
+#define FW_FS_STAT_SIZE_LO_OFF    0x218u
+#define FW_FS_STAT_SIZE_HI_OFF    0x21Cu
+#endif
+""",
+                encoding="utf-8",
+            )
+            (mock_dir / "fw_api.h").write_text(
+                r"""
+#ifndef Z52_FW_API_H
+#define Z52_FW_API_H
+#include "z52_memory_map_gen.h"
+void fw_dcache_clean(const void *b, uint32_t l);
+void fw_dcache_inv(void *b, uint32_t l);
+void fw_save_settings(void);
+uint32_t fw_sd_slot_is_mounted(uint32_t slot, uint32_t flag, uint8_t *out);
+void fw_sd_mount_set_state(void *mount_obj, uint32_t new_state);
+int32_t fw_fs_file_exists(const char *path);
+int32_t fw_fs_stat(const char *path, void *buf);
+int32_t fw_fs_open(const char *path, uint32_t flags, uint32_t attr);
+int32_t fw_fs_read(int32_t fd, void *buf, uint32_t len, uint32_t *out);
+int32_t fw_fs_write(int32_t fd, const void *buf, uint32_t len, uint32_t *out);
+int32_t fw_fs_close(int32_t fd);
+int32_t fw_fs_mkdir(const char *p);
+int32_t fw_fs_dir_exists(const char *p);
+int32_t fw_fs_unlink(const char *p);
+int32_t fw_fs_enum_dir(const char *d, uint8_t a, int32_t (*cb)(const void *));
+typedef struct fw_rtos_task_attr {
+    uint32_t attr; uint32_t pad0; uint64_t exinf; uint64_t entry;
+    uint32_t prio; uint32_t pad1; uint64_t stack_bytes; uint64_t stack;
+    uint32_t processor; int32_t affinity;
+} fw_rtos_task_attr_t;
+int32_t fw_cre_tsk(const void *pk_ctsk);
+int32_t fw_sta_tsk(int32_t tskid, uint64_t stacd);
+int32_t fw_tslp_tsk(int32_t tmout_ms);
+int32_t fw_wup_tsk(int32_t tskid);
+int32_t fw_dly_tsk(uint32_t dlytim_ms);
+#endif
+""",
+                encoding="utf-8",
+            )
+            harness_c = td_p / "host_loader_async.c"
+            harness_c.write_text(
+                r"""
+#define _POSIX_C_SOURCE 200809L
+#include <assert.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <time.h>
+#include <unistd.h>
+#include "fw_api.h"
+#include "z52_fs.h"
+#include "z52_gate.h"
+#include "z52_loader.h"
+#include "z52_osd.h"
+#include "z52_persist.h"
+#include "z52_rtos.h"
+
+uint8_t g_state_ram[0x10000] __attribute__((aligned(64)));
+uint8_t g_qsd_mb[0x1000];
+uint8_t g_qsd_vfs[0x1000];
+uint8_t g_sd_init_done[2];
+static uint8_t g_sd_mounted[2];
+static int g_dir_z52[2];
+static int g_has_patch[2];
+static int g_has_skip[2];
+static uint32_t g_wl_log_writes;
+static uint8_t g_patch_file[0x10000];
+static uint32_t g_patch_file_len;
+static uint32_t g_read_off;
+
+/* Slow-read synchronization gate to prove z52_loader_tick() never blocks */
+static pthread_mutex_t g_io_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_io_cv = PTHREAD_COND_INITIALIZER;
+static int g_block_reads = 0;
+static int g_in_read = 0;
+static int g_allow_read_finish = 0;
+static uint32_t g_read_calls = 0;
+
+/* RTOS pthread host backend */
+static pthread_mutex_t g_rtos_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t  g_rtos_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t g_worker_th;
+static int g_worker_alive = 0;
+static int g_worker_stop = 0;
+static int g_wup_cnt = 0;
+static int g_fail_spawn = 0;
+static uint32_t g_spawn_calls = 0;
+static void (*g_worker_fn)(uintptr_t) = NULL;
+static uintptr_t g_worker_ctx = 0;
+
+/* Patch init / tick callback instrumentation */
+static pthread_t g_main_th;
+static uint32_t g_init_calls = 0;
+static int g_init_from_worker = 0;
+static int g_init_fail_mode = 0;
+static uint32_t g_tick_calls = 0;
+static int g_tick_from_worker = 0;
+
+static void mock_registered_tick(void) {
+    __atomic_add_fetch(&g_tick_calls, 1u, __ATOMIC_RELAXED);
+    if (!pthread_equal(pthread_self(), g_main_th)) {
+        __atomic_store_n(&g_tick_from_worker, 1, __ATOMIC_RELEASE);
+    }
+}
+
+static int mock_patch_init_cb(const z52_loader_api_t *api) {
+    __atomic_add_fetch(&g_init_calls, 1u, __ATOMIC_RELAXED);
+    if (!pthread_equal(pthread_self(), g_main_th)) {
+        __atomic_store_n(&g_init_from_worker, 1, __ATOMIC_RELEASE);
+    }
+    if (api->register_tick(mock_registered_tick) != 0) {
+        return -2;
+    }
+    return g_init_fail_mode ? -1 : 0;
+}
+
+static void *rtos_thread_tramp(void *arg) {
+    (void)arg;
+    g_worker_fn(g_worker_ctx);
+    return NULL;
+}
+
+int z52_rtos_host_create_and_start(
+    void (*entry)(uintptr_t), uintptr_t ctx, void *stack, size_t stack_bytes,
+    uint32_t prio, uint32_t cpu_hint, int pin_cpu, int32_t *out_id) {
+    assert(stack == (void *)(uintptr_t)Z52_RAM_LOADER_STACK_VA);
+    assert(stack_bytes == Z52_RAM_LOADER_STACK_SIZE);
+    assert(prio == FW_RTOS_PRIO_BG_LOW);
+    assert(cpu_hint == FW_RTOS_CPU_WORKER);
+    assert(pin_cpu == 0);
+    __atomic_add_fetch(&g_spawn_calls, 1u, __ATOMIC_RELAXED);
+    if (g_fail_spawn) {
+        return -1;
+    }
+    pthread_mutex_lock(&g_rtos_mu);
+    g_worker_fn = entry;
+    g_worker_ctx = ctx;
+    g_worker_stop = 0;
+    g_wup_cnt = 0;
+    int rc = pthread_create(&g_worker_th, NULL, rtos_thread_tramp, NULL);
+    assert(rc == 0);
+    g_worker_alive = 1;
+    pthread_mutex_unlock(&g_rtos_mu);
+    if (out_id) *out_id = 77;
+    return 0;
+}
+
+static void host_sleep_us(uint32_t us) {
+    struct timespec ts;
+    ts.tv_sec  = (time_t)(us / 1000000u);
+    ts.tv_nsec = (long)((us % 1000000u) * 1000u);
+    (void)nanosleep(&ts, NULL);
+}
+
+void z52_rtos_host_sleep_ms(uint32_t ms) {
+    /* Shorten steady-state pace sleep in host tests (still yields cleanly). */
+    host_sleep_us((ms >= 10u) ? 2000u : (ms * 1000u));
+}
+
+int z52_rtos_host_wait_signal_ms(uint32_t timeout_ms) {
+    pthread_mutex_lock(&g_rtos_mu);
+    if (g_worker_stop) {
+        pthread_mutex_unlock(&g_rtos_mu);
+        return -999;
+    }
+    if (g_wup_cnt > 0) {
+        g_wup_cnt--;
+        pthread_mutex_unlock(&g_rtos_mu);
+        return 0;
+    }
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    uint64_t ns = (uint64_t)ts.tv_nsec + (uint64_t)(timeout_ms > 20u ? 20u : timeout_ms) * 1000000ULL;
+    ts.tv_sec += (time_t)(ns / 1000000000ULL);
+    ts.tv_nsec = (long)(ns % 1000000000ULL);
+    (void)pthread_cond_timedwait(&g_rtos_cv, &g_rtos_mu, &ts);
+    int stop = g_worker_stop;
+    if (!stop && g_wup_cnt > 0) {
+        g_wup_cnt--;
+    }
+    pthread_mutex_unlock(&g_rtos_mu);
+    return stop ? -999 : 0;
+}
+
+int z52_rtos_host_signal(int32_t task_id) {
+    assert(task_id == 77);
+    pthread_mutex_lock(&g_rtos_mu);
+    g_wup_cnt++;
+    pthread_cond_signal(&g_rtos_cv);
+    pthread_mutex_unlock(&g_rtos_mu);
+    return 0;
+}
+
+uint32_t z52_rtos_host_cpu_id(void) { return 0u; }
+z52_irq_flags_t z52_rtos_host_irq_save(void) { return 0ULL; }
+void z52_rtos_host_irq_restore(z52_irq_flags_t f) { (void)f; }
+
+static void stop_worker_if_alive(void) {
+    pthread_mutex_lock(&g_rtos_mu);
+    int alive = g_worker_alive;
+    if (alive) {
+        g_worker_stop = 1;
+        pthread_cond_broadcast(&g_rtos_cv);
+    }
+    pthread_mutex_unlock(&g_rtos_mu);
+    if (alive) {
+        pthread_join(g_worker_th, NULL);
+        pthread_mutex_lock(&g_rtos_mu);
+        g_worker_alive = 0;
+        pthread_mutex_unlock(&g_rtos_mu);
+    }
+}
+
+void fw_dcache_clean(const void *b, uint32_t l) { (void)b; (void)l; }
+void fw_dcache_inv(void *b, uint32_t l) { (void)b; (void)l; }
+void fw_save_settings(void) {}
+uint32_t fw_sd_slot_is_mounted(uint32_t slot, uint32_t flag, uint8_t *out) {
+    (void)flag;
+    if (slot < 2u) { *out = g_sd_mounted[slot]; return FW_SD_STATUS_OK; }
+    return 1u;
+}
+void fw_sd_mount_set_state(void *mount_obj, uint32_t new_state) { (void)mount_obj; (void)new_state; }
+int32_t fw_fs_dir_exists(const char *path) {
+    if (strcmp(path, "A:\\Z52") == 0) return g_dir_z52[0] ? 0 : -1;
+    if (strcmp(path, "B:\\Z52") == 0) return g_dir_z52[1] ? 0 : -1;
+    return -1;
+}
+int32_t fw_fs_file_exists(const char *path) {
+    int slot = (path[0] == 'B') ? 1 : 0;
+    if (strstr(path, "WL.SKIP")) return g_has_skip[slot] ? 0 : -1;
+    if (strstr(path, "WL.PATCH")) return g_has_patch[slot] ? 0 : -1;
+    return -1;
+}
+int32_t fw_fs_stat(const char *path, void *buf) {
+    if (fw_fs_file_exists(path) < 0) return -1;
+    uint8_t *b = (uint8_t *)buf;
+    memset(b, 0, FW_FS_STAT_BUF_SIZE);
+    b[FW_FS_STAT_SIZE_LO_OFF + 0] = (uint8_t)(g_patch_file_len & 0xFFu);
+    b[FW_FS_STAT_SIZE_LO_OFF + 1] = (uint8_t)((g_patch_file_len >> 8) & 0xFFu);
+    b[FW_FS_STAT_SIZE_LO_OFF + 2] = (uint8_t)((g_patch_file_len >> 16) & 0xFFu);
+    b[FW_FS_STAT_SIZE_LO_OFF + 3] = (uint8_t)((g_patch_file_len >> 24) & 0xFFu);
+    return 0;
+}
+int32_t fw_fs_open(const char *path, uint32_t flags, uint32_t attr) {
+    (void)attr;
+    if (flags == FW_FS_O_RDONLY) { g_read_off = 0u; return 10; }
+    if (strstr(path, "WL.LOG")) { __atomic_add_fetch(&g_wl_log_writes, 1u, __ATOMIC_RELAXED); return 20; }
+    return -1;
+}
+int32_t fw_fs_read(int32_t fd, void *buf, uint32_t len, uint32_t *out) {
+    (void)fd;
+    __atomic_add_fetch(&g_read_calls, 1u, __ATOMIC_RELAXED);
+    pthread_mutex_lock(&g_io_mu);
+    if (g_block_reads) {
+        g_in_read = 1;
+        pthread_cond_broadcast(&g_io_cv);
+        while (!g_allow_read_finish) {
+            pthread_cond_wait(&g_io_cv, &g_io_mu);
+        }
+    }
+    pthread_mutex_unlock(&g_io_mu);
+    uint32_t rem = (g_read_off < g_patch_file_len) ? (g_patch_file_len - g_read_off) : 0u;
+    uint32_t take = (len < rem) ? len : rem;
+    memcpy(buf, g_patch_file + g_read_off, take);
+    g_read_off += take;
+    *out = take;
+    return 0;
+}
+int32_t fw_fs_write(int32_t fd, const void *buf, uint32_t len, uint32_t *out) { (void)fd; (void)buf; *out = len; return 0; }
+int32_t fw_fs_close(int32_t fd) { (void)fd; return 0; }
+int32_t fw_fs_mkdir(const char *p) { (void)p; return 0; }
+int32_t fw_fs_unlink(const char *p) { (void)p; return 0; }
+int32_t fw_fs_enum_dir(const char *d, uint8_t a, int32_t (*cb)(const void *)) { (void)d;(void)a;(void)cb; return 0; }
+int32_t fw_cre_tsk(const void *p) { (void)p; return -1; }
+int32_t fw_sta_tsk(int32_t id, uint64_t a) { (void)id; (void)a; return -1; }
+int32_t fw_tslp_tsk(int32_t ms) { (void)ms; return 0; }
+int32_t fw_wup_tsk(int32_t id) { (void)id; return 0; }
+int32_t fw_dly_tsk(uint32_t ms) { (void)ms; return 0; }
+uint32_t z52_persist_get_field(uint32_t s, uint32_t m, uint32_t d) { (void)s;(void)m; return d; }
+void z52_persist_set_field(uint32_t s, uint32_t m, uint32_t v) { (void)s;(void)m;(void)v; }
+int z52_osd_acquire(z52_osd_surface_t *o, uint32_t w, uint32_t h) { (void)o;(void)w;(void)h; return 0; }
+void z52_osd_fill_box(const z52_osd_surface_t *s, uint32_t x, uint32_t y, uint32_t w, uint32_t h, z52_yuva_t f, z52_yuva_t b) { (void)s;(void)x;(void)y;(void)w;(void)h;(void)f;(void)b; }
+void z52_osd_clear_rect(const z52_osd_surface_t *s, uint32_t x, uint32_t y, uint32_t w, uint32_t h) { (void)s;(void)x;(void)y;(void)w;(void)h; }
+void z52_osd_draw_text_2x(const z52_osd_surface_t *s, uint32_t x, uint32_t y, const char *t, z52_yuva_t c) { (void)s;(void)x;(void)y;(void)t;(void)c; }
+
+static uint32_t ref_crc32(const uint8_t *buf, uint32_t len) {
+    uint32_t crc = 0xFFFFFFFFu;
+    for (uint32_t i = 0u; i < len; i++) {
+        crc ^= (uint32_t)buf[i];
+        for (int b = 0; b < 8; b++) crc = (crc >> 1) ^ (0xEDB88320u & -(crc & 1u));
+    }
+    return ~crc;
+}
+
+/* Build a 16-byte x86_64 trampoline payload: `movabs rax, &mock_patch_init_cb; jmp rax` */
+static void build_cb_patch(int corrupt_crc) {
+    uint8_t code[16];
+    uintptr_t fn = (uintptr_t)&mock_patch_init_cb;
+    code[0] = 0x48; code[1] = 0xB8; /* movabs rax, imm64 */
+    memcpy(&code[2], &fn, 8u);
+    code[10] = 0xFF; code[11] = 0xE0; /* jmp rax */
+    code[12] = 0x90; code[13] = 0x90; code[14] = 0x90; code[15] = 0x90;
+
+    z52_wl_header_t hdr;
+    memset(&hdr, 0, sizeof(hdr));
+    hdr.magic = Z52_WL_MAGIC;
+    hdr.abi_version = Z52_LOADER_ABI_VERSION;
+    hdr.loader_id = 0x12345678u;
+    hdr.flags = Z52_WL_FLAG_AUTO_ARM;
+    hdr.load_va = Z52_WL_LOAD_VA;
+    hdr.entry_va = Z52_WL_LOAD_VA;
+    hdr.data_va = Z52_WL_DATA_VA;
+    hdr.code_size = sizeof(code);
+    hdr.crc32 = ref_crc32(code, sizeof(code)) ^ (corrupt_crc ? 0xFFu : 0u);
+    hdr.feature_mask = 0xFu;
+    memcpy(g_patch_file, &hdr, sizeof(hdr));
+    memcpy(g_patch_file + sizeof(hdr), code, sizeof(code));
+    g_patch_file_len = (uint32_t)(sizeof(hdr) + sizeof(code));
+}
+
+static void reset_env(void) {
+    stop_worker_if_alive();
+    memset(g_state_ram, 0, sizeof(g_state_ram));
+    memset(g_qsd_mb, 0, sizeof(g_qsd_mb));
+    memset(g_qsd_vfs, 0, sizeof(g_qsd_vfs));
+    g_sd_init_done[0] = g_sd_init_done[1] = 0u;
+    g_sd_mounted[0] = g_sd_mounted[1] = 0u;
+    g_dir_z52[0] = g_dir_z52[1] = 0;
+    g_has_patch[0] = g_has_patch[1] = 0;
+    g_has_skip[0] = g_has_skip[1] = 0;
+    g_wl_log_writes = 0u;
+    g_block_reads = 0;
+    g_in_read = 0;
+    g_allow_read_finish = 0;
+    g_read_calls = 0;
+    g_fail_spawn = 0;
+    g_spawn_calls = 0;
+    g_init_calls = 0;
+    g_init_from_worker = 0;
+    g_init_fail_mode = 0;
+    g_tick_calls = 0;
+    g_tick_from_worker = 0;
+}
+
+static int wait_u32_eq(volatile uint32_t *ptr, uint32_t want, int max_ms) {
+    for (int i = 0; i < max_ms; i++) {
+        if (__atomic_load_n(ptr, __ATOMIC_ACQUIRE) == want) return 1;
+        host_sleep_us(1000u);
+    }
+    return __atomic_load_n(ptr, __ATOMIC_ACQUIRE) == want;
+}
+
+static int wait_u32_ge(volatile uint32_t *ptr, uint32_t want, int max_ms) {
+    for (int i = 0; i < max_ms; i++) {
+        if (__atomic_load_n(ptr, __ATOMIC_ACQUIRE) >= want) return 1;
+        host_sleep_us(1000u);
+    }
+    return __atomic_load_n(ptr, __ATOMIC_ACQUIRE) >= want;
+}
+
+static void *stress_producer_thread(void *arg) {
+    (void)arg;
+    for (int i = 0; i < 60; i++) {
+        z52_loader_tick();
+        host_sleep_us(200u);
+    }
+    return NULL;
+}
+
+int main(void) {
+    g_main_th = pthread_self();
+    void *code_mem = mmap((void *)(uintptr_t)Z52_WL_LOAD_VA, 0x100000u,
+                          PROT_READ | PROT_WRITE | PROT_EXEC,
+                          MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0);
+    assert(code_mem == (void *)(uintptr_t)Z52_WL_LOAD_VA);
+    z52_loader_ram_t *ram = (z52_loader_ram_t *)(uintptr_t)Z52_RAM_LOADER_VA;
+    uint32_t objA = 0u;
+
+    /* 1. Async non-blocking load: z52_loader_tick() returns immediately while worker blocks in SD read */
+    reset_env();
+    build_cb_patch(0);
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 1; g_has_patch[0] = 1;
+    g_block_reads = 1;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    z52_loader_tick(); /* tick 1: lazy init only */
+    assert(g_spawn_calls == 0u && ram->worker_state == Z52_LOADER_WORKER_IDLE);
+    z52_loader_tick(); /* tick 2: spawns worker and returns IMMEDIATELY! */
+    assert(ram->worker_state == Z52_LOADER_WORKER_RUNNING && ram->worker_tid == 77);
+    assert(g_spawn_calls == 1u && ram->worker_sync_fallbacks == 0u);
+    /* Wait until worker is actively inside blocked fw_fs_read */
+    pthread_mutex_lock(&g_io_mu);
+    while (!g_in_read) {
+        pthread_cond_wait(&g_io_cv, &g_io_mu);
+    }
+    pthread_mutex_unlock(&g_io_mu);
+    /* Hammer 20 more ticks while worker is blocked in SD read: must NOT block or re-enter read! */
+    for (int i = 0; i < 20; i++) z52_loader_tick();
+    assert(__atomic_load_n(&ram->st.loaded, __ATOMIC_ACQUIRE) == 0u);
+    assert(__atomic_load_n(&g_read_calls, __ATOMIC_ACQUIRE) == 1u);
+    /* Release SD read gate -> worker completes load, init, and pass 1 tick on worker thread! */
+    pthread_mutex_lock(&g_io_mu);
+    g_allow_read_finish = 1;
+    pthread_cond_broadcast(&g_io_cv);
+    pthread_mutex_unlock(&g_io_mu);
+    assert(wait_u32_eq(&ram->st.loaded, 1u, 1000));
+    assert(wait_u32_ge(&g_tick_calls, 1u, 1000));
+    assert(g_init_calls == 1u && g_init_from_worker == 1 && g_tick_from_worker == 1);
+    assert(ram->worker_sync_fallbacks == 0u && ram->worker_tick_runs >= 1u && ram->worker_passes >= 1u);
+    assert(g_wl_log_writes == 0u);
+
+    /* 2. Idle suppression (Menu/Playback pause) + immediate wakeup on next tick */
+    host_sleep_us(25000u);
+    uint32_t settled_ticks = __atomic_load_n(&g_tick_calls, __ATOMIC_ACQUIRE);
+    host_sleep_us(25000u);
+    assert(__atomic_load_n(&g_tick_calls, __ATOMIC_ACQUIRE) == settled_ticks);
+    z52_loader_tick();
+    assert(wait_u32_ge(&g_tick_calls, settled_ticks + 1u, 1000));
+
+    /* 3. No-card boot converges to done=1, NO_FILE without ever spawning a worker task */
+    reset_env();
+    for (uint32_t i = 0u; i < 4205u; i++) z52_loader_tick();
+    assert(ram->st.done == 1u && ram->st.last_status == Z52_LOADER_ST_NO_FILE);
+    assert(ram->worker_state == Z52_LOADER_WORKER_IDLE && g_spawn_calls == 0u);
+
+    /* 4. Plain stock card converges to NO_FILE on worker, then hot-swap (gen 3) wakes worker & loads */
+    reset_env();
+    build_cb_patch(0);
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 0;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    for (int i = 0; i < 200; i++) {
+        z52_loader_tick();
+        if (__atomic_load_n(&ram->st.done, __ATOMIC_ACQUIRE) != 0u) break;
+        host_sleep_us(1000u);
+    }
+    assert(wait_u32_eq(&ram->st.done, 1u, 1000));
+    assert(ram->st.loaded == 0u && ram->st.last_status == Z52_LOADER_ST_NO_FILE);
+    assert(g_spawn_calls == 1u);
+    /* Hot-swap gen 1 -> 2 -> 3 with valid patch */
+    z52_loader_sd_mount_trampoline(&objA, 0u);
+    g_dir_z52[0] = 1; g_has_patch[0] = 1;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    z52_loader_tick();
+    assert(wait_u32_eq(&ram->st.loaded, 1u, 1000));
+    assert(g_spawn_calls == 1u && ram->worker_sync_fallbacks == 0u);
+
+    /* 5. WL.SKIP, BAD_CRC, and INIT_FAIL rollback on async worker */
+    reset_env();
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 1; g_has_skip[0] = 1; g_has_patch[0] = 1;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    z52_loader_tick(); z52_loader_tick();
+    assert(wait_u32_eq(&ram->st.done, 1u, 1000));
+    assert(ram->st.loaded == 0u && ram->st.last_status == Z52_LOADER_ST_SKIPPED && g_wl_log_writes == 0u);
+
+    reset_env();
+    build_cb_patch(1); /* bad CRC */
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 1; g_has_patch[0] = 1;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    z52_loader_tick(); z52_loader_tick();
+    assert(wait_u32_eq(&ram->st.done, 1u, 1000));
+    assert(ram->st.loaded == 0u && ram->st.last_status == Z52_LOADER_ST_BAD_CRC && g_wl_log_writes == 1u);
+
+    reset_env();
+    build_cb_patch(0);
+    g_init_fail_mode = 1;
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 1; g_has_patch[0] = 1;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    z52_loader_tick(); z52_loader_tick();
+    assert(wait_u32_eq(&ram->st.done, 1u, 1000));
+    assert(ram->st.loaded == 0u && ram->st.last_status == Z52_LOADER_ST_INIT_FAIL);
+    assert(ram->st.tick_count == 0u && g_wl_log_writes == 1u && g_tick_calls == 0u);
+
+    /* 6. Task spawn failure cleanly falls back to synchronous execution */
+    reset_env();
+    build_cb_patch(0);
+    g_fail_spawn = 1;
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 1; g_has_patch[0] = 1;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    z52_loader_tick(); z52_loader_tick();
+    assert(ram->worker_state == Z52_LOADER_WORKER_FAILED && ram->worker_tid == 0);
+    assert(ram->st.loaded == 1u && ram->worker_sync_fallbacks >= 1u);
+    assert(g_init_calls == 1u && g_init_from_worker == 0 && g_tick_calls == 1u && g_tick_from_worker == 0);
+    z52_loader_tick();
+    assert(g_tick_calls == 2u && ram->worker_sync_fallbacks >= 2u);
+
+    /* 7. Concurrent multi-thread producer stress: 4 threads x 60 ticks -> single worker, loaded=1 */
+    reset_env();
+    build_cb_patch(0);
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 1; g_has_patch[0] = 1;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    pthread_t prod[4];
+    for (int i = 0; i < 4; i++) assert(pthread_create(&prod[i], NULL, stress_producer_thread, NULL) == 0);
+    for (int i = 0; i < 4; i++) pthread_join(prod[i], NULL);
+    assert(wait_u32_eq(&ram->st.loaded, 1u, 1000));
+    assert(wait_u32_ge(&g_tick_calls, 1u, 1000));
+    assert(g_spawn_calls == 1u && ram->worker_sync_fallbacks == 0u);
+    assert(ram->st.probe_ticks >= 60u && ram->st.probe_ticks <= 240u);
+
+    /* 8. Single-CPU priority-inversion guard: z52_loader_tick() bails cleanly during MAGIC_INITING */
+    reset_env();
+    ram->st.magic = 0x494E4954u; /* Z52_LOADER_MAGIC_INITING */
+    z52_loader_tick();
+    assert(ram->st.magic == 0x494E4954u && ram->st.probe_ticks == 0u && g_spawn_calls == 0u);
+
+    /* 9. Card mounted -> worker spawned -> card ejected before probe -> timeout still converges */
+    reset_env();
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 0;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    z52_loader_tick(); /* lazy init */
+    /* Simulate card ejected immediately after spawn leaves last_status=IDLE, done=0, worker=RUNNING */
+    z52_loader_sd_mount_trampoline(&objA, 0u);
+    g_sd_mounted[0] = 0u; g_sd_init_done[0] = 0u;
+    /* Manually spawn worker via a brief mount that gets pulled before any online probe succeeds */
+    reset_env();
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 1; g_has_patch[0] = 1;
+    g_block_reads = 1;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    z52_loader_tick();
+    z52_loader_tick(); /* spawns worker */
+    pthread_mutex_lock(&g_io_mu);
+    while (!g_in_read) pthread_cond_wait(&g_io_cv, &g_io_mu);
+    pthread_mutex_unlock(&g_io_mu);
+    /* Pull card mid-read so read sees STALE_MOUNT, then reset last_status=IDLE to test IDLE timeout */
+    z52_loader_sd_mount_trampoline(&objA, 0u);
+    g_sd_mounted[0] = 0u; g_sd_init_done[0] = 0u;
+    pthread_mutex_lock(&g_io_mu);
+    g_allow_read_finish = 1;
+    pthread_cond_broadcast(&g_io_cv);
+    pthread_mutex_unlock(&g_io_mu);
+    assert(wait_u32_ge(&ram->worker_passes, 1u, 1000));
+    /* Force IDLE/unconverged state while worker is RUNNING & no card is present */
+    __atomic_store_n(&ram->st.last_status, Z52_LOADER_ST_IDLE, __ATOMIC_RELEASE);
+    __atomic_store_n(&ram->st.done, 0u, __ATOMIC_RELEASE);
+    __atomic_store_n(&ram->st.probe_ticks, 4199u, __ATOMIC_RELEASE);
+    z52_loader_tick(); /* tick 4200 must wake RUNNING worker to finalize done=1, NO_FILE */
+    assert(wait_u32_eq(&ram->st.done, 1u, 1000));
+    assert(ram->st.last_status == Z52_LOADER_ST_NO_FILE);
+
+    /* 10. Spawn-failed (FAILED) timeout converges synchronously when no card is present */
+    reset_env();
+    g_fail_spawn = 1;
+    g_sd_mounted[0] = 1u; g_sd_init_done[0] = 1u; g_dir_z52[0] = 0;
+    z52_loader_sd_mount_trampoline(&objA, 4u);
+    z52_loader_tick();
+    z52_loader_tick(); /* fails spawn -> worker_state == FAILED */
+    assert(ram->worker_state == Z52_LOADER_WORKER_FAILED);
+    z52_loader_sd_mount_trampoline(&objA, 0u);
+    g_sd_mounted[0] = 0u; g_sd_init_done[0] = 0u;
+    ram->st.last_status = Z52_LOADER_ST_IDLE;
+    ram->st.done = 0u;
+    ram->st.probe_ticks = 4199u;
+    z52_loader_tick(); /* tick 4200 must run sync fallback and converge to done=1, NO_FILE */
+    assert(ram->st.done == 1u && ram->st.last_status == Z52_LOADER_ST_NO_FILE);
+
+    stop_worker_if_alive();
+    printf("V3_HOST_LOADER_ASYNC_OK\n");
+    return 0;
+}
+""",
+                encoding="utf-8",
+            )
+            run = compile_and_run_host_c(
+                self,
+                [
+                    ROOT / "runtime" / "core" / "z52_loader.c",
+                    ROOT / "runtime" / "services" / "z52_fs.c",
+                    harness_c,
+                ],
+                include_dirs=[mock_dir],
+                extra_flags=(
+                    "-Wall", "-Wextra", "-Werror",
+                    "-DZ52_LOADER_ID_VALUE=0x12345678u",
+                    "-DZ52_RTOS_HOST_HOOKS",
+                ),
+                link_flags=("-pthread",),
+                work_dir=td_p,
+                include_fw=True,
+                compiler=cc,
+                exe_name="host_loader_async",
+            )
+            self.assertIn("V3_HOST_LOADER_ASYNC_OK", run.stdout)
 
     @unittest.skipUnless(
         STOCK_MAIN_BI.is_file() and shutil.which("clang"),

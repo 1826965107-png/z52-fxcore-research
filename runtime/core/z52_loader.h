@@ -10,7 +10,8 @@
  *
  * Lives in the top 4 KB of STATE_RAM_VA (0x0A165FF000..0x0A165FFFFF),
  * guaranteed disjoint from z52_core_ram_t (+0x0000..+0x00FF), feature arena
- * (+0x0100..+0xCFFF), ISP MIPU_LV (+0xD000), and DISP VA (+0xE000).
+ * (+0x0100..+0xAFFF), loader worker stack (+0xB000..+0xCFFF), ISP MIPU_LV
+ * (+0xD000), and DISP VA (+0xE000).
  */
 
 /* Z52_RAM_LOADER_VA comes from z52_memory_map_gen.h (via z52_loader_api.h) */
@@ -23,6 +24,13 @@
 #define Z52_LOADER_RAM_HOOKS_OFF  0x0C0u
 #define Z52_LOADER_RAM_API_OFF    0x8C0u
 #define Z52_LOADER_RAM_TAIL_OFF   0x980u
+#define Z52_LOADER_RAM_WORKER_OFF 0x9B0u
+
+/* Resident async worker task lifecycle states */
+#define Z52_LOADER_WORKER_IDLE     0u
+#define Z52_LOADER_WORKER_STARTING 1u
+#define Z52_LOADER_WORKER_RUNNING  2u
+#define Z52_LOADER_WORKER_FAILED   3u
 
 /* Loader source codes */
 #define Z52_LOADER_SRC_NONE       0u
@@ -80,6 +88,15 @@ typedef struct z52_loader_ram {
     uint32_t           patch_drive;                       /* +0x9A4: locked drive ('A'/'B'/'Q'/0) */
     uint32_t           qsd_probe_gen;                     /* +0x9A8: last probed odd gen for 'Q' */
     uint32_t           next_probe_tick;                   /* +0x9AC: next scheduled retry probe tick (0=immediate) */
+    /* Async resident worker task state (+0x9B0..+0x9CF, 32 B) */
+    int32_t            worker_tid;                        /* +0x9B0: TOPPERS task id (>0 once created) */
+    uint32_t           worker_state;                      /* +0x9B4: Z52_LOADER_WORKER_* */
+    uint32_t           worker_waiting;                    /* +0x9B8: 1 while worker sleeps in wait_signal */
+    uint32_t           work_pending;                      /* +0x9BC: non-zero when producer requested a pass */
+    uint32_t           worker_passes;                     /* +0x9C0: total completed worker loop passes */
+    uint32_t           worker_tick_runs;                  /* +0x9C4: total tick-dispatch passes executed */
+    uint32_t           worker_sync_fallbacks;             /* +0x9C8: sync fallback passes (spawn failure) */
+    uint32_t           worker_reserved;                   /* +0x9CC: reserved (0) */
 } z52_loader_ram_t;
 
 #if defined(__aarch64__) || defined(__LP64__)
@@ -91,7 +108,9 @@ _Static_assert(offsetof(z52_loader_ram_t, api) == Z52_LOADER_RAM_API_OFF,
                "api offset changed (update z52_ctl.py)");
 _Static_assert(offsetof(z52_loader_ram_t, no_file_retries) == Z52_LOADER_RAM_TAIL_OFF,
                "tail state offset changed (update z52_ctl.py)");
-_Static_assert(sizeof(z52_loader_ram_t) == 0x9B0u,
+_Static_assert(offsetof(z52_loader_ram_t, worker_tid) == Z52_LOADER_RAM_WORKER_OFF,
+               "worker state offset changed (update z52_ctl.py)");
+_Static_assert(sizeof(z52_loader_ram_t) == 0x9D0u,
                "z52_loader_ram_t size changed (update v3 layout docs & z52_ctl.py)");
 #endif
 #if defined(__aarch64__)

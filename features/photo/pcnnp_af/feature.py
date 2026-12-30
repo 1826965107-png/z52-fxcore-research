@@ -75,7 +75,7 @@ class PcnnpAfFeature(Feature):
     include_dirs = (FEAT_DIR,)
     patch_init_fn = "z52_pcnnp_init"
     tick_fn = "z52_pcnnp_tick"
-    ram_bytes = 6400  # v5 state (+IPU telemetry) + aligned I/O + 4 KiB worker stack + per-slot meta + SD cfg state
+    ram_bytes = 10496  # v5 state (+IPU telemetry) + aligned I/O + 8 KiB worker stack + per-slot meta + SD cfg state
     ram_align = 64
     staging_owners = ("PCNNP",)
 

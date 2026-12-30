@@ -12,7 +12,7 @@
 #     0x40B9_C000..0x40B9_FFFF   (16 KiB) : UI shared session RAM   (0x0A1659_C000..0x0A1659_FFFF)
 #     0x40BA_0000..0x40BD_FFFF  (256 KiB) : Fixed zero-heap LUT DRAM pool
 #     0x40BE_0000..0x40BE_FFFF   (64 KiB) : QSD1/QSD2 mailbox & staging page
-#     0x40BF_0000..0x40BF_FFFF   (64 KiB) : Primary state RAM (52 KiB) + Drivers/Loader (12 KiB)
+#     0x40BF_0000..0x40BF_FFFF   (64 KiB) : Primary state RAM (44 KiB) + Loader stack (8 KiB) + Drivers/Loader (12 KiB)
 #   cave_secondary (3.54 MiB, 0x4127_7000..0x415F_FFFF <-> 0x0A16C7_7000..0x0A16FF_FFFF):
 #     0x4127_7000..0x4127_FFFF   (36 KiB) : Safety guard above stock ROM tail (0x4127_6F2B)
 #     0x4128_0000..0x413F_FFFF (1536 KiB) : Patch-only extended feature RAM (0x0A16C8_0000..0x0A16DF_FFFF)
@@ -64,13 +64,15 @@ data_safe_limit = 0x0002_0000   # 128 KiB safe cap preserving 256 KiB LUT pool
 code_va         = 0x40BF_0000
 va              = 0x0A_165F_0000
 size            = 0x0001_0000   # 64 KiB total (frozen resident early-reset region)
-core_size       = 0x0000_0100   # +0x0000..+0x00FF: runtime core services
-isp_mipu_offset = 0x0000_D000   # +0xD000..+0xDFFF: 4 KiB EXPEED 7 ISP MIPU_LV driver
-isp_mipu_size   = 0x0000_1000
-disp_va_offset  = 0x0000_E000   # +0xE000..+0xEFFF: 4 KiB EXPEED 7 DISP View Assist driver
-disp_va_size    = 0x0000_1000
-loader_offset   = 0x0000_F000   # +0xF000..+0xFFFF: 4 KiB resident loader z52_loader_ram_t
-loader_size     = 0x0000_1000
+core_size           = 0x0000_0100   # +0x0000..+0x00FF: runtime core services
+loader_stack_offset = 0x0000_B000   # +0xB000..+0xCFFF: 8 KiB resident loader worker task stack (4 KiB aligned)
+loader_stack_size   = 0x0000_2000
+isp_mipu_offset     = 0x0000_D000   # +0xD000..+0xDFFF: 4 KiB EXPEED 7 ISP MIPU_LV driver
+isp_mipu_size       = 0x0000_1000
+disp_va_offset      = 0x0000_E000   # +0xE000..+0xEFFF: 4 KiB EXPEED 7 DISP View Assist driver
+disp_va_size        = 0x0000_1000
+loader_offset       = 0x0000_F000   # +0xF000..+0xFFFF: 4 KiB resident loader z52_loader_ram_t
+loader_size         = 0x0000_1000
 
 [ram.ext]
 va              = 0x0A_1658_0000

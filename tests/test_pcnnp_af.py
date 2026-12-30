@@ -43,7 +43,7 @@ class TestPcnnpAfFeature(unittest.TestCase):
         self.assertEqual(feat.name, "pcnnp_af")
         self.assertEqual(feat.domain, "photo")
         self.assertFalse(feat.debug_only)
-        self.assertEqual(feat.ram_bytes, 6400)
+        self.assertEqual(feat.ram_bytes, 10496)
         self.assertEqual(feat.ram_align, 64)
         self.assertEqual(feat.staging_owners, ("PCNNP",))
         self.assertEqual(feat.supported_targets, ("z52_c120",))
@@ -409,7 +409,7 @@ int main(void) {
             c_probe,
             include_dirs=[FEAT_DIR, FW_DIR, *RUNTIME_INCLUDE_DIRS],
             ram_slots={
-                "pcnnp_af": (0x0A165FB700, 6400),
+                "pcnnp_af": (0x0A165F2080, 10496),
                 "staging_arb": (0x0A165F4AC0, 64),
             },
             staging_owners=((1, "PCNNP"),),

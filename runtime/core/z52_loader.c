@@ -2,10 +2,20 @@
 #include "z52_fs.h"
 #include "z52_gate.h"
 #include "z52_persist.h"
+#include "z52_rtos.h"
 
 /* Generated sparse logical slot table is MANDATORY for building the resident loader.
  * Never fall back to allowing all 128 IDs if the generated header is absent or malformed. */
 #include "z52_loader_slots_gen.h"
+
+#ifndef Z52_RAM_LOADER_STACK_VA
+#  error "gen/z52_memory_map_gen.h must define Z52_RAM_LOADER_STACK_VA"
+#endif
+#ifndef Z52_RAM_LOADER_STACK_SIZE
+#  error "gen/z52_memory_map_gen.h must define Z52_RAM_LOADER_STACK_SIZE"
+#endif
+_Static_assert(Z52_RAM_LOADER_STACK_SIZE >= 4096u,
+               "Z52_RAM_LOADER_STACK_SIZE must be at least 4 KiB");
 
 #ifndef Z52_LOADER_SLOTS_GEN_H
 #  error "gen/z52_loader_slots_gen.h is required to build runtime/core/z52_loader.c"
@@ -62,8 +72,11 @@ const volatile uint32_t z52_loader_caps_const = Z52_LOADER_CAPS_VALUE;
 #define Z52_LOADER_MIN_BOOT_TICKS       2u    /* tick 1 = lazy init; tick 2+ = immediate ready-edge probe */
 #define Z52_LOADER_RETRY_TICKS          14u   /* retry transient NO_FILE / READ_ERR every ~0.1 s */
 #define Z52_LOADER_TIMEOUT_TICKS        4200u /* ~30 s timeout when no volume ever comes online */
-#define Z52_LOADER_NO_FILE_MAX_RETRIES  10u   /* ~1 s grace after mount (new mount_gen still re-triggers immediately) */
-#define Z52_LOADER_READ_ERR_MAX_RETRIES 15u   /* ~1.5 s grace for transient card-busy read errors */
+#define Z52_LOADER_NO_FILE_MAX_RETRIES   10u   /* ~1 s grace after mount (new mount_gen still re-triggers immediately) */
+#define Z52_LOADER_READ_ERR_MAX_RETRIES  15u   /* ~1.5 s grace for transient card-busy read errors */
+#define Z52_LOADER_MAGIC_INITING         0x494E4954u /* "INIT": transient SMP init sentinel */
+#define Z52_LOADER_WORKER_TICK_PACE_MS   10u   /* Steady-state tick cadence cap (~100 Hz) */
+#define Z52_LOADER_WORKER_IDLE_WAIT_MS   100u  /* Idle wait timeout in wait_signal_ms */
 
 static inline void loader_dmb_ishst(void) {
 #if defined(__aarch64__)
@@ -249,13 +262,33 @@ static void loader_clear_registrations(z52_loader_ram_t *ram) {
  * Initialize Loader RAM fields on first tick/call WITHOUT clobbering mount_gen[2] or
  * mounted_mask (which may already have been updated by the storage task via
  * z52_loader_sd_mount_trampoline before the first periodic tick runs).
+ * SMP-safe via atomic magic sentinel CAS.
+ *
+ * When wait_if_initing == 0 (called from z52_loader_tick on 0x41013668), returns 0
+ * immediately if another task is mid-init — preventing single-CPU strict-priority
+ * preemption livelock on TOPPERS-FMP.
  */
-static void loader_init_ram_if_needed(z52_loader_ram_t *ram) {
-    if (ram->st.magic == Z52_LOADER_MAGIC) {
-        return;
+static int loader_init_ram_if_needed(z52_loader_ram_t *ram, int wait_if_initing) {
+    for (;;) {
+        uint32_t cur = __atomic_load_n(&ram->st.magic, __ATOMIC_ACQUIRE);
+        if (cur == Z52_LOADER_MAGIC) {
+            return 1;
+        }
+        if (cur == Z52_LOADER_MAGIC_INITING) {
+            if (!wait_if_initing) {
+                return 0;
+            }
+            z52_rtos_sleep_ms(1u);
+            continue;
+        }
+        if (__atomic_compare_exchange_n(&ram->st.magic, &cur, Z52_LOADER_MAGIC_INITING, 0,
+                                        __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+            break;
+        }
     }
     uint8_t *st_raw = (uint8_t *)&ram->st;
-    for (uint32_t i = 0u; i < sizeof(z52_loader_state_t); i++) {
+    for (uint32_t i = (uint32_t)offsetof(z52_loader_state_t, abi_version);
+         i < sizeof(z52_loader_state_t); i++) {
         st_raw[i] = 0u;
     }
     for (uint32_t i = 0u; i < Z52_LOADER_MAX_TICKS; i++) {
@@ -269,15 +302,23 @@ static void loader_init_ram_if_needed(z52_loader_ram_t *ram) {
     for (uint32_t i = 0u; i < sizeof(z52_loader_api_t); i++) {
         api_raw[i] = 0u;
     }
-    ram->no_file_retries   = 0u;
-    ram->read_err_retries  = 0u;
-    ram->load_in_progress  = 0u;
-    ram->last_probe_gen[0] = 0u;
-    ram->last_probe_gen[1] = 0u;
-    ram->patch_mount_gen   = 0u;
-    ram->patch_drive       = 0u;
-    ram->qsd_probe_gen     = 0u;
-    ram->next_probe_tick   = 0u;
+    ram->no_file_retries       = 0u;
+    ram->read_err_retries      = 0u;
+    ram->load_in_progress      = 0u;
+    ram->last_probe_gen[0]     = 0u;
+    ram->last_probe_gen[1]     = 0u;
+    ram->patch_mount_gen       = 0u;
+    ram->patch_drive           = 0u;
+    ram->qsd_probe_gen         = 0u;
+    ram->next_probe_tick       = 0u;
+    ram->worker_tid            = 0;
+    ram->worker_state          = Z52_LOADER_WORKER_IDLE;
+    ram->worker_waiting        = 0u;
+    ram->work_pending          = 0u;
+    ram->worker_passes         = 0u;
+    ram->worker_tick_runs      = 0u;
+    ram->worker_sync_fallbacks = 0u;
+    ram->worker_reserved       = 0u;
 
     uint32_t lid  = z52_loader_id_const;
     uint32_t prof = z52_loader_profile_const;
@@ -319,7 +360,8 @@ static void loader_init_ram_if_needed(z52_loader_ram_t *ram) {
     ram->api.state_ram_va        = Z52_STATE_RAM_VA;
 
     loader_dmb_ishst();
-    ram->st.magic = Z52_LOADER_MAGIC;
+    __atomic_store_n(&ram->st.magic, Z52_LOADER_MAGIC, __ATOMIC_RELEASE);
+    return 1;
 }
 
 static char hex_nibble(uint32_t v) {
@@ -364,7 +406,7 @@ static void write_wl_log(char drive, uint32_t locked_gen, uint32_t status, const
 
 int z52_loader_register_tick(z52_tick_cb_t fn) {
     z52_loader_ram_t *ram = loader_ram();
-    loader_init_ram_if_needed(ram);
+    (void)loader_init_ram_if_needed(ram, 1);
     if (!fn || ram->st.tick_count >= Z52_LOADER_MAX_TICKS) {
         return -1;
     }
@@ -376,7 +418,7 @@ int z52_loader_register_tick(z52_tick_cb_t fn) {
 
 int z52_loader_register_hook(uint32_t slot_id, uint32_t stage, z52_hook_cb_t fn) {
     z52_loader_ram_t *ram = loader_ram();
-    loader_init_ram_if_needed(ram);
+    (void)loader_init_ram_if_needed(ram, 1);
     if (!fn || !loader_slot_is_valid(slot_id) || stage > Z52_HOOK_STAGE_AFTER) {
         return -1;
     }
@@ -668,7 +710,7 @@ static uint32_t loader_try_load_locked(z52_loader_ram_t *ram) {
 
 uint32_t z52_loader_try_load(void) {
     z52_loader_ram_t *ram = loader_ram();
-    loader_init_ram_if_needed(ram);
+    (void)loader_init_ram_if_needed(ram, 1);
     if (ram->st.done != 0u) {
         return ram->st.last_status;
     }
@@ -680,12 +722,16 @@ uint32_t z52_loader_try_load(void) {
     return st;
 }
 
-void z52_loader_tick(void) {
-    z52_loader_ram_t *ram = loader_ram();
-    loader_init_ram_if_needed(ram);
-    ram->st.probe_ticks++;
-
-    uint32_t t = ram->st.probe_ticks;
+/*
+ * Execute one scheduling step (probe/load WL.PATCH when unloaded; dispatch
+ * registered periodic ticks when loaded). Runs on the low-priority resident
+ * background RTOS worker task so the LiveView frame-management hook 0x41013668
+ * (holding mutex 0xA03FB9088) is never blocked by SD I/O, wl_patch_init(), or
+ * feature ticks. Also used as synchronous fallback if task creation fails.
+ *
+ * Returns 1 if steady-state registered ticks ran, 0 otherwise.
+ */
+static int loader_run_step(z52_loader_ram_t *ram, uint32_t t) {
     if (t >= Z52_LOADER_MIN_BOOT_TICKS &&
         __atomic_load_n(&ram->st.loaded, __ATOMIC_ACQUIRE) == 0u) {
         uint32_t g0 = z52_fs_mount_gen('A');
@@ -695,30 +741,37 @@ void z52_loader_tick(void) {
         int b_ready = (((g1 & 1u) != 0u) && z52_fs_slot_init_done(1u));
         int q_ready = ((gq & 1u) != 0u);
         int any_ready = (a_ready || b_ready || q_ready);
-        int new_mount = ((a_ready && g0 != ram->last_probe_gen[0]) ||
-                         (b_ready && g1 != ram->last_probe_gen[1]) ||
-                         (q_ready && gq != ram->qsd_probe_gen));
+        int new_mount = ((a_ready && g0 != __atomic_load_n(&ram->last_probe_gen[0], __ATOMIC_ACQUIRE)) ||
+                         (b_ready && g1 != __atomic_load_n(&ram->last_probe_gen[1], __ATOMIC_ACQUIRE)) ||
+                         (q_ready && gq != __atomic_load_n(&ram->qsd_probe_gen, __ATOMIC_ACQUIRE)));
+        uint32_t done = __atomic_load_n(&ram->st.done, __ATOMIC_ACQUIRE);
+        uint32_t next_t = __atomic_load_n(&ram->next_probe_tick, __ATOMIC_ACQUIRE);
 
-        if (ram->st.done == 0u) {
-            if (any_ready && (new_mount || ram->next_probe_tick == 0u || t >= ram->next_probe_tick)) {
+        if (done == 0u) {
+            if (any_ready && (new_mount || next_t == 0u || t >= next_t)) {
                 if (new_mount) {
                     ram->no_file_retries  = 0u;
                     ram->read_err_retries = 0u;
                 }
                 (void)z52_loader_try_load();
-                if (ram->st.last_status != Z52_LOADER_ST_IDLE) {
-                    if (a_ready) ram->last_probe_gen[0] = g0;
-                    if (b_ready) ram->last_probe_gen[1] = g1;
-                    if (q_ready) ram->qsd_probe_gen     = gq;
+                uint32_t t_after = __atomic_load_n(&ram->st.probe_ticks, __ATOMIC_ACQUIRE);
+                if (t_after < t) {
+                    t_after = t;
                 }
-                ram->next_probe_tick = (ram->st.done != 0u) ? 0u : (t + Z52_LOADER_RETRY_TICKS);
+                if (ram->st.last_status != Z52_LOADER_ST_IDLE) {
+                    if (a_ready) __atomic_store_n(&ram->last_probe_gen[0], g0, __ATOMIC_RELEASE);
+                    if (b_ready) __atomic_store_n(&ram->last_probe_gen[1], g1, __ATOMIC_RELEASE);
+                    if (q_ready) __atomic_store_n(&ram->qsd_probe_gen, gq, __ATOMIC_RELEASE);
+                }
+                uint32_t next_sched = (ram->st.done != 0u) ? 0u : (t_after + Z52_LOADER_RETRY_TICKS);
+                __atomic_store_n(&ram->next_probe_tick, next_sched, __ATOMIC_RELEASE);
             }
             if (ram->st.done == 0u &&
                 ram->st.last_status == Z52_LOADER_ST_IDLE &&
                 t >= Z52_LOADER_TIMEOUT_TICKS) {
-                ram->st.last_status  = Z52_LOADER_ST_NO_FILE;
-                ram->st.done         = 1u;
-                ram->next_probe_tick = 0u;
+                __atomic_store_n(&ram->st.last_status, Z52_LOADER_ST_NO_FILE, __ATOMIC_RELEASE);
+                __atomic_store_n(&ram->next_probe_tick, 0u, __ATOMIC_RELEASE);
+                __atomic_store_n(&ram->st.done, 1u, __ATOMIC_RELEASE);
             }
         } else if (new_mount &&
                    (ram->st.last_status == Z52_LOADER_ST_IDLE ||
@@ -727,21 +780,29 @@ void z52_loader_tick(void) {
             /* New ready odd mount generation on A, B, or Q (dual-slot late mount or hot-swap): probe immediately! */
             ram->no_file_retries  = 0u;
             ram->read_err_retries = 0u;
-            ram->st.done          = 0u;
+            __atomic_store_n(&ram->st.done, 0u, __ATOMIC_RELEASE);
             (void)z52_loader_try_load();
-            if (ram->st.last_status != Z52_LOADER_ST_IDLE) {
-                if (a_ready) ram->last_probe_gen[0] = g0;
-                if (b_ready) ram->last_probe_gen[1] = g1;
-                if (q_ready) ram->qsd_probe_gen     = gq;
+            uint32_t t_after = __atomic_load_n(&ram->st.probe_ticks, __ATOMIC_ACQUIRE);
+            if (t_after < t) {
+                t_after = t;
             }
-            ram->next_probe_tick = (ram->st.done != 0u) ? 0u : (t + Z52_LOADER_RETRY_TICKS);
+            if (ram->st.last_status != Z52_LOADER_ST_IDLE) {
+                if (a_ready) __atomic_store_n(&ram->last_probe_gen[0], g0, __ATOMIC_RELEASE);
+                if (b_ready) __atomic_store_n(&ram->last_probe_gen[1], g1, __ATOMIC_RELEASE);
+                if (q_ready) __atomic_store_n(&ram->qsd_probe_gen, gq, __ATOMIC_RELEASE);
+            }
+            uint32_t next_sched = (ram->st.done != 0u) ? 0u : (t_after + Z52_LOADER_RETRY_TICKS);
+            __atomic_store_n(&ram->next_probe_tick, next_sched, __ATOMIC_RELEASE);
         }
     }
 
     if (__atomic_load_n(&ram->st.loaded, __ATOMIC_ACQUIRE) != 0u) {
-        uint32_t cnt = ram->st.tick_count;
+        uint32_t cnt = __atomic_load_n(&ram->st.tick_count, __ATOMIC_ACQUIRE);
         if (cnt > Z52_LOADER_MAX_TICKS) {
             cnt = Z52_LOADER_MAX_TICKS;
+        }
+        if (cnt == 0u) {
+            return 0;
         }
         for (uint32_t i = 0u; i < cnt; i++) {
             z52_tick_cb_t fn = ram->ticks[i];
@@ -749,5 +810,195 @@ void z52_loader_tick(void) {
                 fn();
             }
         }
+        __atomic_add_fetch(&ram->worker_tick_runs, 1u, __ATOMIC_RELAXED);
+        return 1;
     }
+    return 0;
+}
+
+static int loader_should_wake_worker(z52_loader_ram_t *ram, uint32_t t) {
+    if (__atomic_load_n(&ram->st.loaded, __ATOMIC_ACQUIRE) != 0u) {
+        return (__atomic_load_n(&ram->st.tick_count, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
+    }
+    if (t < Z52_LOADER_MIN_BOOT_TICKS) {
+        return 0;
+    }
+    uint32_t g0 = z52_fs_mount_gen('A');
+    uint32_t g1 = z52_fs_mount_gen('B');
+    uint32_t gq = z52_fs_mount_gen('Q');
+    int a_ready = (((g0 & 1u) != 0u) && z52_fs_slot_init_done(0u));
+    int b_ready = (((g1 & 1u) != 0u) && z52_fs_slot_init_done(1u));
+    int q_ready = ((gq & 1u) != 0u);
+    int any_ready = (a_ready || b_ready || q_ready);
+    int new_mount = ((a_ready && g0 != __atomic_load_n(&ram->last_probe_gen[0], __ATOMIC_ACQUIRE)) ||
+                     (b_ready && g1 != __atomic_load_n(&ram->last_probe_gen[1], __ATOMIC_ACQUIRE)) ||
+                     (q_ready && gq != __atomic_load_n(&ram->qsd_probe_gen, __ATOMIC_ACQUIRE)));
+    uint32_t done = __atomic_load_n(&ram->st.done, __ATOMIC_ACQUIRE);
+
+    if (done == 0u) {
+        uint32_t next_t = __atomic_load_n(&ram->next_probe_tick, __ATOMIC_ACQUIRE);
+        if (any_ready && (new_mount || next_t == 0u || t >= next_t)) {
+            return 1;
+        }
+        /* No volume ever came online (or card was pulled before probe completed) within timeout:
+         * converge in place when no worker exists yet; otherwise wake the worker (or run sync
+         * fallback) so loader_run_step() finalizes done=1 with single-writer ownership. */
+        if (!any_ready &&
+            __atomic_load_n(&ram->st.last_status, __ATOMIC_ACQUIRE) == Z52_LOADER_ST_IDLE &&
+            t >= Z52_LOADER_TIMEOUT_TICKS) {
+            if (__atomic_load_n(&ram->worker_state, __ATOMIC_ACQUIRE) == Z52_LOADER_WORKER_IDLE) {
+                __atomic_store_n(&ram->st.last_status, Z52_LOADER_ST_NO_FILE, __ATOMIC_RELEASE);
+                __atomic_store_n(&ram->next_probe_tick, 0u, __ATOMIC_RELEASE);
+                __atomic_store_n(&ram->st.done, 1u, __ATOMIC_RELEASE);
+                return 0;
+            }
+            return 1;
+        }
+        return 0;
+    }
+
+    uint32_t lst = __atomic_load_n(&ram->st.last_status, __ATOMIC_ACQUIRE);
+    if (new_mount &&
+        (lst == Z52_LOADER_ST_IDLE ||
+         lst == Z52_LOADER_ST_NO_FILE ||
+         lst == Z52_LOADER_ST_READ_ERR)) {
+        return 1;
+    }
+    return 0;
+}
+
+#if FW_BE_BARE_METAL || defined(Z52_RTOS_HOST_HOOKS)
+static void loader_worker_entry(uintptr_t ctx) {
+    (void)ctx;
+    z52_loader_ram_t *ram = loader_ram();
+    for (;;) {
+        if (__atomic_exchange_n(&ram->work_pending, 0u, __ATOMIC_SEQ_CST) == 0u) {
+            /* Dekker sleep protocol: publish waiting=1 before re-checking work_pending. */
+            __atomic_store_n(&ram->worker_waiting, 1u, __ATOMIC_SEQ_CST);
+            if (__atomic_load_n(&ram->work_pending, __ATOMIC_SEQ_CST) != 0u) {
+                __atomic_store_n(&ram->worker_waiting, 0u, __ATOMIC_RELAXED);
+                continue;
+            }
+            int wrc = z52_rtos_wait_signal_ms(Z52_LOADER_WORKER_IDLE_WAIT_MS);
+            __atomic_store_n(&ram->worker_waiting, 0u, __ATOMIC_RELAXED);
+#ifdef Z52_RTOS_HOST_HOOKS
+            if (wrc == -999) {
+                break;
+            }
+#else
+            (void)wrc;
+#endif
+            continue;
+        }
+
+        uint32_t t = __atomic_load_n(&ram->st.probe_ticks, __ATOMIC_ACQUIRE);
+        int ran_ticks = loader_run_step(ram, t);
+        __atomic_add_fetch(&ram->worker_passes, 1u, __ATOMIC_RELAXED);
+
+        if (ran_ticks) {
+            /* Cap steady-state tick dispatch to <=100 Hz; during sleep worker_waiting==0 so
+             * high-rate 0x41013668 calls coalesce with zero fw_wup_tsk syscalls. */
+            z52_rtos_sleep_ms(Z52_LOADER_WORKER_TICK_PACE_MS);
+        }
+    }
+}
+
+static uint32_t loader_ensure_worker(z52_loader_ram_t *ram, int *out_newly_spawned) {
+    if (out_newly_spawned) {
+        *out_newly_spawned = 0;
+    }
+    uint32_t st = __atomic_load_n(&ram->worker_state, __ATOMIC_ACQUIRE);
+    if (st != Z52_LOADER_WORKER_IDLE) {
+        return st;
+    }
+    uint32_t exp = Z52_LOADER_WORKER_IDLE;
+    if (!__atomic_compare_exchange_n(&ram->worker_state, &exp, Z52_LOADER_WORKER_STARTING, 0,
+                                     __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) {
+        return exp;
+    }
+
+    z52_rtos_task_t task_tmp;
+    task_tmp.id    = 0;
+    task_tmp.state = Z52_RTOS_TASK_IDLE;
+    const z52_rtos_task_cfg_t cfg = {
+        .entry       = loader_worker_entry,
+        .ctx         = 0u,
+        .stack       = (void *)(uintptr_t)Z52_RAM_LOADER_STACK_VA,
+        .stack_bytes = (size_t)Z52_RAM_LOADER_STACK_SIZE,
+        .prio        = FW_RTOS_PRIO_BG_LOW,
+        .cpu_hint    = FW_RTOS_CPU_WORKER,
+        .pin_cpu     = 0,
+    };
+    int rc = z52_rtos_task_spawn_once(&task_tmp, &cfg);
+    if (rc == 0 && task_tmp.id > 0) {
+        __atomic_store_n(&ram->worker_tid, task_tmp.id, __ATOMIC_RELEASE);
+        __atomic_store_n(&ram->worker_state, Z52_LOADER_WORKER_RUNNING, __ATOMIC_RELEASE);
+        if (out_newly_spawned) {
+            *out_newly_spawned = 1;
+        }
+        return Z52_LOADER_WORKER_RUNNING;
+    }
+    __atomic_store_n(&ram->worker_tid, 0, __ATOMIC_RELEASE);
+    __atomic_store_n(&ram->worker_state, Z52_LOADER_WORKER_FAILED, __ATOMIC_RELEASE);
+    return Z52_LOADER_WORKER_FAILED;
+}
+
+static void loader_wake_if_waiting(z52_loader_ram_t *ram) {
+    if (__atomic_load_n(&ram->worker_waiting, __ATOMIC_SEQ_CST) != 0u) {
+        if (__atomic_exchange_n(&ram->worker_waiting, 0u, __ATOMIC_ACQ_REL) != 0u) {
+            int32_t tid = __atomic_load_n(&ram->worker_tid, __ATOMIC_ACQUIRE);
+            if (tid > 0) {
+                (void)z52_rtos_signal(tid);
+            }
+        }
+    }
+}
+
+static void loader_notify_worker(z52_loader_ram_t *ram) {
+    /* Publish pending work with SEQ_CST before reading worker_waiting (Dekker pair). */
+    __atomic_store_n(&ram->work_pending, 1u, __ATOMIC_SEQ_CST);
+    loader_wake_if_waiting(ram);
+}
+#endif
+
+void z52_loader_tick(void) {
+    z52_loader_ram_t *ram = loader_ram();
+    if (!loader_init_ram_if_needed(ram, 0)) {
+        return;
+    }
+    uint32_t t = __atomic_add_fetch(&ram->st.probe_ticks, 1u, __ATOMIC_RELAXED);
+
+    if (!loader_should_wake_worker(ram, t)) {
+        return;
+    }
+
+#if FW_BE_BARE_METAL || defined(Z52_RTOS_HOST_HOOKS)
+    uint32_t wst = __atomic_load_n(&ram->worker_state, __ATOMIC_ACQUIRE);
+    if (wst == Z52_LOADER_WORKER_RUNNING) {
+        loader_notify_worker(ram);
+        return;
+    }
+    __atomic_store_n(&ram->work_pending, 1u, __ATOMIC_SEQ_CST);
+    int newly_spawned = 0;
+    wst = loader_ensure_worker(ram, &newly_spawned);
+    if (wst == Z52_LOADER_WORKER_RUNNING) {
+        if (!newly_spawned) {
+            loader_notify_worker(ram);
+        } else if (__atomic_load_n(&ram->work_pending, __ATOMIC_SEQ_CST) != 0u) {
+            /* If another producer published pending work while STARTING and the worker
+             * had already finished pass 1 and gone to sleep, wake it without re-arming. */
+            loader_wake_if_waiting(ram);
+        }
+        return;
+    }
+    if (wst == Z52_LOADER_WORKER_STARTING) {
+        return;
+    }
+    /* Task spawn failed: fall back cleanly to synchronous path so loading & ticks still work. */
+    __atomic_store_n(&ram->work_pending, 0u, __ATOMIC_RELEASE);
+    __atomic_add_fetch(&ram->worker_sync_fallbacks, 1u, __ATOMIC_RELAXED);
+    (void)loader_run_step(ram, t);
+#else
+    (void)loader_run_step(ram, t);
+#endif
 }

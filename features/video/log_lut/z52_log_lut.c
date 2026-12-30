@@ -400,11 +400,21 @@ static void log_lut_try_recover(volatile z52_log_lut_state_t *st) {
     uint32_t rec_len = 0u;
     z52_asset_file_meta_t meta;
 
+    uint8_t witness = st->snor_witness;
     int32_t rrc = z52_asset_recover_selection(
         z52_asset_svc_global(), &k_video_asset_spec,
-        slot, st->snor_witness, NULL,
+        slot, witness, NULL,
         stage, Z52_LUT_VIDEO_3D_STAGE_SIZE,
         &rec_drv, &rec_gen, rec_cid, &rec_has_cid, &rec_len, &meta);
+
+    /* Abort publishing if MenuApp changed the selection while SD recovery was in flight. */
+    __atomic_thread_fence(__ATOMIC_ACQUIRE);
+    if (st->recovery_state != Z52_LOG_REC_PENDING ||
+        st->pending_slot != slot ||
+        st->snor_witness != witness) {
+        z52_lut_scratch_unlock();
+        return;
+    }
 
     if (rrc == Z52_ASSET_RECOVER_OK) {
         z52_video_3dlut_t *v3d = (z52_video_3dlut_t *)(uintptr_t)Z52_LUT_VIDEO_3D_VA;

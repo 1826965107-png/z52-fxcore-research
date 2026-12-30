@@ -10,9 +10,10 @@
  * Unified 64 KB RW state RAM layout at Z52_STATE_RAM_VA (0x0A165F0000).
  *
  *   +0x0000 .. +0x00FF (256 B)    : Fixed core runtime services (z52_core_ram_t)
- *   +0x0100 .. +0xCFFF (52.75 KB) : Feature state arena allocated by PatchBuilder
+ *   +0x0100 .. +0xAFFF (43.75 KB) : Feature state arena allocated by PatchBuilder
  *                                   (emitted into build/<name>/gen/z52_ram_slots.h;
- *                                    RamAllocator strictly asserts < +0xD000)
+ *                                    RamAllocator strictly asserts < +0xB000)
+ *   +0xB000 .. +0xCFFF (8 KB)     : Resident Loader async worker stack (Z52_RAM_LOADER_STACK_VA)
  *   +0xD000 .. +0xDFFF (4 KB)     : Layer-2 EXPEED 7 ISP MIPU_LV driver (Z52_RAM_ISP_MIPU_VA)
  *   +0xE000 .. +0xEFFF (4 KB)     : Layer-2 EXPEED 7 DISP View Assist driver (Z52_RAM_DISP_VA_VA)
  *   +0xF000 .. +0xFFFF (4 KB)     : Resident Flash-Once Loader (Z52_RAM_LOADER_VA)
@@ -21,6 +22,12 @@
 /* Fixed Layer-2 driver and resident loader slots come from z52_memory_map_gen.h */
 
 #if defined(__aarch64__)
+_Static_assert((Z52_RAM_LOADER_STACK_VA & 15ULL) == 0ULL,
+               "Loader stack VA must be 16-byte aligned");
+_Static_assert(Z52_RAM_LOADER_STACK_SIZE >= 4096u,
+               "Loader stack size must be at least 4 KiB");
+_Static_assert(Z52_RAM_LOADER_STACK_VA + Z52_RAM_LOADER_STACK_SIZE <= Z52_RAM_ISP_MIPU_VA,
+               "Loader stack slot overlaps ISP MIPU slot");
 _Static_assert(Z52_RAM_ISP_MIPU_VA + Z52_RAM_ISP_MIPU_SIZE <= Z52_RAM_DISP_VA_VA,
                "ISP MIPU RAM slot overlaps DISP VA slot");
 _Static_assert(Z52_RAM_DISP_VA_VA + Z52_RAM_DISP_VA_SIZE <= Z52_RAM_LOADER_VA,

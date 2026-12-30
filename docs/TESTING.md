@@ -114,7 +114,7 @@ TCG 按键参考时长（完成条件始终以状态变化为准）：
 | 状态结构 | 基址 (VA) | 关键轮询字段（字节偏移） | 典型用途 |
 | --- | --- | --- | --- |
 | `menu_state` | `0x0A165F0060` | `+0x00 video_entry_cnt`, `+0x04 video_refresh_cnt`, `+0x08 open_custom_cnt`, `+0x0C sub_entry_cnt`, `+0x10 pick_cnt`, `+0x14 active_custom_idx` | **UI 导航同步核心判据** |
-| `loader_state` | `0x0A165FF000` | `+0x00 magic (0x5A353244)`, `+0x04 abi_version (3)`, `+0x08 loaded`, `+0x1C tick_count`, `+0x20 hook_count`, `+0x24 profile`, `+0x2C last_status`, `+0x30 probe_ticks`, `+0x34 done`, `+0x38 loader_id`, `+0x3C active_slots` | FXCore 常驻 Loader（ABI v3）状态机与注册数 |
+| `loader_state` | `0x0A165FF000` | `+0x00 magic (0x5A353244)`, `+0x04 abi_version (3)`, `+0x08 loaded`, `+0x1C tick_count`, `+0x20 hook_count`, `+0x24 profile`, `+0x2C last_status`, `+0x30 probe_ticks`, `+0x34 done`, `+0x38 loader_id`, `+0x3C active_slots`; 异步工作任务 `+0x9B0 worker_tid`, `+0x9B4 worker_state`, `+0x9C0 worker_passes`, `+0x9C4 worker_tick_runs`, `+0x9C8 worker_sync_fallbacks` | FXCore 常驻 Loader（ABI v3）状态机、注册数与异步工作任务遥测 |
 
 - **四大同步模式**：
   1. **打开视频主菜单**：按 `menu` 后核对页号 `0x105` 与 `menu_state.video_entry_cnt` 增量（同时证明 `.data` 菜单钩子生效）；
