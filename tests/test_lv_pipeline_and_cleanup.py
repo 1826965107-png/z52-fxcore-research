@@ -459,6 +459,7 @@ int main(void) {
             RUNTIME_DIR / "services" / "z52_crc32.c",
             RUNTIME_DIR / "drivers" / "z52_osd_badge.c",
             RUNTIME_DIR / "drivers" / "z52_w5_dec_cb.c",
+            RUNTIME_DIR / "drivers" / "z52_mp_disp.c",
             RUNTIME_DIR / "drivers" / "z52_lv_pipe.c",
             RUNTIME_DIR / "drivers" / "z52_lv_lut3d.c",
             RUNTIME_DIR / "drivers" / "z52_disp_va.c",
@@ -475,7 +476,11 @@ int main(void) {
             self,
             sources,
             include_dirs=[FW_DIR, *RUNTIME_INCLUDE_DIRS],
-            ram_slots={"gate": (0x0A165F0100, 0x640), "w5_dec_cb": (0x0A165F0800, 0x40)},
+            ram_slots={
+                "gate": (0x0A165F0100, 0x640),
+                "w5_dec_cb": (0x0A165F0800, 0x40),
+                "mp_disp": (0x0A165F0840, 0x40),
+            },
         )
 
     def test_z52_ctl_extracts_all_16_lut_slots(self) -> None:

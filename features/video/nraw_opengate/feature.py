@@ -210,6 +210,7 @@ class NrawOpengateFeature(Feature):
     include_dirs = (FEAT_DIR,)
     patch_init_fn = "z52_nraw_opengate_init"
     tick_fn = "z52_nraw_opengate_tick"
+    uses_mp_disp = True
     ram_bytes = 32592  # state plus four save buffers, checked by _Static_assert
 
     def menu_items(self) -> list[PageSpec]:

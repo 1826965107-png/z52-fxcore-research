@@ -17,6 +17,7 @@
 #include "live_photo.h"
 #else
 #include "live_photo_internal.h"
+#include "z52_mp_disp.h"
 #include "z52_osd_badge.h"
 #include "z52_w5_dec_cb.h"
 #endif
@@ -718,6 +719,25 @@ static void lp_pb_restore_fid_now(z52_lp_pb_state_t *pb) {
     }
 }
 
+/* MoviePlay LCD 3:2 full-screen display query (arbitrated via z52_mp_disp).
+ * Highest priority owner (0): returns 1 iff our borrowed-shell redirect is
+ * active for cur_fid and the probed clip has ~3:2 aspect ratio (e.g. 1280x852,
+ * 1280*100/852 = 150). */
+static int lp_pb_mp_disp_is_3_2(uint32_t cur_fid, uint16_t info_w, uint16_t info_h) {
+    (void)info_w;
+    (void)info_h;
+    z52_live_photo_state_t *st = lp_state();
+    if (st->magic != Z52_LIVE_PHOTO_MAGIC) return 0;
+    z52_lp_pb_state_t *pb = &st->pb;
+    if (__atomic_load_n(&pb->redirect_active, __ATOMIC_ACQUIRE) != Z52_LP_PB_REDIR_ACTIVE) return 0;
+    if (cur_fid != pb->mov_fid) return 0;
+    uint32_t w = pb->mov_w;
+    uint32_t h = pb->mov_h;
+    if (w < 256u || h < 128u) return 0;
+    uint32_t ratio = (w * 100u) / h;
+    return (ratio >= 145u && ratio <= 155u) ? 1 : 0;
+}
+
 /* Wave5 MoviePlay decoder pre-open hook (arbitrated via z52_w5_dec_cb).
  * Registered strictly while redirect_active==1, cleared unconditionally on exit.
  * Aligns both Wave5 coded width/height/stride (0x40C342CC) and MOVCS_D's IMPRSZ
@@ -890,11 +910,12 @@ static void lp_pb_restore_redirect(z52_live_photo_state_t *st) {
     }
     __atomic_store_n(&st->preempt_until_us, z52_mem_now_us() + 1000000ULL, __ATOMIC_RELEASE);
 
-    /* Clear Wave5 decoder callback owner & restore persistent NCTG/MP/MOVFS_P vtable pointers */
+    /* Clear Wave5 decoder callback & MoviePlay LCD 3:2 display owner, and restore vtable pointers */
     if (pb->w5_dec_hook_installed) {
         z52_w5_dec_cb_clear(Z52_W5_DEC_CB_OWNER_LIVE_PHOTO);
         pb->w5_dec_hook_installed = 0u;
     }
+    z52_mp_disp_clear(Z52_MP_DISP_OWNER_LIVE_PHOTO);
     {
         uint64_t n_op = (uint64_t)(uintptr_t)&lp_pb_nctg_open_wrap;
         uint64_t n_rd = (uint64_t)(uintptr_t)&lp_pb_nctg_read_wrap;
@@ -1102,11 +1123,12 @@ static void lp_pb_launch_movieplay(z52_live_photo_state_t *st, uint32_t orig_fid
     pb->launch_ts_us   = z52_mem_now_us();
     z52_mem_copy64(pb->virt_path, virt_path, Z52_LP_PB_PATH_CAP);
     z52_mem_copy64(pb->real_path, real_path, Z52_LP_PB_REAL_PATH_CAP);
-    /* Register Wave5 decoder geometry hook & install persistent NCTG/MoviePlay vtable RAM wrappers */
+    /* Register Wave5 decoder geometry & MoviePlay LCD 3:2 display hooks, plus NCTG/MP vtable wrappers */
     {
         if (z52_w5_dec_cb_set(Z52_W5_DEC_CB_OWNER_LIVE_PHOTO, lp_pb_w5_dec_cb_pre_open)) {
             pb->w5_dec_hook_installed = 1u;
         }
+        (void)z52_mp_disp_set(Z52_MP_DISP_OWNER_LIVE_PHOTO, lp_pb_mp_disp_is_3_2);
         if (is_mp4) {
             volatile uint64_t *n_op = (volatile uint64_t *)(uintptr_t)(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_OPEN_OFF);
             volatile uint64_t *n_rd = (volatile uint64_t *)(uintptr_t)(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_READ_OFF);

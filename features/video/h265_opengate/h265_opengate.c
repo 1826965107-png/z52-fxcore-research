@@ -1,4 +1,5 @@
 #include "h265_opengate.h"
+#include "z52_mp_disp.h"
 #include "z52_w5_dec_cb.h"
 
 typedef uint64_t (*hv_nctg_fn_t)(
@@ -532,8 +533,37 @@ static void hv_pb_tick_sync(volatile z52_h265_og_state_t *st) {
     }
 }
 
+static int hv_mp_disp_is_3_2(uint32_t cur_fid, uint16_t info_w, uint16_t info_h) {
+    if (!z52_feature_enabled(Z52_FEAT_OPENGATE_H265)) {
+        return 0;
+    }
+    if ((cur_fid & 0xFu) != FW_DCF_EXT_MOV) {
+        return 0;
+    }
+    if (info_w != 3840u || info_h != 2160u) {
+        return 0;
+    }
+    uint32_t tag101_wh = 0u;
+    uint16_t proxy_flag = 1u;
+    if (!z52_mp_disp_read_nctg_snapshot(
+            cur_fid, &tag101_wh, &proxy_flag,
+            (uint16_t *)0, (uint16_t *)0, (uint8_t *)0)) {
+        return 0;
+    }
+    return (tag101_wh == 0x0A000F00u && proxy_flag == 0u) ? 1 : 0;
+}
+
+static void hv_sync_mp_disp(void) {
+    if (z52_feature_enabled(Z52_FEAT_OPENGATE_H265)) {
+        (void)z52_mp_disp_set(Z52_MP_DISP_OWNER_H265_OG, hv_mp_disp_is_3_2);
+    } else {
+        z52_mp_disp_clear(Z52_MP_DISP_OWNER_H265_OG);
+    }
+}
+
 void z52_hv_init(void) {
     hv_init_if_needed(z52_h265_og_state());
+    hv_sync_mp_disp();
 }
 
 void z52_hv_tick(void) {
@@ -543,6 +573,7 @@ void z52_hv_tick(void) {
     hv_sync_from_persist(st);
     hv_recover_idle_slot(st);
     hv_pb_tick_sync(st);
+    hv_sync_mp_disp();
 
     uint32_t vft = hv_rd32(FW_HV_VIDEO_FILE_TYPE_VA);
     uint32_t in_h265_video =

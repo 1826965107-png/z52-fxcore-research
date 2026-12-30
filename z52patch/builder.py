@@ -484,6 +484,7 @@ class Feature:
     patch_init_fn: str | None = None  # Private RAM setup before dynamic callbacks become visible
     tick_fn: str | None = None
     uses_w5_dec_cb: bool = False  # Needs shared Wave5 MoviePlay decoder CB arbitrator (0 slots)
+    uses_mp_disp: bool = False  # Needs shared MoviePlay LCD 3:2 display rect arbitrator (0 slots)
     uses_asset_svc: bool = False  # Needs common managed asset service & subdirectory browser
     staging_owners: tuple[str, ...] = ()  # Declarative exclusive owners of shared Z52_SD_STAGING_VA pool
     ram_bytes: int = 0

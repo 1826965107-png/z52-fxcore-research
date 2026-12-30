@@ -125,6 +125,7 @@ FORBIDDEN_RESIDENT_SYMBOL_PREFIXES: tuple[str, ...] = (
     "z52_file_browse_",
     "z52_png_service_",
     "z52_w5_dec_cb_",
+    "z52_mp_disp_",
     "z52_ptp_",
     "z52_obs_",
     "z52_hp_",

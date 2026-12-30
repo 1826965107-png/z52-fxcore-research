@@ -1,4 +1,6 @@
 #include "nraw_internal.h"
+#include "z52_mp_disp.h"
+#include "z52_pb_bridge_addrs.h"
 
 typedef uint64_t (*nctg_fn_t)(
     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
@@ -60,8 +62,41 @@ void z52_nraw_og_init_if_needed(volatile z52_nraw_opengate_state_t *st) {
     st->magic = Z52_NRAW_OG_MAGIC;
 }
 
+static int og_mp_disp_is_3_2(uint32_t cur_fid, uint16_t info_w, uint16_t info_h) {
+    if (!z52_feature_enabled(Z52_FEAT_OPENGATE_NRAW)) {
+        return 0;
+    }
+    if ((cur_fid & 0xFu) != FW_DCF_EXT_MP4) {
+        return 0;
+    }
+    if (info_w != 1920u || info_h != 1080u) {
+        return 0;
+    }
+    uint16_t proxy_flag = 0u, orig_w = 0u, orig_h = 0u;
+    uint8_t proxy_valid = 0u;
+    if (!z52_mp_disp_read_nctg_snapshot(
+            cur_fid, (uint32_t *)0, &proxy_flag,
+            &orig_w, &orig_h, &proxy_valid)) {
+        return 0;
+    }
+    if (proxy_valid != 1u || proxy_flag != 1u) {
+        return 0;
+    }
+    return ((orig_w == 4032u && orig_h == 2688u) ||
+            (orig_w == 6048u && orig_h == 4032u)) ? 1 : 0;
+}
+
+static void og_sync_mp_disp(void) {
+    if (z52_feature_enabled(Z52_FEAT_OPENGATE_NRAW)) {
+        (void)z52_mp_disp_set(Z52_MP_DISP_OWNER_NRAW_OG, og_mp_disp_is_3_2);
+    } else {
+        z52_mp_disp_clear(Z52_MP_DISP_OWNER_NRAW_OG);
+    }
+}
+
 void z52_nraw_opengate_init(void) {
     z52_nraw_og_init_if_needed(z52_nraw_og_state());
+    og_sync_mp_disp();
 }
 
 void z52_nraw_og_sync_from_persist(volatile z52_nraw_opengate_state_t *st) {
@@ -581,6 +616,7 @@ void z52_nraw_opengate_tick(void) {
     volatile z52_nraw_opengate_state_t *st = z52_nraw_og_state();
     z52_nraw_og_init_if_needed(st);
     z52_nraw_og_sync_from_persist(st);
+    og_sync_mp_disp();
     uint32_t q = z52_feature_enabled(Z52_FEAT_NRAW_TIERS) ? st->quality_mode : 0u;
     uint32_t factor = og_in_movie_nraw(st) ? quality_to_tenc_factor(q) : 15u;
     uint32_t prev_factor = st->applied_tenc_factor;

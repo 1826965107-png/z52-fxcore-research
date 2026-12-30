@@ -216,7 +216,13 @@ class TestH265OpengateFeature(unittest.TestCase):
 
             assert_aarch64_pure_ro(
                 self,
-                [*C_SOURCES, ROOT / "runtime" / "drivers" / "z52_w5_dec_cb.c", tramps_c, hooks_c],
+                [
+                    *C_SOURCES,
+                    ROOT / "runtime" / "drivers" / "z52_w5_dec_cb.c",
+                    ROOT / "runtime" / "drivers" / "z52_mp_disp.c",
+                    tramps_c,
+                    hooks_c,
+                ],
                 include_dirs=[
                     FW_DIR,
                     FEAT_DIR,
@@ -227,6 +233,7 @@ class TestH265OpengateFeature(unittest.TestCase):
                 ram_slots={
                     "h265_opengate": (0x0A165F9000, 512),
                     "w5_dec_cb": (0x0A165F9400, 64),
+                    "mp_disp": (0x0A165F9440, 64),
                 },
                 require_text=True,
             )

@@ -51,11 +51,50 @@
 #define FW_DCF_FMT_MOV_BIT            0x0020u         /* 1u << FW_DCF_EXT_MOV (5) */
 #define FW_DCF_FMT_MP4_BIT            0x0080u         /* 1u << FW_DCF_EXT_MP4 (7) */
 
-/* Nikon NCTG metadata RAM cache key (verified at 0x406C63BC / 0x406C8DC4):
+/* Nikon NCTG metadata RAM cache key & parsed struct (verified at 0x406C63BC / 0x406C8DC4):
  * Cleared for mov_fid before/after MoviePlay so 0x406C584C parses the real udta/NCDT
- * from LIVE####.MOV rather than serving a stale cache entry. */
+ * from LIVE####.MOV rather than serving a stale cache entry.
+ * Parsed struct (FW_NCTG_PARSED_VA) is populated by 0x4071EC0C -> 0x406C584C before
+ * MoviePlay Task 1 bit 0 fires; always read under FW_NCTG_MUTEX_VA after verifying
+ * FW_NCTG_CACHE_FID_VA == cur_fid. */
 #define FW_NCTG_MUTEX_VA              0x0A0472F548ULL
 #define FW_NCTG_CACHE_FID_VA          0x0A0472F5E4ULL /* uint32_t cached file_id key */
+#define FW_NCTG_PARSED_VA             0x0A047397E0ULL /* 0x1850 B parsed NCTG metadata cache */
+#define FW_NCTG_TAG101_WH_OFF         0x0C4u          /* uint32_t: 0x0A000F00=3840x2560, 0x08700F00=3840x2160 */
+#define FW_NCTG_PROXY_FLAG_OFF        0x0FAu          /* uint16_t: 1=proxy, 0=main */
+#define FW_NCTG_PROXY_ORIG_W_OFF      0x102u          /* uint16_t: 4032 or 6048 */
+#define FW_NCTG_PROXY_ORIG_H_OFF      0x104u          /* uint16_t: 2688/4032 (3:2) or 2268/3402 (16:9) */
+#define FW_NCTG_PROXY_VALID_OFF       0x106u          /* uint8_t:  1 when tag 0x1015 parsed */
+
+/* MoviePlay Task 1 / Task 2 worker callbacks, MovieInfo & display rect table (C1.20):
+ *   - Task 1 registered boot-once at 0x4072303C (0x0A047C4310+0x48 -> 0x4072309C);
+ *     0x4072309C reads pending bitmask from FW_MP_TASK1_PENDING_VA into w25 (ignores w0).
+ *   - Task 2 registered boot-once at 0x40728410 (0x0A047C9E58+0x48 -> 0x40728470,
+ *     void (*)(uint32_t flags)); consumes FW_MP_DISP_RECTS_VA in 0x40728570/0x40728DA8/0x4072A150.
+ *   - Entry 0 (LCD) stock 16:9: stride=1024, buf_h=576, rect=(0, 52, 1024, 628);
+ *     3:2 full-screen LCD:      stride=1024, buf_h=680, rect=(0,  0, 1024, 680). */
+#define FW_MP_TASK1_CB_SLOT_VA        0x0A047C4358ULL /* void (*)(uint32_t flags) */
+#define FW_MP_TASK1_CB_ORIG_VA        0x4072309CULL
+#define FW_MP_TASK1_PENDING_VA        0x0A047C4388ULL /* uint32_t pending mask read by 0x4072309C */
+#define FW_MP_TASK1_BIT_OPEN          0x00000001u     /* bit 0: MoviePlay open (0x40725E88) */
+#define FW_MP_TASK1_BIT_DISP_SW       0x01000000u     /* bit 24: display switch (0x407268FC) */
+
+#define FW_MP_TASK2_CB_SLOT_VA        0x0A047C9EA0ULL /* void (*)(uint32_t flags) */
+#define FW_MP_TASK2_CB_ORIG_VA        0x40728470ULL
+
+#define FW_MP_MOVIE_INFO_VA           0x0A047C0C00ULL /* +0x0C: u16 width, +0x0E: u16 height */
+#define FW_MP_MOVIE_INFO_W_OFF        0x0Cu
+#define FW_MP_MOVIE_INFO_H_OFF        0x0Eu
+
+#define FW_MP_DISP_RECTS_VA           0x0A047C0DC4ULL /* 4 * 0x1C + 4 = 0x74 B; [0] = LCD */
+#define FW_MP_DISP_ENTRY_BYTES        0x1Cu
+#define FW_MP_DISP_OFF_ENABLE         0x00u           /* uint8_t */
+#define FW_MP_DISP_OFF_STRIDE         0x02u           /* uint16_t */
+#define FW_MP_DISP_OFF_BUF_H          0x04u           /* uint16_t */
+#define FW_MP_DISP_OFF_X0             0x06u           /* uint16_t */
+#define FW_MP_DISP_OFF_Y0             0x08u           /* uint16_t */
+#define FW_MP_DISP_OFF_X1             0x0Au           /* uint16_t */
+#define FW_MP_DISP_OFF_Y1             0x0Cu           /* uint16_t */
 
 /* C1.20 160-byte dcf_ref offsets used by Slot 21 (verified at 0x406C4B84 / 0x4088894C) */
 #define FW_DCF_REF_FID_OFF            0x28u         /* uint32_t packed file_id (ext_type = bits[3:0]) */
