@@ -488,17 +488,27 @@ class TestModuleIsolationAndPresets(unittest.TestCase):
     def test_ram_allocator_bounds_for_all_presets(self) -> None:
         from z52patch.target import Z52_C120_PROFILE
 
+        b = Z52_C120_PROFILE.budgets
         for pname, feats in PRESETS.items():
             resolved = resolve_features(list(feats))
-            ram = RamAllocator.from_target(Z52_C120_PROFILE, allow_ext=True)
+            ram = RamAllocator.from_target(
+                Z52_C120_PROFILE, allow_ext=True, allow_patch_ext=True
+            )
             for feat in resolved:
                 if feat.ram_bytes > 0:
-                    ram.reserve(feat.name, feat.ram_bytes, align=feat.ram_align)
+                    ram.reserve(
+                        feat.name,
+                        feat.ram_bytes,
+                        align=feat.ram_align,
+                        arena=str(getattr(feat, "ram_arena", "auto")),
+                    )
             self.assertLessEqual(
                 ram.cursor - STATE_RAM_VA,
                 0xD000,
                 f"Preset '{pname}' RAM {ram.cursor - STATE_RAM_VA:#x} intrudes into +0xD000 driver/loader area",
             )
+            self.assertLessEqual(ram.ext_cursor, b.ext_ram_limit_va)
+            self.assertLessEqual(ram.patch_ext_cursor, b.patch_ext_ram_limit_va)
 
     def test_zero_direct_firmware_target_imports_outside_target_py(self) -> None:
         import ast

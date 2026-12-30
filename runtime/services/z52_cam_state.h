@@ -23,6 +23,7 @@ extern int      z52_cam_host_is_hsfc_active(void);
 extern int      z52_cam_host_is_hdr_disp(void);
 extern int      z52_cam_host_is_silent_mode(void);
 extern int      z52_cam_host_is_audio_busy(void);
+extern int      z52_cam_host_is_electronic_shutter(void);
 #endif
 
 static inline uint32_t z52_cam_shoot_mode(void) {
@@ -145,6 +146,18 @@ static inline int z52_cam_is_audio_busy(void) {
     return (s <= 5u && (((1u << s) & 0x31u) != 0u)) ? 1 : 0;
 #else
     return 0;
+#endif
+}
+
+/* Return 1 iff current effective shutter type (prop 0x20E6) is Electronic Shutter (2).
+ * Mechanical (0) and Electronic Front-Curtain (1) both return 0. */
+static inline int z52_cam_is_electronic_shutter(void) {
+#ifdef Z52_CAM_STATE_HOST_HOOKS
+    return z52_cam_host_is_electronic_shutter();
+#elif defined(FW_EFF_SHUTTER_TYPE_VA)
+    return (*(const volatile uint32_t *)(uintptr_t)FW_EFF_SHUTTER_TYPE_VA == 2u) ? 1 : 0;
+#else
+    return 1;
 #endif
 }
 

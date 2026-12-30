@@ -19,7 +19,7 @@
 | `photo_fx` | 白/黑柔光（方案 B 各向同性分辨率自适应匹配 + `patch_ext` 12 KiB 滑窗零栈压）与 Fuji 400 / HP5 颗粒（实时取景 + 单拍 JPEG，HSFC+ C15/C30 自动旁路） | 通过 | 通过（P0/P1 基底已验，方案 B 增量直验实机） | 通过（含 C15/C30 旁路及 `0xda08200f` 方案 B 柔光实机验证） | [ISP](reference/ISP_COLOR.md#伪色与-jpeg) |
 | `live_photo` | **（测试性功能，谨慎使用，正在优化）** 连续实况照片（EXPEED 7 Wave5 1280×852 @ 20 Mbps 硬件 HEVC 滚环 + 48 kHz 立体声录音/热唤醒自愈 + Nikon 兼容容器 Apple `lpcm` / Android `mp4a` AAC-LC 双格式混流、原厂 `mvhd.timescale=30000` + CFR `count%3==1` 裁 1 帧护栏与音频截齐 `<= 视频时长` + 真实 4:2:2 预览图 `udta/NCDT` + 流水线双线程采集/写卡解耦 + 槽 46 `500 ms` 冷却/短预录弹性后录 + 槽 53 UV 全零暖机帧过滤防首帧绿屏 + 录音期间自动安全静默电子快门防 `SHTSND` 死锁 + 原厂 4 态开关子面板 + `DCIM/100LIVE_/` 冷启剔除/隐藏与多轮游标回放删图实时同步 + Stage 3B 单图回放 `◎ LIVE` 独立槽 2 徽标 + Stage 3C `REC` 键借壳原厂 MoviePlay `0x05CD` 有声回放，支持 Apple `LIVE####.MOV` 与纯 Android `LVP_####.JPG` Tail-View `+0x10/+0x18` 全路径） | 通过 | 部分通过（PB `.data` 挂点、`REC` 位 `0x0A0341E9ED`、原厂 4 态开关与灰显跳过/防误触退出均已验，无真卡写盘/成片） | 通过（Nikon Z5 II C1.20 `debug` `0x8215fda2` 实机验证：冷启半按不花屏、退菜单/冷启首张无绿屏且时长正常、连续成片零错、Apple+Android 有声满幅回放零 EOF 卡死 `P-PB-02`、回放删图多轮清理至 `DCIM/100LIVE_/` 零残留、电子快门 `SHTSND` 录音态不死锁且关实况即恢复） | [架构](ARCHITECTURE.md#模块入口) |
 | `false_color` | ARRI IRE / SmallHD IRE 实时取景伪色（60 FPS） | 通过 | 通过 | 通过 | [ISP](reference/ISP_COLOR.md#伪色与-jpeg) |
-| `shutter_sound` | 16 槽电子快门音（二合一面板：选择 / 子目录管理，3 内置 + 13 槽机内 `.wav` 转 `.ZSM` 经共享暂存池 `z52_staging_pool.h` `128 KiB` 分片隔离播放缓冲且解除对 `lut_pool` 依赖，静音与录音态自动旁路防 `SHTSND` 死锁） | 通过 | 通过（C7 二合一面板、选择/管理 4 层导航与中英文巡检） | 通过（Nikon Z5 II C1.20 实机已验：底核 500 ms 导入/静音/录音旁路、G2 二合一面板与双卡恢复，以及 `0x90f17d1c` 共享暂存池迁移切槽/导入均实机通过） | [PITFALLS](PITFALLS.md#p-aud-01-电子快门无声) |
+| `shutter_sound` | 16 槽自定义快门音（4 行面板：`当前音效` / 3 档 `音量` / `机械快门发声` / `管理音效`；3 组 0 正弦物理建模内置预置 `Leica M`/`Mech DSLR`/`Film Click` + 13 槽机内 `.wav` 转 `.ZSM` 开放至 **1.0 s** `192,000 B` PCM，经共享暂存池 `224 KiB` 分片隔离；纯定点 DSP v2 含 250 Hz HPF 去直偏 + Peak `-6 dBFS`/RMS `-16 dBFS` 双限与软拐点限幅 + 下采样抗混叠 + 大元数据块流式跳过 + 旧 `.ZSM` 自动 `-6 dB` 衰减；慢门后帘 `table_F1F0[0]` 清零防截断 + 槽 2 静音兜底；3 档音量 `{2, 4, 5}` 与机械快门开关零 SNOR 存双副本 SD `CFG0/1.BIN`，静音与录音态自动旁路防 `SHTSND` 死锁） | 通过 | 通过（4 行中英面板、音量/机械开关联动、LiveView 机械/EFCS/电子门控、1.0 s `S04.ZSM` 及槽 2 `64 B` 静音跳过已验） | 通过（Nikon Z5 II C1.20 实机全链已验：1.0 s 级 `AWM.wav`/`manbo` 防炸 DSP 清晰不破音、慢门后帘不再截断完整播完、3 档音量 `{2, 4, 5}` 与机械快门发声开关生效、3 组物理建模内置预置响度与区分度自然，静音/录音旁路正常） | [PITFALLS](PITFALLS.md#p-aud-02-自定义快门音破音与慢门后帘截断) |
 | `nraw_opengate` | FX 4K/6K 16:9 与 3:2 OpenGate N-RAW、4 档码率、兼容保存与 MP4 代理 SAR | 通过 | 通过 | 通过 | [传感器](reference/SENSOR_VIDEO.md) |
 | `h265_opengate` | FX H.265 8/10-bit `3840×2560` 3:2 OpenGate（24/25/30p，Pool 0x50 4 槽环 + NCTG 0x101 + 槽 18 6K 过采样待机 3:2 预览；支持机内回放，画面按 16:9 显示） | 通过 | — | 部分通过（FX 10-bit 30p `3840×2560` 实录成片与 `NCTG[0x0101]`、无闪屏 3:2 待机预览、机内 16:9 回放及与 `live_photo` 双向切换共存已实机验证；8-bit / 24p / 25p / DX 自动拦截待实机复核） | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
 | `raw_precapture` | C15/C30 零重压缩 HE RAW 预拍，联动原生画质、释放模式与 d3 | 通过 | 通过（无写卡） | 通过 | [静照](reference/STILL_CAPTURE.md) |
@@ -67,9 +67,9 @@
 | Loader 逻辑槽 | 128 槽 | `release`: 80 槽（167+9 点）；`debug`: 86 槽（179+9 点） | 42–48 槽 | `sd_mount_state` 6 点为 0 槽被动服务；`70..77`（`h265_opengate`）与 `78..87`（`pcnnp_af`）已转正进 `release`，仅 `64..69`（`ptp_debug`）保持 `debug` 专属 |
 | Loader 代码洞（`0x408D4000..0x408FFFFF`） | 180,224 B | `release`: 36,660 B；`debug`: 37,252 B | 142,972–143,564 B | 均须刷写匹配同版 `loader_id` 的 `.bi`（见 [CHANGELOG](CHANGELOG.md#当前版本)） |
 | Loader 状态页（`+0xF000`） | 4,096 B | 2,480 B | 1,616 B | `st`/`ticks`/`hooks[128][2]`/`api`/`mount_gen` |
-| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 52,992 B；`debug`: 52,992 B | 0 B | 含按需 `w5_dec_cb`/`card_cfg`/`file_browse`/`asset_svc`/`staging_arb`（超出自动溢出至 `patch_ext`）；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
-| 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | 114,688 B | 0 B | `shutter_sound` 96 KiB + `live_photo` 16 KiB；顶 16 KiB（`0x0A1659C000`）为 UI 共享区（C7 物理删除 `dir_items[64]` 释放 5,632 B）与 ViewStack |
-| 补丁扩容 RAM（`0x0A163BC000..0x0A1657FFFF`） | 1,808 KiB | `release`: 82,688 B（`ui_pool 64 KiB` + `photo_fx_scratch 12 KiB` + 溢出槽）；`debug`: 186,112 B（+ `ptp_debug` / `observer` / `staging_arb` / 溢出槽）+ 共享暂存池 1,520 KiB | 功能区 106–207 KiB | 有效代码上限 `752 KiB`（`770,048 B`），静态上限同步收紧至 `0x409BC000`；顶 `1,520 KiB`（`0x0A16404000..0x0A1657FFFF`）由 `z52_staging_pool.h` 与 BuildPlan `staging_owners` 原子仲裁供 `shutter_sound` / `pcnnp_af` / `ptp_debug` 复用，回收 `shutter_work` 96 KiB |
+| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 待构建复核；`debug`: 待构建复核 | — | 业务固定状态槽（超出自动溢出至 `ext`/`patch_ext`）；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
+| 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | `release`: 待构建复核；`debug`: 待构建复核 | — | `ext` 固定状态槽；顶 16 KiB（`0x0A1659C000`）为 UI 共享区与 ViewStack |
+| 补丁扩容 RAM（`0x0A163BC000..0x0A1657FFFF`） | 1,808 KiB | 待构建复核 + 共享暂存池 1,520 KiB | — | 顶 `1,520 KiB`（`0x0A16404000..0x0A1657FFFF`）由 `z52_staging_pool.h` 与 BuildPlan `staging_owners` 原子仲裁供 `shutter_sound`（224 KiB 分片）/ `pcnnp_af` / `ptp_debug` 复用 |
 | 共享 LUT 池（`0x0A165A0000..0x0A165DFFFF`） | 256 KiB | 192 KiB | 64 KiB | 照片 16 槽 + 拟合区 + 视频当前槽/暂存 + 临时区 |
 | SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 47 bit；`debug`: 47 bit | 5 bit | 均为 u8 宿主项（含 C5 三类资产 3×2-bit 见证位；`pcnnp_af` 迁至零 SNOR 双副本卡配释放 Word 2 bits 3–4），见[持久化](ARCHITECTURE.md#断电持久化) |
 
@@ -80,7 +80,7 @@
 | `false_color` | 64 | 经 `gate` | W1 0–1 | 视频 `0x105` 首屏 |
 | `log_lut` | 1,024 | 43（经 `png_service`）、44、63 | W4 5–9；W1 4–5 | 视频 `0x105 → 0x114` |
 | `ui_zh` | 0 | — | — | — |
-| `shutter_sound` | 98,304 | — | W3 8–12；W2 5–6 | 设定 `0x2D5 → 0x2D7` |
+| `shutter_sound` | 196,608 | — | W3 8–12；W2 5–6（音量与机械发声存 SD `CFG0/1.BIN` 零 SNOR） | 设定 `0x2D5 → 0x2D7` |
 | `photo_lut` | 1,024 | 3、4、7、9、12、13、43、49–52 | W4 0–4；W3 6–7；W1 2–3 | 照片 `0x01A → 0x0BC` |
 | `photo_fx` | 256（+ `patch_ext` 12,288 B LV/Still 滑窗暂存） | 0、1、17、53 | W3 0–5 | 照片 `0x01A → 0x0BC` |
 | `live_photo` | 16,384 | 10、14、15、21、22、23、34、43（经 `png_service`）、46、48、53 | W4 10–12；W2 0–1 | 照片 `0x01A` 子面板 |

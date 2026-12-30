@@ -1541,6 +1541,70 @@ int32_t z52_asset_cfg_flush_if_dirty(z52_asset_svc_ctx_t *ctx, const z52_asset_i
     if (!cfg || cfg->magic != Z52_CARD_CFG_CTX_MAGIC || !cfg->dirty) {
         return Z52_ASSET_OK;
     }
+    /* Only auto-flush recording-deferred or fresh dirty commits in LiveView ticks;
+     * hard media failures (ERR_IO / ERR_VERIFY / ERR_LOCKED on write-protected, full,
+     * or read-only media) must not spin at 140 Hz. Explicit UI commits still retry. */
+    if (cfg->last_error != Z52_CARD_CFG_OK &&
+        cfg->last_error != Z52_CARD_CFG_ERR_RECORDING) {
+        return Z52_ASSET_OK;
+    }
+    return z52_asset_cfg_sync(ctx, io);
+}
+
+int32_t z52_asset_cfg_ensure_loaded(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io) {
+    if (!ctx) return Z52_ASSET_ERR_ARG;
+    z52_asset_svc_init(ctx);
+    z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);
+    if (!cfg) return Z52_ASSET_ERR_UNSUPPORTED;
+    const z52_card_cfg_io_t *cio = as_get_cfg_io(io);
+
+    /* Fast path: already bound to live session -> zero SD I/O and never wipes dirty RAM */
+    if (ctx->cfg_loaded &&
+        cfg->magic == Z52_CARD_CFG_CTX_MAGIC &&
+        cfg->status != Z52_CARD_CFG_ST_UNBOUND &&
+        cfg->status != Z52_CARD_CFG_ST_STALE_MOUNT) {
+        if (z52_card_cfg_check_session(cfg, cio) == Z52_CARD_CFG_OK) {
+            return Z52_ASSET_OK;
+        }
+        ctx->cfg_loaded = 0u;
+    }
+
+    if (aio_is_recording(io)) {
+        return Z52_ASSET_ERR_RECORDING;
+    }
+
+    int32_t lrc;
+    if (io && io->patch_drive != '\0' && (io->patch_mount_gen & 1u) != 0u) {
+        lrc = z52_card_cfg_load(cfg, io->patch_drive, io->patch_mount_gen, cio);
+    } else {
+        lrc = z52_card_cfg_load_from_loader(cfg, cio);
+    }
+    if (lrc != Z52_CARD_CFG_OK) {
+        ctx->cfg_loaded = 0u;
+        return Z52_ASSET_ERR_STALE_MOUNT;
+    }
+    ctx->cfg_loaded = 1u;
+    return Z52_ASSET_OK;
+}
+
+int32_t z52_asset_cfg_commit_u8(
+    z52_asset_svc_ctx_t  *ctx,
+    uint16_t              key_id,
+    uint8_t               val,
+    const z52_asset_io_t *io) {
+    if (!ctx || key_id == 0u) return Z52_ASSET_ERR_ARG;
+    int32_t lrc = z52_asset_cfg_ensure_loaded(ctx, io);
+    if (lrc != Z52_ASSET_OK) return lrc;
+
+    z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);
+    if (!cfg) return Z52_ASSET_ERR_UNSUPPORTED;
+    if (cfg->drive == (uint8_t)'Q') return Z52_ASSET_ERR_READONLY;
+
+    int32_t src = z52_card_cfg_set_u8(cfg, key_id, val);
+    if (src == Z52_CARD_CFG_ERR_LOCKED) return Z52_ASSET_ERR_READONLY;
+    if (src != Z52_CARD_CFG_OK) return Z52_ASSET_ERR_IO;
+    cfg->last_error = Z52_CARD_CFG_OK;
+
     return z52_asset_cfg_sync(ctx, io);
 }
 
@@ -1576,6 +1640,7 @@ static int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t
 
     if (cfg->dirty) {
         if (aio_is_recording(io)) {
+            cfg->last_error = Z52_CARD_CFG_ERR_RECORDING;
             ctx->cfg_pending_commits++;
             return Z52_ASSET_ERR_RECORDING;
         }

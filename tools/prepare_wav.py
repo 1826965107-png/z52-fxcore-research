@@ -207,18 +207,35 @@ def convert_wav_to_pcm(
 
 def _remove_dc_and_pack_mono_to_stereo(
     mono: list[float],
-    peak_target: float = 0.88,
-    drive: float = 1.0,
+    peak_target: float = 0.85,
+    drive: float = 1.8,
+    hpf_hz: float = 0.0,
 ) -> bytes:
-    """DC-remove, optionally soft-saturate for loudness, normalize to peak_target, and pack L==R stereo PCM."""
+    """High-pass (optional), DC-remove, soft-saturate for micro-speaker loudness, and pack L==R stereo PCM."""
     if len(mono) != SLOT8_MAX_FRAMES:
         raise ValueError(f"Expected {SLOT8_MAX_FRAMES} samples, got {len(mono)}")
-    mean = sum(mono) / len(mono)
-    centered = [x - mean for x in mono]
-    # Enforce zero at final 16 samples for clean silence boundary
+    centered = list(mono)
+    if hpf_hz > 0.0:
+        # 2nd-order cascaded 1-pole HPF strips <hpf_hz sub-bass that micro-speakers cannot reproduce
+        rc = 1.0 / (2.0 * math.pi * hpf_hz)
+        dt = 1.0 / float(TARGET_SAMPLE_RATE)
+        alpha = rc / (rc + dt)
+        for _ in range(2):
+            filt = [0.0] * len(centered)
+            prev_x = centered[0]
+            prev_y = 0.0
+            for i, v in enumerate(centered):
+                prev_y = alpha * (prev_y + v - prev_x)
+                prev_x = v
+                filt[i] = prev_y
+            centered = filt
+    mean = sum(centered) / len(centered)
+    centered = [x - mean for x in centered]
+    # Smooth head fade-in (16 samples) and tail fade-out (64 samples) for zero click pops
     for i in range(16):
-        gain = (15 - i) / 15.0
-        centered[-16 + i] *= gain
+        centered[i] *= i / 16.0
+    for i in range(64):
+        centered[-64 + i] *= (63 - i) / 63.0
     peak = max(abs(x) for x in centered)
     if peak > 1e-6 and drive > 1.0:
         inv_peak = 1.0 / peak
@@ -233,99 +250,143 @@ def _remove_dc_and_pack_mono_to_stereo(
     return bytes(buf)
 
 
+def _biquad_bandpass(x: list[float], fc: float, q: float) -> list[float]:
+    """Low-Q damped physical cavity/plate bandpass resonator (RBJ constant-skirt)."""
+    w0 = 2.0 * math.pi * fc / float(TARGET_SAMPLE_RATE)
+    cw = math.cos(w0)
+    sw = math.sin(w0)
+    alpha = sw / (2.0 * q)
+    a0 = 1.0 + alpha
+    b0 = alpha / a0
+    b2 = -alpha / a0
+    a1 = (-2.0 * cw) / a0
+    a2 = (1.0 - alpha) / a0
+    y = [0.0] * len(x)
+    x1 = x2 = y1 = y2 = 0.0
+    for i, xi in enumerate(x):
+        yi = b0 * xi + b2 * x2 - a1 * y1 - a2 * y2
+        x2, x1 = x1, xi
+        y2, y1 = y1, yi
+        y[i] = yi
+    return y
+
+
+def _biquad_lowpass(x: list[float], fc: float, q: float = 0.707) -> list[float]:
+    """2nd-order RBJ low-pass filter for warm damped acoustic body shaping."""
+    w0 = 2.0 * math.pi * fc / float(TARGET_SAMPLE_RATE)
+    cw = math.cos(w0)
+    sw = math.sin(w0)
+    alpha = sw / (2.0 * q)
+    a0 = 1.0 + alpha
+    b0 = ((1.0 - cw) / 2.0) / a0
+    b1 = (1.0 - cw) / a0
+    b2 = b0
+    a1 = (-2.0 * cw) / a0
+    a2 = (1.0 - alpha) / a0
+    y = [0.0] * len(x)
+    x1 = x2 = y1 = y2 = 0.0
+    for i, xi in enumerate(x):
+        yi = b0 * xi + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2
+        x2, x1 = x1, xi
+        y2, y1 = y1, yi
+        y[i] = yi
+    return y
+
+
+def _add_mechanical_burst(
+    exc: list[float],
+    rng: random.Random,
+    start_ms: float,
+    dur_ms: float,
+    amp: float,
+    *,
+    imp_count: int = 3,
+    sharp: float = 1.0,
+    tau_frac: float = 0.38,
+) -> None:
+    """Inject organic mechanical excitation: irregular contact micro-impulses + gritty friction noise."""
+    sr = float(TARGET_SAMPLE_RATE)
+    i0 = int(start_ms * sr / 1000.0)
+    length = max(4, int(dur_ms * sr / 1000.0))
+    for k in range(imp_count):
+        off = int(rng.uniform(0.0, 0.30) * length) if k > 0 else 0
+        idx = i0 + off
+        if 0 <= idx < len(exc):
+            pol = 1.0 if (k % 2 == 0) else -0.85
+            val = amp * pol * rng.uniform(0.75, 1.25) * sharp
+            exc[idx] += val
+            if idx + 1 < len(exc):
+                exc[idx + 1] -= val * 0.45
+    att = max(2, int(length * 0.14))
+    tau = max(1.0, length * tau_frac)
+    for j in range(length):
+        idx = i0 + j
+        if idx >= len(exc):
+            break
+        env = (j / att) if j < att else math.exp(-(j - att) / tau)
+        u = rng.uniform(-1.0, 1.0)
+        grit = math.copysign(abs(u) ** 1.35, u)
+        exc[idx] += grit * env * amp * 0.72
+
+
 def synthesize_leica_m() -> bytes:
-    """Preset 1: Leica M — soft, damped cloth-curtain mechanical shutter click."""
+    """Preset 1: Leica M — warm, dark, muffled single cloth-curtain 'thup' (centroid ~1.4 kHz, 1 beat)."""
     rng = random.Random(0x4C454943)  # "LEIC"
     n = SLOT8_MAX_FRAMES
-    sr = float(TARGET_SAMPLE_RATE)
-    out = [0.0] * n
-    lp = 0.0
-    for i in range(n):
-        t = i / sr
-        # Soft damped cloth-curtain body thump (220 Hz -> 140 Hz pitch drop)
-        f_body = 140.0 + 95.0 * math.exp(-t / 0.004)
-        body = math.sin(2.0 * math.pi * f_body * t) * math.exp(-t / 0.0065) * 0.72
-        # Subtle first-curtain rubberized release click at t = 0..5 ms
-        noise = rng.uniform(-1.0, 1.0)
-        lp = 0.72 * lp + 0.28 * noise
-        click1 = lp * math.exp(-t / 0.0022) * 0.55
-        # Gentle second-curtain settle at t = 14 ms
-        t2 = t - 0.014
-        curtain2 = 0.0
-        if t2 >= 0.0:
-            curtain2 = (
-                math.sin(2.0 * math.pi * 520.0 * t2) * math.exp(-t2 / 0.0032) * 0.34
-                + lp * math.exp(-t2 / 0.0028) * 0.25
-            )
-        # Smooth attack ramp (0.4 ms) so it sounds damped rather than harsh
-        attack = min(1.0, t / 0.0004)
-        out[i] = attack * (body + click1 + curtain2)
-    return _remove_dc_and_pack_mono_to_stereo(out, peak_target=0.98, drive=2.6)
+    exc = [0.0] * n
+    # Single smooth damped rubberized cloth-curtain glide + cushioned stop (no bright metallic snap)
+    _add_mechanical_burst(exc, rng, 1.5, 16.0, 1.50, imp_count=2, sharp=0.55, tau_frac=0.50)
+    _add_mechanical_burst(exc, rng, 7.0, 14.0, 0.90, imp_count=2, sharp=0.45, tau_frac=0.48)
+    b1 = _biquad_bandpass(exc, 780.0, 1.15)
+    b2 = _biquad_bandpass(exc, 1320.0, 1.30)
+    b3 = _biquad_bandpass(exc, 1950.0, 1.10)
+    raw = [b1[i] * 1.35 + b2[i] * 1.25 + b3[i] * 0.55 for i in range(n)]
+    warm = _biquad_lowpass(_biquad_lowpass(raw, 2100.0, 0.75), 2100.0, 0.75)
+    return _remove_dc_and_pack_mono_to_stereo(warm, peak_target=0.86, drive=1.85, hpf_hz=420.0)
 
 
 def synthesize_mech_dslr() -> bytes:
-    """Preset 2: Mech DSLR — crisp mirror-slap + dual-curtain mechanical transient."""
+    """Preset 2: Mech DSLR — heavy, loud, rolling 3-beat SLR mirror-slap + curtain + return (centroid ~3.7 kHz)."""
     rng = random.Random(0x44534C52)  # "DSLR"
     n = SLOT8_MAX_FRAMES
-    sr = float(TARGET_SAMPLE_RATE)
-    out = [0.0] * n
-    bp_prev = 0.0
-    for i in range(n):
-        t = i / sr
-        noise = rng.uniform(-1.0, 1.0)
-        hp = noise - 0.5 * bp_prev
-        bp_prev = noise
-
-        # Stage 1 (0..14 ms): Mirror slap (low-mid impact + metallic chassis ring)
-        slap_thud = math.sin(2.0 * math.pi * (175.0 + 140.0 * math.exp(-t / 0.002)) * t) * math.exp(-t / 0.0055)
-        slap_ring = math.sin(2.0 * math.pi * 1650.0 * t) * math.exp(-t / 0.0030) * 0.42
-        slap_snap = hp * math.exp(-t / 0.0016) * 0.85
-
-        # Stage 2 (16..34 ms): Second curtain + mirror return crisp snap
-        t2 = t - 0.0165
-        stage2 = 0.0
-        if t2 >= 0.0:
-            stage2 = (
-                math.sin(2.0 * math.pi * 310.0 * t2) * math.exp(-t2 / 0.0045) * 0.65
-                + math.sin(2.0 * math.pi * 2450.0 * t2) * math.exp(-t2 / 0.0024) * 0.48
-                + hp * math.exp(-t2 / 0.0018) * 0.78
-            )
-
-        out[i] = slap_thud * 0.90 + slap_ring + slap_snap + stage2
-    return _remove_dc_and_pack_mono_to_stereo(out, peak_target=0.98, drive=3.0)
+    exc_box = [0.0] * n
+    exc_mid = [0.0] * n
+    exc_hi = [0.0] * n
+    # Beat 1 (1..10 ms): Heavy mirror slap impact into foam bumper
+    _add_mechanical_burst(exc_box, rng, 1.0, 9.5, 1.65, imp_count=5, sharp=1.30, tau_frac=0.42)
+    _add_mechanical_burst(exc_mid, rng, 1.5, 7.5, 1.20, imp_count=4, sharp=1.15, tau_frac=0.38)
+    _add_mechanical_burst(exc_hi, rng, 2.0, 5.5, 0.85, imp_count=3, sharp=1.05, tau_frac=0.35)
+    # Beat 2 (13.5..24 ms): Heavy focal-plane metal shutter clack
+    _add_mechanical_burst(exc_mid, rng, 13.5, 9.0, 1.50, imp_count=5, sharp=1.25, tau_frac=0.40)
+    _add_mechanical_burst(exc_hi, rng, 14.0, 7.0, 1.20, imp_count=4, sharp=1.20, tau_frac=0.38)
+    _add_mechanical_burst(exc_box, rng, 14.5, 8.0, 1.00, imp_count=3, sharp=0.95, tau_frac=0.40)
+    # Beat 3 (26.5..38 ms): Heavy mirror return slam
+    _add_mechanical_burst(exc_box, rng, 26.5, 11.0, 1.45, imp_count=4, sharp=1.15, tau_frac=0.44)
+    _add_mechanical_burst(exc_mid, rng, 27.5, 8.5, 1.05, imp_count=3, sharp=1.00, tau_frac=0.40)
+    _add_mechanical_burst(exc_hi, rng, 28.5, 6.5, 0.70, imp_count=2, sharp=0.90, tau_frac=0.35)
+    m1 = _biquad_bandpass(exc_box, 1050.0, 1.35)
+    m2 = _biquad_bandpass(exc_mid, 2250.0, 1.55)
+    m3 = _biquad_bandpass(exc_hi, 4200.0, 1.35)
+    out = [m1[i] * 1.25 + m2[i] * 1.20 + m3[i] * 0.95 for i in range(n)]
+    return _remove_dc_and_pack_mono_to_stereo(out, peak_target=0.86, drive=1.80, hpf_hz=480.0)
 
 
 def synthesize_film_click() -> bytes:
-    """Preset 3: Film Click — sharp, bright rangefinder leaf/shutter blade click."""
+    """Preset 3: Film Click — bright, thin, crisp staccato double-tick 'tik — tik' with silent gap (~5.3 kHz)."""
     rng = random.Random(0x46494C4D)  # "FILM"
     n = SLOT8_MAX_FRAMES
-    sr = float(TARGET_SAMPLE_RATE)
-    out = [0.0] * n
-    prev = 0.0
-    for i in range(n):
-        t = i / sr
-        noise = rng.uniform(-1.0, 1.0)
-        bright = noise - 0.75 * prev
-        prev = noise
-
-        # Crisp metallic escapement / leaf blade tick at t = 0
-        tick = (
-            math.sin(2.0 * math.pi * 3400.0 * t) * math.exp(-t / 0.0015) * 0.65
-            + math.sin(2.0 * math.pi * 1950.0 * t) * math.exp(-t / 0.0028) * 0.55
-            + bright * math.exp(-t / 0.0011) * 0.95
-        )
-        # Compact body resonance
-        body = math.sin(2.0 * math.pi * 680.0 * t) * math.exp(-t / 0.0038) * 0.40
-        # Subtle escapement double-click at t = 7.5 ms
-        t2 = t - 0.0075
-        click2 = 0.0
-        if t2 >= 0.0:
-            click2 = (
-                math.sin(2.0 * math.pi * 4100.0 * t2) * math.exp(-t2 / 0.0012) * 0.45
-                + bright * math.exp(-t2 / 0.0009) * 0.55
-            )
-        out[i] = tick + body + click2
-    return _remove_dc_and_pack_mono_to_stereo(out, peak_target=0.98, drive=3.2)
+    exc = [0.0] * n
+    # Tick 1 (2.0..7.5 ms): Razor-tight bright metallic leaf-blade snap
+    _add_mechanical_burst(exc, rng, 2.0, 5.5, 1.65, imp_count=4, sharp=1.45, tau_frac=0.32)
+    # Clean ~13 ms silent gap -> unmistakable precision mechanical double-click cadence
+    # Tick 2 (20.5..26.5 ms): Razor-tight bright second escapement click
+    _add_mechanical_burst(exc, rng, 20.5, 5.8, 1.50, imp_count=4, sharp=1.40, tau_frac=0.32)
+    f1 = _biquad_bandpass(exc, 2700.0, 1.55)
+    f2 = _biquad_bandpass(exc, 4500.0, 1.45)
+    f3 = _biquad_bandpass(exc, 6400.0, 1.30)
+    raw = [f1[i] * 1.20 + f2[i] * 1.35 + f3[i] * 1.00 for i in range(n)]
+    crisp = _biquad_lowpass(raw, 9000.0, 0.707)
+    return _remove_dc_and_pack_mono_to_stereo(crisp, peak_target=0.88, drive=2.20, hpf_hz=1650.0)
 
 
 def _format_c_byte_array(symbol: str, data: bytes, indent: str = "    ") -> list[str]:

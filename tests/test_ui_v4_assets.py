@@ -439,7 +439,7 @@ int      z52_fs_is_mounted(void) { return 1; }
  * Virtual Multi-Card FAT Filesystem with Fault Injection & CID Simulation
  * ============================================================================ */
 #define MAX_VFILES 32
-#define MAX_FSIZE  98304
+#define MAX_FSIZE  200000
 
 typedef struct vfile {
     int      used;
@@ -1097,32 +1097,32 @@ static void test_pfs01_faults_and_96k_wav(void) {
 
     /* 13. Real 96 KiB WAV -> .ZSM streaming build + streaming 512 B verification (verify_buf == NULL!) */
     {
-        /* Build a valid 48 kHz 16-bit stereo PCM WAV (24,000 frames = 500 ms = 96,000 B PCM) */
-        static uint8_t wav_raw[44 + 96000];
+        /* Build a valid 48 kHz 16-bit stereo PCM WAV (48,000 frames = 1.0 s = 192,000 B PCM) */
+        static uint8_t wav_raw[44 + 192000];
         static uint8_t zsm_work[Z52_WAV_WORK_BYTES_MIN];
         static uint8_t active_pcm_guard[96000];
         memset(active_pcm_guard, 0x5Au, sizeof(active_pcm_guard));
         memcpy(wav_raw, "RIFF", 4);
-        uint32_t riff_sz = 36u + 96000u; memcpy(wav_raw + 4, &riff_sz, 4);
+        uint32_t riff_sz = 36u + 192000u; memcpy(wav_raw + 4, &riff_sz, 4);
         memcpy(wav_raw + 8, "WAVEfmt ", 8);
         uint32_t fmt_sz = 16u; uint16_t pcm_fmt = 1u, ch = 2u, ba = 4u, bps = 16u;
-        uint32_t sr = 48000u, br = 48000u * 4u, dsz = 96000u;
+        uint32_t sr = 48000u, br = 48000u * 4u, dsz = 192000u;
         memcpy(wav_raw + 16, &fmt_sz, 4); memcpy(wav_raw + 20, &pcm_fmt, 2);
         memcpy(wav_raw + 22, &ch, 2); memcpy(wav_raw + 24, &sr, 4);
         memcpy(wav_raw + 28, &br, 4); memcpy(wav_raw + 32, &ba, 2);
         memcpy(wav_raw + 34, &bps, 2); memcpy(wav_raw + 36, "data", 4);
         memcpy(wav_raw + 40, &dsz, 4);
         int16_t *pcm16 = (int16_t *)(wav_raw + 44);
-        for (uint32_t i = 0u; i < 24000u; i++) {
+        for (uint32_t i = 0u; i < 48000u; i++) {
             int16_t s = (int16_t)(((i & 15u) < 8u) ? 12000 : -12000);
             pcm16[2u * i] = s; pcm16[2u * i + 1u] = s;
         }
-        vf_put('A', "IMPORT\\SOUND\\Click500ms.wav", wav_raw, sizeof(wav_raw), 0u);
+        vf_put('A', "IMPORT\\SOUND\\Click1000ms.wav", wav_raw, sizeof(wav_raw), 0u);
 
         z52_dir_entry_t went;
         memset(&went, 0, sizeof(went));
-        strcpy(went.name, "Click500ms.wav");
-        strcpy(went.short_name, "CLICK500.WAV");
+        strcpy(went.name, "Click1000ms.wav");
+        strcpy(went.short_name, "CLICK1S.WAV");
         went.size = (uint32_t)sizeof(wav_raw);
         went.flags = Z52_FREF_F_HAS_LFN | Z52_FREF_F_HAS_SHORT;
         z52_file_ref_t wref;
@@ -1132,12 +1132,13 @@ static void test_pfs01_faults_and_96k_wav(void) {
         z52_zsm_header_t zhdr;
         assert(z52_wav_build_candidate(&wref, &io, zsm_work, Z52_ZSM_FILE_SIZE_MAX, &zsm_len, &zhdr) == Z52_ASSET_ERR_ARG);
         assert(z52_wav_build_candidate(&wref, &io, zsm_work, sizeof(zsm_work), &zsm_len, &zhdr) == Z52_ASSET_OK);
-        assert(zsm_len == Z52_ZSM_FILE_SIZE_MAX); /* 96,064 B */
+        assert(zsm_len == Z52_ZSM_FILE_SIZE_MAX); /* 192,064 B */
+        assert((zhdr.flags & Z52_ZSM_FLAG_DSP_V2) != 0u);
         /* Verify active playback PCM buffer was NOT touched */
         for (uint32_t i = 0u; i < sizeof(active_pcm_guard); i++) assert(active_pcm_guard[i] == 0x5Au);
         /* Verify z52_zsm_validate_and_decode catches 1-bit flip at final byte */
         uint32_t pbytes = 0u;
-        assert(z52_zsm_validate_and_decode(zsm_work, zsm_len, &zhdr, &pbytes) == Z52_ASSET_OK && pbytes == 96000u);
+        assert(z52_zsm_validate_and_decode(zsm_work, zsm_len, &zhdr, &pbytes) == Z52_ASSET_OK && pbytes == 192000u);
         zsm_work[zsm_len - 1u] ^= 1u;
         assert(z52_zsm_validate_and_decode(zsm_work, zsm_len, &zhdr, &pbytes) == Z52_ASSET_ERR_VERIFY);
     }

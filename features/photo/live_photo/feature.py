@@ -79,6 +79,7 @@ class LivePhotoFeature(Feature):
     uses_w5_dec_cb = True
     ram_bytes = 16384
     ram_align = 64
+    ram_arena = "patch_ext"
 
     def lv_requests(self) -> tuple[LvPipeRequest, ...]:
         return (
