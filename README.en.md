@@ -48,22 +48,19 @@ The `full` preset includes all fourteen modules below. See [feature status](docs
 | Deployment | **FXCore resident Loader and SD patch** | Flash the resident Loader once and update features later by simply replacing `SD:/Z52/WL.PATCH`. Missing card/patch, failed checks, or `WL.SKIP` cleanly restore stock behavior. |
 | Core | **Settings & menu framework (`gate`)** | Handles startup safety checks, sleep/wake recovery, persistent settings, bilingual custom menus, and firmware version page status. |
 | Recording | **Multi-Log (`log`)** | Adds **S-Log3** and **Log3G10** recording profiles alongside N-Log (calibrated against a 40-patch color chart). |
-| Monitoring | **16 video LUT slots (`log_lut`)** | Built-in `01: Rec.709` uses zero-CPU hardware rendering; slots `02–16` import `.cube` files directly on-camera from `SD:/IMPORT/VIDEO/` with overwrite and delete. Active in Log tone only. |
-| Video | **N-RAW OpenGate (`nraw_opengate`)** | Enables FX `6K`/`4K` `3:2` OpenGate and `16:9` N-RAW (`24p`/`25p`/`30p`) with 4 quality levels and corrected MP4 proxy aspect ratio. |
-| Video | **H.265 3:2 OpenGate (`h265_opengate`)** | Enables FX `3840×2560` `3:2` OpenGate H.265 (8/10-bit `24p`/`25p`/`30p`) with clean 3:2 Live View framing. |
+| Monitoring | **16 video LUT slots (`log_lut`)** | Built-in `01: Rec.709` uses zero-CPU hardware rendering; slots `02–16` import `.cube` files directly on-camera from `SD:/IMPORT/VIDEO/` with overwrite/delete, banding-free dithering, and Log MoviePlay/cover preview grading. Active in Log tone only. |
+| Video | **N-RAW OpenGate (`nraw_opengate`)** | Enables FX `6K`/`4K` `3:2` OpenGate and `16:9` N-RAW (`24p`/`25p`/`30p`) with 4 quality levels, corrected MP4 proxy SAR, and 3:2 full-screen LCD playback/cover preview. |
+| Video | **H.265 3:2 OpenGate (`h265_opengate`)** | Enables FX `3840×2560` `3:2` OpenGate H.265 (8/10-bit `24p`/`25p`/`30p`) with clean 3:2 Live View framing and 3:2 full-screen LCD playback/cover preview. |
 | Video | **Video quality (H.265) (`h265_bitrate`)** | Reuses frozen Slot 77 for 5-step H.265 bitrate scaling (5-segment native OpenVG stepper: `Min 20%`/`Low 30%`/`Basic 45%`/`Med 60%`/`Norm 100%`) across 8/10-bit 4K (16:9 & 3:2 OpenGate) and FHD, exempting H.264/8K/playback, with zero-SNOR dual-copy `Z52/CFG0/1.BIN` persistence. |
 | AI AF | **AI Subject AF (`pcnnp_af`)** | Provides CEVA-XM6 Animal/Vehicle sensitivity tuning (`Low`/`Med`/`High`), a `Custom Models` master toggle (immediately switches between custom NPU slots and stock ROM while preserving saved slots, and governs boot auto-restore), and IPU-gated NPU model hot-loading from `SD:/IMPORT/PCNNP/` (`.pcn`/`.bin`, PCNNP v2.01 / Z8M1 v1 incl. Z8 Bird 744 across all 10 slots; compatible models can be obtained from [YCX81/expeed7-models](https://github.com/YCX81/expeed7-models) or [FurryKON](https://github.com/ye602a/FurryKON)). Uses zero SNOR bits (all settings and 10-slot CID+CRC metadata persist in dual-copy `Z52/LIB/PCNNP{0,1}.BIN`), with a dedicated 10-slot status/restore subpage, overwrite confirmation dialog, validation error detail popup, and per-slot card-removal ROM rollback. |
 | Photo color | **16 photo 3D LUT slots (`photo_lut`)** | Unified `Photo LUT` panel for slot selection (`OFF` + `01–16`), live 4-step strength adjustment (`25%`/`50%`/`75%`/`100%`; `OK` to save, `BACK`/`MENU` to cancel), and on-camera `.cube` import/delete from `SD:/IMPORT/PHOTO/`. Uses hardware color grading for both Live View and stills, isolates Picture Controls, and displays `[PC] LUT`. |
 | Photo effects | **Mist and film grain (`photo_fx`)** | White/Black Mist (`1/4`, `1/2`, `1`) and Film Grain (Fuji 400 / HP5, `Low`/`Med`/`High`) with live preview, single-shot JPEG output, and `(MIST)`/`(GRN)`/`(M+G)` badges. Automatically pauses in `C15`/`C30` high-speed bursts. |
-| Live Photo | **Continuous Live Photo (`live_photo`, Experimental)** | Hardware rolling buffer capturing ~3 s of video around the shutter plus 48 kHz stereo audio (Apple `.MOV`, Android Motion Photo, or both; automatically mutes electronic shutter sound during audio capture). Stored in a hidden folder, shows an `◎ LIVE` badge in playback, and plays with sound via `REC`. |
+| Live Photo | **Continuous Live Photo (`live_photo`)** | Hardware rolling buffer capturing ~3 s of video around the shutter plus 48 kHz stereo audio (Apple `.MOV`, Android Motion Photo, or both; automatically mutes electronic shutter sound during audio capture). Stored in a hidden folder, shows an `◎ LIVE` badge in playback, and plays 3:2 full-screen with sound via `REC`. |
 | Bursts | **RAW pre-release capture (`raw_precapture`)** | Unlocks HE `RAW+NORMAL` / `RAW` pre-release capture in `C15`/`C30` without recompression, using native image quality and `d3` timing settings. |
 | Exposure | **Live View false color (`false_color`)** | Real-time 60 fps `ARRI IRE` and `SmallHD IRE` exposure overlay (automatically pauses the video monitoring LUT while active). |
-| Audio | **16 electronic shutter sound slots (`shutter_sound`)** | Built-in `Leica M`, `Mech DSLR`, and `Film Click` presets (`01–03`) plus slots `04–16` imported directly on-camera from `SD:/IMPORT/SOUND/*.wav`. Automatically disabled in silent mode. |
+| Audio | **16 custom shutter sound slots (`shutter_sound`)** | Built-in `Leica M`, `Mech DSLR`, and `Film Click` physically modeled presets (`01–03`) plus slots `04–16` imported directly on-camera from `SD:/IMPORT/SOUND/*.wav` up to **1.0 s** (with anti-clipping DSP v2, rear-curtain fix, 3-level SD volume, and mechanical shutter sound toggle). Automatically disabled in silent mode and during Live Photo audio capture. |
 | Interface | **Chinese UI and Live View HUD (`ui_zh` / HUD)** | Static builds support Simplified Chinese and English font fixes; Live View HUD displays `6K`/`4K` OpenGate icons, `S·LOG3`/`LOG3G10` labels, `(FC)`/`(LUT)` badges, and `[PC] LUT`. |
 | Debugging | **USB/PTP debug & observer (`--profile debug`)** | Debug-profile only (zero bytes in `release`): gated by `Z52/WL.DBG`, providing the `z52_ptp.py` interactive shell, menu screenshots, live patch push, GDB stub, and crash/log diagnostics. See [debug tooling](docs/DEBUG_TOOLING.md). |
-
-> [!CAUTION]
-> **Live Photo (`live_photo`) is an experimental feature.** It integrates hardware HEVC encoding, audio capture, and a native MoviePlay bridge, and remains under active refinement. Please use with caution. If the camera ever hangs unexpectedly, **remove and reinsert the battery** to recover (or place `Z52/WL.SKIP` on the card to pass through to stock firmware).
 
 > [!NOTE]
 > **Known limits.** MP4 proxy correction changes only the SAR in the H.264 SPS. Encoded resolution stays at `1920×1080`. RAW pre-release capture requires HE compression. Long C30 RAW+JPEG bursts can outpace SD writes. Photo mist/film grain pause Live View preview and badges in HSFC+ C15/C30 (JPEG is bypassed as well) and resume in other release modes. FX 6K60 and 4K60 are unsupported. See [feature status](docs/FEATURE_STATUS.md) for hardware limits and planned work.
@@ -147,7 +144,7 @@ Z52/
 └── LIB/                    Converted library files managed by the camera's Import/Delete menus
     ├── PHOTO/S01..S16.ZPL  Photo 3D LUTs (3,264 B; 4-strength MIPU 2A hardware grades)
     ├── VIDEO/S02..S16.ZVL  Video monitoring LUTs (20,036 B; .ZVL v3 17³ tetrahedral 3D LUT)
-    ├── SOUND/S04..S16.ZSM  Shutter sounds (<=96,064 B, up to 500 ms 48 kHz 16-bit stereo PCM; compatible with legacy 7,776 B)
+    ├── SOUND/S04..S16.ZSM  Shutter sounds (<=192,064 B, up to 1.0 s 48 kHz 16-bit stereo PCM; compatible with legacy 500 ms / 7,776 B)
     └── PCNNP{0,1}.BIN      AI Subject AF dual-copy config (2,048 B: sensitivity, Custom Models toggle, 10-slot CID/CRC index)
 ```
 
@@ -180,7 +177,7 @@ Z52/
 | Video recording → `False color` | `OFF`, `ARRI IRE`, `SmallHD IRE` |
 | Video file type → `N-RAW` → Frame size/frame rate | FX `6K`/`4K`, `3:2` or `16:9`, at `30p`/`25p`/`24p` |
 | Video recording → `Video quality (N-RAW)` | `Normal`, `Basic`, `Low`, `Fine`. See [estimated write rates](docs/reference/SENSOR_VIDEO.md#n-raw-四档写入量估算). |
-| Setup → Camera sounds → `Shutter sound` | `Current Sound` selects `OFF`, built-in `01–03` (`Leica M`, `Mech DSLR`, `Film Click`), or imported slots `04–16` (disabled in silent mode); `Manage Sound` imports `.wav` files from `SD:/IMPORT/SOUND/` or deletes slots. |
+| Setup → Camera sounds → `Shutter sound` | 4-row panel: `Current Sound` selects `OFF`, built-in `01–03` (`Leica M`/`Mech DSLR`/`Film Click`), or imported slots `04–16`; `Volume` (`Low`/`Med`/`High`, SD-persisted); `Mech. Shutter Sound` (`OFF`/`ON`, default OFF, SD-persisted; always disabled in silent mode); `Manage Sound` imports `.wav` files (up to 1.0 s) from `SD:/IMPORT/SOUND/` or deletes slots. |
 | Setup → Firmware version | Fourth line from the bottom shows `WL` (dynamic patch status) or `CF` (static build). |
 
 ---

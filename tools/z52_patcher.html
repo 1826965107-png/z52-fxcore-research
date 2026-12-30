@@ -8,48 +8,59 @@
   <style>
     :root {
       color-scheme: light dark;
-      /* Light System Theme — Porcelain Mist & Editorial Mesh */
-      --bg-base: #f2f4f8;
-      --orb-1: rgba(126, 162, 214, 0.34);
-      --orb-2: rgba(176, 164, 214, 0.28);
-      --orb-3: rgba(224, 194, 166, 0.26);
-      --orb-4: rgba(146, 194, 184, 0.22);
-      --glass-bg: rgba(255, 255, 255, 0.70);
-      --glass-bg-elevated: rgba(255, 255, 255, 0.88);
-      --glass-tile: rgba(250, 251, 254, 0.62);
-      --glass-border: rgba(24, 34, 54, 0.085);
-      --glass-border-strong: rgba(24, 34, 54, 0.15);
-      --glass-rim: rgba(255, 255, 255, 0.96);
-      --shadow-main: 0 22px 54px -16px rgba(24, 34, 54, 0.11), 0 1px 0 var(--glass-rim) inset;
-      --shadow-tile: 0 8px 24px -10px rgba(24, 34, 54, 0.08), 0 1px 0 var(--glass-rim) inset;
-      --text: #181e29;
-      --muted: #526075;
-      --subtle: #78869c;
-      --accent: #3d6fb4;
-      --accent-2: #5482b8;
-      --accent-3: #6a7cb5;
-      --accent-soft: rgba(61, 111, 180, 0.09);
-      --accent-glow: rgba(61, 111, 180, 0.22);
-      --star: #9e7334;
-      --star-bg: rgba(186, 144, 78, 0.10);
-      --star-border: rgba(186, 144, 78, 0.30);
-      --star-glow: rgba(186, 144, 78, 0.20);
-      --star-btn-bg: linear-gradient(135deg, #b58946, #996f32);
-      --code-bg: rgba(24, 34, 54, 0.05);
-      --ok: #2f7d5f;
-      --ok-bg: rgba(47, 125, 95, 0.10);
-      --ok-border: rgba(47, 125, 95, 0.28);
-      --ok-text: #1f5c45;
-      --warn: #9e7334;
-      --warn-bg: rgba(186, 144, 78, 0.12);
-      --warn-border: rgba(186, 144, 78, 0.32);
-      --warn-text: #785522;
-      --err: #b24c50;
-      --err-bg: rgba(178, 76, 80, 0.10);
-      --err-border: rgba(178, 76, 80, 0.30);
-      --err-text: #8c3438;
-      --tick: rgba(61, 111, 180, 0.34);
-      --switch-off: rgba(24, 34, 54, 0.18);
+      /* Light System Theme — Frosted Crystal & Soft Aurora Blending */
+      --bg-base: #ecf1fa;
+      --orb-1: rgba(82, 148, 252, 0.50);
+      --orb-2: rgba(164, 128, 248, 0.44);
+      --orb-3: rgba(250, 174, 128, 0.40);
+      --orb-4: rgba(74, 206, 186, 0.40);
+      --glass-bg: rgba(255, 255, 255, 0.46);
+      --glass-bg-top: rgba(255, 255, 255, 0.62);
+      --glass-bg-elevated: rgba(255, 255, 255, 0.76);
+      --glass-tile: rgba(255, 255, 255, 0.34);
+      --glass-border: rgba(255, 255, 255, 0.58);
+      --glass-border-strong: rgba(76, 104, 156, 0.22);
+      --glass-rim: rgba(255, 255, 255, 0.90);
+      --shadow-main:
+        0 24px 56px -18px rgba(42, 68, 120, 0.14),
+        0 1px 0 var(--glass-rim) inset,
+        0 0 0 1px rgba(66, 94, 146, 0.06);
+      --shadow-tile:
+        0 10px 28px -12px rgba(42, 68, 120, 0.10),
+        0 1px 0 var(--glass-rim) inset,
+        0 0 0 1px rgba(66, 94, 146, 0.05);
+      --shadow-hover:
+        0 20px 40px -14px rgba(42, 68, 120, 0.17),
+        0 1px 0 var(--glass-rim) inset,
+        0 0 0 1px rgba(66, 94, 146, 0.08);
+      --text: #182234;
+      --muted: #4f5f7a;
+      --subtle: #7686a2;
+      --accent: #2e6ee0;
+      --accent-2: #4b82ea;
+      --accent-3: #716ce0;
+      --accent-soft: rgba(46, 110, 224, 0.11);
+      --accent-glow: rgba(46, 110, 224, 0.26);
+      --star: #b57618;
+      --star-bg: rgba(224, 162, 54, 0.15);
+      --star-border: rgba(214, 152, 48, 0.36);
+      --star-glow: rgba(214, 152, 48, 0.28);
+      --star-btn-bg: linear-gradient(135deg, #d6942a, #b07418);
+      --code-bg: rgba(42, 68, 120, 0.06);
+      --ok: #1f8f66;
+      --ok-bg: rgba(31, 143, 102, 0.11);
+      --ok-border: rgba(31, 143, 102, 0.30);
+      --ok-text: #156648;
+      --warn: #b57618;
+      --warn-bg: rgba(224, 162, 54, 0.14);
+      --warn-border: rgba(214, 152, 48, 0.35);
+      --warn-text: #82530e;
+      --err: #cc4852;
+      --err-bg: rgba(204, 72, 82, 0.11);
+      --err-border: rgba(204, 72, 82, 0.30);
+      --err-text: #992c35;
+      --tick: rgba(46, 110, 224, 0.40);
+      --switch-off: rgba(42, 68, 120, 0.20);
       --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", monospace;
       --sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
     }
@@ -59,11 +70,12 @@
         /* Dark System Theme — Obsidian Slate & Polar Dusk Mesh */
         color-scheme: dark;
         --bg-base: #0c0f16;
-        --orb-1: rgba(84, 122, 174, 0.28);
-        --orb-2: rgba(108, 102, 164, 0.22);
-        --orb-3: rgba(154, 116, 128, 0.16);
-        --orb-4: rgba(74, 134, 132, 0.16);
+        --orb-1: rgba(74, 134, 224, 0.34);
+        --orb-2: rgba(124, 102, 212, 0.28);
+        --orb-3: rgba(192, 116, 134, 0.21);
+        --orb-4: rgba(62, 162, 156, 0.22);
         --glass-bg: rgba(21, 26, 36, 0.68);
+        --glass-bg-top: rgba(30, 37, 51, 0.78);
         --glass-bg-elevated: rgba(28, 35, 48, 0.86);
         --glass-tile: rgba(26, 32, 44, 0.56);
         --glass-border: rgba(210, 222, 240, 0.10);
@@ -71,33 +83,34 @@
         --glass-rim: rgba(255, 255, 255, 0.10);
         --shadow-main: 0 28px 64px -18px rgba(0, 0, 0, 0.62), 0 1px 0 var(--glass-rim) inset;
         --shadow-tile: 0 12px 28px -12px rgba(0, 0, 0, 0.44), 0 1px 0 var(--glass-rim) inset;
+        --shadow-hover: 0 18px 36px -12px rgba(0, 0, 0, 0.52), 0 1px 0 var(--glass-rim) inset;
         --text: #eaeff7;
         --muted: #98a6bc;
         --subtle: #6d7b92;
-        --accent: #7aa6d6;
-        --accent-2: #6c92c2;
-        --accent-3: #8c8fc4;
-        --accent-soft: rgba(122, 166, 214, 0.11);
-        --accent-glow: rgba(122, 166, 214, 0.24);
-        --star: #d4b072;
-        --star-bg: rgba(212, 176, 114, 0.10);
-        --star-border: rgba(212, 176, 114, 0.28);
-        --star-glow: rgba(212, 176, 114, 0.20);
-        --star-btn-bg: linear-gradient(135deg, #c29b58, #9e793c);
+        --accent: #6ea8f2;
+        --accent-2: #5d95e8;
+        --accent-3: #8c88eb;
+        --accent-soft: rgba(110, 168, 242, 0.13);
+        --accent-glow: rgba(110, 168, 242, 0.28);
+        --star: #e5ba62;
+        --star-bg: rgba(229, 186, 98, 0.12);
+        --star-border: rgba(229, 186, 98, 0.32);
+        --star-glow: rgba(229, 186, 98, 0.24);
+        --star-btn-bg: linear-gradient(135deg, #d6a447, #b07f28);
         --code-bg: rgba(7, 10, 16, 0.42);
-        --ok: #6cb899;
-        --ok-bg: rgba(108, 184, 153, 0.12);
-        --ok-border: rgba(108, 184, 153, 0.30);
-        --ok-text: #a9dec7;
-        --warn: #d4b072;
-        --warn-bg: rgba(212, 176, 114, 0.12);
-        --warn-border: rgba(212, 176, 114, 0.32);
-        --warn-text: #ead2a4;
-        --err: #d98287;
-        --err-bg: rgba(217, 130, 135, 0.12);
-        --err-border: rgba(217, 130, 135, 0.32);
-        --err-text: #f0b8bc;
-        --tick: rgba(122, 166, 214, 0.38);
+        --ok: #5bc99e;
+        --ok-bg: rgba(91, 201, 158, 0.13);
+        --ok-border: rgba(91, 201, 158, 0.32);
+        --ok-text: #a5ebd0;
+        --warn: #e5ba62;
+        --warn-bg: rgba(229, 186, 98, 0.13);
+        --warn-border: rgba(229, 186, 98, 0.34);
+        --warn-text: #f3d99e;
+        --err: #ea7e86;
+        --err-bg: rgba(234, 126, 134, 0.13);
+        --err-border: rgba(234, 126, 134, 0.34);
+        --err-text: #f7b8be;
+        --tick: rgba(110, 168, 242, 0.44);
         --switch-off: rgba(160, 175, 198, 0.24);
       }
     }
@@ -109,11 +122,12 @@
     :root[data-theme="dark"] {
       color-scheme: dark;
       --bg-base: #0c0f16;
-      --orb-1: rgba(84, 122, 174, 0.28);
-      --orb-2: rgba(108, 102, 164, 0.22);
-      --orb-3: rgba(154, 116, 128, 0.16);
-      --orb-4: rgba(74, 134, 132, 0.16);
+      --orb-1: rgba(74, 134, 224, 0.34);
+      --orb-2: rgba(124, 102, 212, 0.28);
+      --orb-3: rgba(192, 116, 134, 0.21);
+      --orb-4: rgba(62, 162, 156, 0.22);
       --glass-bg: rgba(21, 26, 36, 0.68);
+      --glass-bg-top: rgba(30, 37, 51, 0.78);
       --glass-bg-elevated: rgba(28, 35, 48, 0.86);
       --glass-tile: rgba(26, 32, 44, 0.56);
       --glass-border: rgba(210, 222, 240, 0.10);
@@ -121,33 +135,34 @@
       --glass-rim: rgba(255, 255, 255, 0.10);
       --shadow-main: 0 28px 64px -18px rgba(0, 0, 0, 0.62), 0 1px 0 var(--glass-rim) inset;
       --shadow-tile: 0 12px 28px -12px rgba(0, 0, 0, 0.44), 0 1px 0 var(--glass-rim) inset;
+      --shadow-hover: 0 18px 36px -12px rgba(0, 0, 0, 0.52), 0 1px 0 var(--glass-rim) inset;
       --text: #eaeff7;
       --muted: #98a6bc;
       --subtle: #6d7b92;
-      --accent: #7aa6d6;
-      --accent-2: #6c92c2;
-      --accent-3: #8c8fc4;
-      --accent-soft: rgba(122, 166, 214, 0.11);
-      --accent-glow: rgba(122, 166, 214, 0.24);
-      --star: #d4b072;
-      --star-bg: rgba(212, 176, 114, 0.10);
-      --star-border: rgba(212, 176, 114, 0.28);
-      --star-glow: rgba(212, 176, 114, 0.20);
-      --star-btn-bg: linear-gradient(135deg, #c29b58, #9e793c);
+      --accent: #6ea8f2;
+      --accent-2: #5d95e8;
+      --accent-3: #8c88eb;
+      --accent-soft: rgba(110, 168, 242, 0.13);
+      --accent-glow: rgba(110, 168, 242, 0.28);
+      --star: #e5ba62;
+      --star-bg: rgba(229, 186, 98, 0.12);
+      --star-border: rgba(229, 186, 98, 0.32);
+      --star-glow: rgba(229, 186, 98, 0.24);
+      --star-btn-bg: linear-gradient(135deg, #d6a447, #b07f28);
       --code-bg: rgba(7, 10, 16, 0.42);
-      --ok: #6cb899;
-      --ok-bg: rgba(108, 184, 153, 0.12);
-      --ok-border: rgba(108, 184, 153, 0.30);
-      --ok-text: #a9dec7;
-      --warn: #d4b072;
-      --warn-bg: rgba(212, 176, 114, 0.12);
-      --warn-border: rgba(212, 176, 114, 0.32);
-      --warn-text: #ead2a4;
-      --err: #d98287;
-      --err-bg: rgba(217, 130, 135, 0.12);
-      --err-border: rgba(217, 130, 135, 0.32);
-      --err-text: #f0b8bc;
-      --tick: rgba(122, 166, 214, 0.38);
+      --ok: #5bc99e;
+      --ok-bg: rgba(91, 201, 158, 0.13);
+      --ok-border: rgba(91, 201, 158, 0.32);
+      --ok-text: #a5ebd0;
+      --warn: #e5ba62;
+      --warn-bg: rgba(229, 186, 98, 0.13);
+      --warn-border: rgba(229, 186, 98, 0.34);
+      --warn-text: #f3d99e;
+      --err: #ea7e86;
+      --err-bg: rgba(234, 126, 134, 0.13);
+      --err-border: rgba(234, 126, 134, 0.34);
+      --err-text: #f7b8be;
+      --tick: rgba(110, 168, 242, 0.44);
       --switch-off: rgba(160, 175, 198, 0.24);
     }
 
@@ -345,6 +360,16 @@
       transform: translateY(-1px);
       box-shadow: 0 6px 20px var(--star-glow);
     }
+    .pill.nav-link-pill {
+      color: var(--accent);
+      border-color: color-mix(in srgb, var(--accent) 28%, var(--glass-border));
+      background: var(--accent-soft);
+      transition: transform 0.16s ease, box-shadow 0.18s ease, background 0.18s ease;
+    }
+    .pill.nav-link-pill:hover {
+      transform: translateY(-1px);
+      box-shadow: 0 6px 20px var(--accent-glow);
+    }
     .led {
       width: 6.5px;
       height: 6.5px;
@@ -380,15 +405,15 @@
     .seg-lang button.active {
       background: var(--glass-bg-elevated);
       color: var(--text);
-      box-shadow: 0 2px 10px rgba(0, 0, 0, 0.14);
+      box-shadow: 0 1px 3px rgba(15, 23, 42, 0.10), 0 4px 10px -2px rgba(15, 23, 42, 0.12), 0 1px 0 var(--glass-rim) inset;
     }
 
     /* Optical Frosted Glass Panels */
     .glass-panel {
       position: relative;
-      background: var(--glass-bg);
-      backdrop-filter: blur(32px) saturate(190%);
-      -webkit-backdrop-filter: blur(32px) saturate(190%);
+      background: linear-gradient(180deg, var(--glass-bg-top), var(--glass-bg));
+      backdrop-filter: blur(42px) saturate(210%);
+      -webkit-backdrop-filter: blur(42px) saturate(210%);
       border: 1px solid var(--glass-border);
       border-radius: 22px;
       box-shadow: var(--shadow-main);
@@ -576,13 +601,13 @@
       height: 44px;
       margin: 0 auto 12px;
       border-radius: 13px;
-      background: linear-gradient(145deg, var(--accent-soft), var(--code-bg));
+      background: linear-gradient(145deg, var(--glass-bg-elevated), var(--accent-soft));
       border: 1px solid var(--glass-border-strong);
       color: var(--accent);
       display: flex;
       align-items: center;
       justify-content: center;
-      box-shadow: 0 6px 18px rgba(0, 0, 0, 0.12);
+      box-shadow: 0 4px 14px -4px rgba(15, 23, 42, 0.14), 0 1px 0 var(--glass-rim) inset;
     }
     .dz-title {
       font-size: 15px;
@@ -882,9 +907,9 @@
     }
     .ft-card {
       position: relative;
-      background: var(--glass-bg);
-      backdrop-filter: blur(24px) saturate(175%);
-      -webkit-backdrop-filter: blur(24px) saturate(175%);
+      background: linear-gradient(180deg, var(--glass-bg-top), var(--glass-bg));
+      backdrop-filter: blur(34px) saturate(200%);
+      -webkit-backdrop-filter: blur(34px) saturate(200%);
       border: 1px solid var(--glass-border);
       border-radius: 17px;
       padding: 18px;
@@ -898,12 +923,12 @@
       top: 0; left: 16px; right: 16px;
       height: 1.5px;
       background: linear-gradient(90deg, transparent, var(--ft-color, var(--accent)), transparent);
-      opacity: 0.45;
+      opacity: 0.50;
     }
     .ft-card:hover {
       transform: translateY(-3px);
-      border-color: var(--glass-border-strong);
-      box-shadow: 0 18px 36px -12px rgba(0, 0, 0, 0.22), 0 1px 0 var(--glass-rim) inset;
+      border-color: color-mix(in srgb, var(--ft-color, var(--accent)) 36%, var(--glass-border-strong));
+      box-shadow: var(--shadow-hover);
     }
     .ft-top {
       display: flex;
@@ -960,9 +985,9 @@
       border-radius: 20px;
       background:
         radial-gradient(circle at 88% 50%, var(--star-bg), transparent 55%),
-        var(--glass-bg);
-      backdrop-filter: blur(28px) saturate(180%);
-      -webkit-backdrop-filter: blur(28px) saturate(180%);
+        linear-gradient(180deg, var(--glass-bg-top), var(--glass-bg));
+      backdrop-filter: blur(36px) saturate(200%);
+      -webkit-backdrop-filter: blur(36px) saturate(200%);
       border: 1px solid var(--star-border);
       box-shadow: var(--shadow-tile);
       margin-bottom: 18px;
@@ -1003,6 +1028,33 @@
       text-decoration: none;
     }
     .gh-repo-link:hover { text-decoration: underline; }
+    .gh-actions {
+      display: flex;
+      align-items: center;
+      gap: 10px;
+      flex-wrap: wrap;
+    }
+    .btn-rel {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      padding: 10px 16px;
+      border-radius: 12px;
+      font-size: 13px;
+      font-weight: 700;
+      text-decoration: none;
+      color: var(--accent);
+      background: var(--glass-bg-elevated);
+      border: 1px solid color-mix(in srgb, var(--accent) 30%, var(--glass-border-strong));
+      box-shadow: var(--shadow-tile);
+      transition: transform 0.16s ease, box-shadow 0.2s ease, border-color 0.16s ease;
+      white-space: nowrap;
+    }
+    .btn-rel:hover {
+      transform: translateY(-1.5px);
+      border-color: var(--accent);
+      box-shadow: 0 10px 24px var(--accent-glow);
+    }
     .btn-star {
       display: inline-flex;
       align-items: center;
@@ -1101,6 +1153,10 @@
 
       <div class="header-right">
         <span class="pill ok"><span class="led"></span><span data-i18n="offlineBadge"></span></span>
+        <a class="pill nav-link-pill" href="https://github.com/Wayne-u/z52-fxcore/releases" target="_blank" rel="noopener noreferrer">
+          <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span data-i18n="releaseNotesNav"></span>
+        </a>
         <a class="pill gh-star-pill" href="https://github.com/Wayne-u/z52-fxcore" target="_blank" rel="noopener noreferrer">
           <svg width="13" height="13" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
           <span>GitHub Star</span>
@@ -1263,10 +1319,16 @@
           </p>
         </div>
       </div>
-      <a class="btn-star" href="https://github.com/Wayne-u/z52-fxcore" target="_blank" rel="noopener noreferrer">
-        <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
-        <span data-i18n="ghStarBtn"></span>
-      </a>
+      <div class="gh-actions">
+        <a class="btn-rel" href="https://github.com/Wayne-u/z52-fxcore/releases" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>
+          <span data-i18n="releaseNotesBtn"></span>
+        </a>
+        <a class="btn-star" href="https://github.com/Wayne-u/z52-fxcore" target="_blank" rel="noopener noreferrer">
+          <svg width="15" height="15" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z"/></svg>
+          <span data-i18n="ghStarBtn"></span>
+        </a>
+      </div>
     </section>
 
     <footer>
@@ -2181,14 +2243,14 @@
 
   /* === FEATURE SHOWCASE DATA (easy to update on future releases) === */
   const FEATURE_THEMES = [
-    { color: "#5d87bd", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20M2 16h20"/></svg>' },
-    { color: "#887ec2", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20C8 19 11 10 21 4"/><circle cx="17" cy="17" r="3"/></svg>' },
-    { color: "#c27f72", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>' },
-    { color: "#b57d9a", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18"/><path d="M12 8l6 4-6 4z"/></svg>' },
-    { color: "#bd985e", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' },
-    { color: "#589f89", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="4"/></svg>' },
-    { color: "#6f89c2", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>' },
-    { color: "#5998a8", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>' },
+    { color: "#3b82e6", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M2 8h20M2 16h20"/></svg>' },
+    { color: "#8066e6", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M3 20C8 19 11 10 21 4"/><circle cx="17" cy="17" r="3"/></svg>' },
+    { color: "#5274e6", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8V5a1 1 0 0 1 1-1h3M16 4h3a1 1 0 0 1 1 1v3M20 16v3a1 1 0 0 1-1 1h-3M8 20H5a1 1 0 0 1-1-1v-3"/><circle cx="12" cy="12" r="3"/></svg>' },
+    { color: "#cc5c96", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 0 0 18"/><path d="M12 8l6 4-6 4z"/></svg>' },
+    { color: "#d6902c", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="13 2 3 14 12 14 11 22 21 10 12 10 13 2"/></svg>' },
+    { color: "#2ba886", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9" stroke-dasharray="3 3"/><circle cx="12" cy="12" r="4"/></svg>' },
+    { color: "#587be0", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/></svg>' },
+    { color: "#2c99b5", icon: '<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="M9 12l2 2 4-4"/></svg>' },
   ];
 
   const I18N = {
@@ -2196,6 +2258,8 @@
       appTitle: "固件还原器",
       appSub: "提供原厂 C1.20 固件与 .fxpatch 即可本地校验还原",
       offlineBadge: "离线本地",
+      releaseNotesNav: "更新日志",
+      releaseNotesBtn: "查看 Release Notes",
       globalDropTitle: "松开自动识别文件",
       workspaceLabel: "镜像还原",
       resetBtn: "重置",
@@ -2213,14 +2277,14 @@
       featuresTitle: "特色功能一览",
       featuresBadge: "机内原生体验",
       features: [
-        { cat: "视频", title: "3:2 OpenGate · 6K N-RAW", desc: "全画幅 3:2 片门全开与 4K/6K N-RAW，支持 4 档自定义码率（Low / Basic / Normal / Fine）与代理片幅比例修正。" },
-        { cat: "调色", title: "Multi-Log 与 16 槽视频 LUT", desc: "内置 N-Log / S-Log3 / Log3G10 色卡校准曲线；支持 Rec.709 硬件低功耗监看，以及 15 槽机内直接导入 .cube 3D LUT 实时监看。" },
-        { cat: "监看", title: "ARRI / SmallHD 实时伪色", desc: "60 FPS 流畅实时曝光伪色（ARRI IRE / SmallHD IRE），曝光分布一目了然，并在取景 HUD 显示当前状态徽标。" },
-        { cat: "照片", title: "16 槽照片 LUT + 柔光 / 颗粒", desc: "机内直导 .cube 拟合 4 档强度硬件调色，叠加白/黑柔光与 Fuji 400 / HP5 胶片颗粒，取景与成片所见即所得（连拍自动旁路）。" },
-        { cat: "连拍", title: "C15 / C30 HE RAW 预拍", desc: "按下快门前提前捕获高效率 RAW 连拍画面，零重压缩直出，原生联动机身画质、释放模式与 d3 预拍设置。" },
-        { cat: "实况", title: "连续实况照片 (Live Photo)", desc: "拍照自动记录前后动态视频与 48 kHz 立体声环境音，支持 Apple / Android 双平台相册直接识别、机内 ◎ LIVE 徽标按 REC 键有声回放及快门静音。" },
-        { cat: "声音", title: "16 槽自定义电子快门音", desc: "内置 3 组经典快门声效，支持机内直接导入 SD 卡里的 .wav 音频自由替换，机身静音模式自动静音不打扰。" },
-        { cat: "架构", title: "FXCore 常驻加载与一键回退", desc: "只需刷一次常驻 Loader，后续功能更新直接替换 SD 卡 Z52/WL.PATCH 即可；放入 WL.SKIP 或拔卡立刻无损还原原厂行为。" },
+        { cat: "视频", title: "片门全开与自定义码率", desc: "支持 3:2 OpenGate 6K N-RAW 与 H.265、5 档 H.265 码率调节，以及 LCD 3:2 满屏回放与封面预览。" },
+        { cat: "监看", title: "Multi-Log 与视频监看", desc: "内置 N-Log / S-Log3 / Log3G10 曲线、16 槽视频 3D LUT 监看与 Log 回放套用，以及 60 FPS 实时曝光伪色。" },
+        { cat: "AI 对焦", title: "AI 识别增强与模型加载", desc: "支持动物与车辆识别灵敏度调节，可直接从 SD 卡热加载自定义识别模型，一键开关切换、拔卡自动还原。" },
+        { cat: "照片", title: "照片 LUT、柔光与颗粒", desc: "机内导入 16 槽 .cube 调色并支持 4 档强度，叠加白/黑柔光与胶片颗粒，取景与成片所见即所得。" },
+        { cat: "连拍", title: "高效率 RAW 预拍", desc: "在 C15 / C30 高速连拍中解锁零重压缩 RAW 预拍，直接沿用原厂画质、释放模式与预拍时长设置。" },
+        { cat: "实况", title: "连续实况照片", desc: "自动记录快门前后 3 秒动态视频与立体声，兼容 Apple 与安卓相册，回放按 REC 键即可满屏有声播放。" },
+        { cat: "声音", title: "自定义快门音", desc: "内置 3 组经典快门声，支持机内导入最长 1 秒 .wav 音频，提供防破音处理、3 档音量与机械快门开关。" },
+        { cat: "架构", title: "无损加载与一键回退", desc: "只需刷入一次加载器，后续更新仅替换 SD 卡补丁；放入 WL.SKIP 或拔卡即可立即无损恢复原厂。" },
       ],
       ghTitle: "开源项目 · 欢迎去 GitHub 点一颗 ★ Star",
       ghSub: "如果这个工具和 FXCore 固件对你的拍摄有帮助，欢迎点 Star 支持后续功能持续更新",
@@ -2264,6 +2328,8 @@
       appTitle: "Patcher",
       appSub: "Reconstruct & verify locally from stock C1.20 .bin + .fxpatch",
       offlineBadge: "Offline",
+      releaseNotesNav: "Releases",
+      releaseNotesBtn: "Release Notes",
       globalDropTitle: "Drop Files to Auto-Assign",
       workspaceLabel: "Reconstruct",
       resetBtn: "Reset",
@@ -2281,14 +2347,14 @@
       featuresTitle: "Feature Highlights",
       featuresBadge: "Native In-Camera",
       features: [
-        { cat: "Video", title: "3:2 OpenGate · 6K N-RAW", desc: "Full-sensor 3:2 OpenGate and 4K/6K N-RAW with 4 custom bitrate tiers (Low / Basic / Normal / Fine) and proxy aspect SAR fix." },
-        { cat: "Color", title: "Multi-Log & 16-Slot Video LUT", desc: "Calibrated N-Log / S-Log3 / Log3G10 curves, zero-overhead hardware Rec.709 assist, plus 15 in-camera .cube 3D LUT monitoring slots." },
-        { cat: "Monitor", title: "ARRI / SmallHD False Color", desc: "Smooth 60 FPS live-view exposure false color (ARRI IRE / SmallHD IRE) with clear HUD status badges." },
-        { cat: "Photo", title: "16-Slot Photo LUT + Mist & Grain", desc: "In-camera .cube import with 4-strength hardware grading plus White/Black Mist and Fuji 400 / HP5 grain in live view & JPEG (auto-bypass in HSFC+)." },
-        { cat: "Burst", title: "C15 / C30 HE RAW Pre-Capture", desc: "Capture full-quality High-Efficiency RAW frames before pressing the shutter, seamlessly integrated with native quality, release mode, and d3." },
-        { cat: "Live", title: "Live Photo Recording", desc: "Automatically captures motion video and 48 kHz stereo audio for native Apple / Android playback, with in-camera ◎ LIVE badge playback via REC and optional shutter mute." },
-        { cat: "Audio", title: "16-Slot Custom Shutter Sound", desc: "3 built-in presets plus direct in-camera .wav import from SD card, automatically silenced in camera silent mode." },
-        { cat: "Core", title: "FXCore Resident Loader & Bypass", desc: "Flash the resident Loader once and update features via SD:/Z52/WL.PATCH; add WL.SKIP or remove the card anytime for 100% stock pass-through." },
+        { cat: "Video", title: "OpenGate & Custom Bitrate", desc: "3:2 OpenGate 6K N-RAW and H.265, 5-tier H.265 bitrate control, plus 3:2 full-screen LCD playback and cover preview." },
+        { cat: "Monitor", title: "Multi-Log, LUT & False Color", desc: "N-Log, S-Log3, and Log3G10 profiles, 16 video 3D LUT slots for live view and Log playback, plus 60 FPS false color." },
+        { cat: "AI AF", title: "AI Subject AF & Models", desc: "Tune animal and vehicle detection sensitivity, hot-load custom SD card models, toggle anytime, and auto-restore on card removal." },
+        { cat: "Photo", title: "Photo LUT, Mist & Grain", desc: "Import 16 .cube LUTs with 4 strength levels plus White/Black Mist and film grain, matching live view and JPEG output." },
+        { cat: "Burst", title: "HE RAW Pre-Capture", desc: "Unlock zero-recompression High-Efficiency RAW pre-capture in C15 / C30, integrated with native quality and d3 settings." },
+        { cat: "Live", title: "Live Photo Recording", desc: "Capture 3 s motion video and stereo audio for Apple and Android galleries, with full-screen playback via REC." },
+        { cat: "Audio", title: "Custom Shutter Sound", desc: "3 classic presets plus on-camera .wav import up to 1 s, featuring anti-clipping DSP, 3-level volume, and mechanical shutter toggle." },
+        { cat: "Core", title: "Modular & Instant Bypass", desc: "Flash the Loader once and update via SD card; add WL.SKIP or remove the card anytime for 100% stock behavior." },
       ],
       ghTitle: "Open-Source Project · Star us on GitHub ★",
       ghSub: "If FXCore helps your photography & filmmaking, a GitHub Star helps keep updates coming",

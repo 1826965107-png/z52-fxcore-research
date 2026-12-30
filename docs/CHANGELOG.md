@@ -8,10 +8,10 @@
 
 | 项 | 值 |
 | --- | --- |
-| 日期 / 分支 | 2026-12-30 · `main` · **新增 `h265_bitrate` 视频品质 (H.265) 5 档自定义码率（复用冻结槽 77、0 新增常驻槽位、双档常驻 Loader 逐字节零漂移、仅更新 `WL.PATCH` 免重刷 `.bi`）** |
+| 日期 / 分支 | 2026-12-31 · `main` · **`v2.0.0-fxcore` 发布准备：照片/视频 LUT 流式三线性/四面体+连续 CPXS+Bayer 抖动去断层、S-Log3/Log3G10 回放元数据偏移修复、OSD 2 ms 徽标守护与离线 HTML 还原器同步（双档常驻 Loader 逐字节零漂移）** |
 | 常驻 Loader (`release` / `debug`) | FXCore / ABI v3（**本次常驻逐字节零漂移，已刷同版 `loader_id` 仅替换 `WL.PATCH` 即可**；从旧版升级须先按 [P-LDR-05](PITFALLS.md#p-ldr-05-已加载-debug-补丁时直接机内刷机卡死在-2030) 进纯原厂态重刷匹配 `eg2270_loader.bi` 并同步替换 `WL.PATCH`）：`release` **`0xa1ded303`**（80 / 128 槽，167+9 点，cave `38,308 / 180,224 B`，`Z5_2_0120_loader.bin.DO_NOT_FLASH` `VERIFIED`）；`debug` **`0x9ecb479b`**（86 / 128 槽，179+9 点，cave `38,900 / 180,224 B`，`Z5_2_0120_loader.bin.DO_NOT_FLASH` `VERIFIED`）。`WL.SKIP` 不可撤销常驻刷写。 |
-| 动态补丁 (`debug full` / `release full`) | `debug full`（14 模块，含 `ptp_debug`, `observer`）：`755,512 B`（`code = 755,448 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0xd42de2a8`，`primary = 23,552 / 44,800 B, ext = 103,424 / 114,688 B, patch_ext = 359,808 / 1,572,864 B` + 2,048 KiB 共享暂存池）；`release full`（12 动态模块）：`681,032 B`（`code = 680,968 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0x6c304597`，`primary = 23,552 / 44,800 B, ext = 0 B`）。 |
-| 验证 | **宿主**：`selftest.py` 275 项全量通过（36 模块，含 `test_h265_bitrate` 缩放/护栏/槽 77 共存/Pure-RO/符号卫生、`face[2]` 缺字校验与 `check_docs` 0 问题）。**QEMU**：无头 QEMU 中英文验证 `视频品质 (H.265)` / `Video quality (H.265)` 5 格原生 OpenVG 指示条浏览/编辑态、暂存提交与父菜单短标回显。**实机（`debug` 档 `0x9ecb479b`）**：10-bit 4K30p 16:9 & 3:2 OpenGate（`100%/60%/45%/20%`）与 DX 4K60p `45%` 实录码率、长 GOP（15/30）、HEVC Level 自动降级（5.2→5.1）及冷启双副本 `CFG0/1.BIN` 自动恢复已实机确认，全程 `Blackbox = 0`；5 格指示条统一话术 UI 与 DX 4K60p `60%` 保护计时待实机复核。 |
+| 动态补丁 (`debug full` / `release full`) | `debug full`（14 模块，含 `ptp_debug`, `observer`）：`759,912 B`（`code = 759,848 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0x63c686d8`，`primary = 23,552 / 44,800 B, ext = 103,424 / 114,688 B, patch_ext = 359,808 / 1,572,864 B` + 2,048 KiB 共享暂存池）；`release full`（12 动态模块）：`685,624 B`（`code = 685,560 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0xd6f36fc4`，`primary = 23,552 / 44,800 B, ext = 0 B`）。 |
+| 验证 | **宿主**：`selftest.py` 278 项全量通过（36 模块，含照片/视频 LUT 去断层、S-Log3/Log3G10 回放偏移、离线 HTML 还原器与 `check_docs` 0 问题）；双档 `.fxpatch` 经 `z52_patcher.py` 逐字节还原校验通过。**QEMU**：无头 QEMU 中英文验证 FXCore UI v4、`h265_bitrate` 5 格指示条、`pcnnp_af` 闭门读写回滚与 `debug` 档 USB/IP 调试。**实机**：`release`/`debug` 核心功能全链已实机确认，全程 `Blackbox = 0`。 |
 
 ### 2026-12-30 新增视频品质 (H.265) 自定义码率（0 新增常驻槽位，免重刷 `.bi`）
 
