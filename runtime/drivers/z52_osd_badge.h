@@ -71,10 +71,23 @@ typedef struct z52_osd_badge_draw {
     void                    *extra_user; /* Opaque context forwarded to extra_draw */
 } z52_osd_badge_draw_t;
 
+/* Live refresh callback invoked by the shared 2 ms OSD badge keeper task. */
+typedef void (*z52_osd_badge_refresh_fn_t)(void *ctx);
+
 /* Synchronize badge on the currently active OSD plane (non-blocking, collision-safe). */
 void z52_osd_badge_sync(
     volatile z52_osd_badge_state_t *state,
     const z52_osd_badge_spec_t     *spec,
     const z52_osd_badge_draw_t     *draw);
+
+/* Register (or deactivate) a LiveView badge slot with the shared Layer-2 2 ms RTOS
+ * badge keeper task (prio 179 on CPU2, spawned lazily on first active slot). Keeps
+ * all active left-column badges flicker-free even during low-fps dark LiveView or
+ * concurrent Wave5 encoding. */
+void z52_osd_badge_keep(
+    z52_osd_badge_slot_t       slot,
+    z52_osd_badge_refresh_fn_t refresh_fn,
+    void                      *ctx,
+    int                        active);
 
 #endif /* Z52_OSD_BADGE_H */

@@ -335,8 +335,6 @@ submit:
         return 0; /* slot 17 after releases busy, including errors */
     }
     z52_lv_pipe_release_borrow();
-    /* On lever changes LV submissions can resume before periodic ticks. */
-    if (task_submit) fx_update_badge(st);
     return 0;
 }
 
@@ -345,15 +343,7 @@ void z52_photo_fx_lv_submit_before(uint64_t *regs) {
         return;
     }
     volatile z52_photo_fx_state_t *st = z52_photo_fx_state();
-    if (st->magic != Z52_PHOTO_FX_MAGIC || !z52_feature_enabled(Z52_FEAT_PHOTO_FX)) {
-        return;
-    }
-    if (st->mist_mode == Z52_PHOTO_FX_MIST_OFF && st->grain_mode == Z52_PHOTO_FX_GRAIN_OFF) {
-        return;
-    }
-    if (z52_cam_is_hsfc_active()) {
-        fx_lv_reset_pair_state(st);
-        z52_lv_pipe_note_bypass(Z52_LV_OWNER_PHOTO_FX, Z52_LV_BYPASS_HSFC_PRECAP);
+    if (st->magic != Z52_PHOTO_FX_MAGIC) {
         return;
     }
 
@@ -363,6 +353,22 @@ void z52_photo_fx_lv_submit_before(uint64_t *regs) {
     }
     /* Only cmd_type == 0 is LiveView Direct Input (never touch OSD/graphics commands 1..4) */
     if (*(volatile const uint32_t *)(uintptr_t)req != 0u) {
+        return;
+    }
+
+    /* Sync Slot-0 badge BEFORE the 2-4 ms Mist/Grain NEON pass (and on HSFC+/bypass
+     * transitions) to minimize post-flip scanout latency; ~3-cycle no-op when OFF. */
+    fx_update_badge(st);
+
+    if (!z52_feature_enabled(Z52_FEAT_PHOTO_FX)) {
+        return;
+    }
+    if (st->mist_mode == Z52_PHOTO_FX_MIST_OFF && st->grain_mode == Z52_PHOTO_FX_GRAIN_OFF) {
+        return;
+    }
+    if (z52_cam_is_hsfc_active()) {
+        fx_lv_reset_pair_state(st);
+        z52_lv_pipe_note_bypass(Z52_LV_OWNER_PHOTO_FX, Z52_LV_BYPASS_HSFC_PRECAP);
         return;
     }
 
@@ -412,12 +418,18 @@ static void fx_draw_plus(
     z52_osd_fill_box(s, x + 32u, y + 10u, 2u, 10u, fg, fg);
 }
 
+static void fx_badge_keeper_cb(void *ctx) {
+    fx_update_badge((volatile z52_photo_fx_state_t *)ctx);
+}
+
 static void fx_update_badge(volatile z52_photo_fx_state_t *st) {
     uint8_t badge = 0u;
-    if ((st->mist_mode || st->grain_mode) && z52_feature_enabled(Z52_FEAT_PHOTO_FX) &&
+    int enabled_fx = ((st->mist_mode || st->grain_mode) && z52_feature_enabled(Z52_FEAT_PHOTO_FX)) ? 1 : 0;
+    if (enabled_fx &&
         !z52_cam_is_hsfc_active() &&
         z52_cam_is_photo_mode() &&
         z52_cam_is_lv_visible() &&
+        !z52_cam_is_playback_active() &&
         !z52_lv_pipe_fc_active()) {
         badge = (uint8_t)((st->mist_mode ? 1u : 0u) | (st->grain_mode ? 2u : 0u));
     }
@@ -436,6 +448,8 @@ static void fx_update_badge(volatile z52_photo_fx_state_t *st) {
         .extra_user = (void *)0,
     };
     z52_osd_badge_sync(&st->badge, &k_fx_badge_spec, &draw);
+    int keep = (enabled_fx || st->badge.planes[0] || st->badge.planes[1] || st->badge.planes[2]) ? 1 : 0;
+    z52_osd_badge_keep(Z52_OSD_BADGE_SLOT_0, fx_badge_keeper_cb, (void *)st, keep);
 }
 
 static uint64_t fx_resolve_jpeg_mmio(const uint64_t *regs) {

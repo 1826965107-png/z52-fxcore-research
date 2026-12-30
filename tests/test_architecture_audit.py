@@ -669,6 +669,7 @@ class TestModuleIsolationAndPresets(unittest.TestCase):
             cases: tuple[tuple[str, Path | str, list[Path]], ...] = (
                 ("z52_lv_pipe.c", ROOT / "runtime" / "drivers" / "z52_lv_pipe.c", []),
                 ("z52_mp_disp.c", ROOT / "runtime" / "drivers" / "z52_mp_disp.c", []),
+                ("z52_osd_badge.c", ROOT / "runtime" / "drivers" / "z52_osd_badge.c", []),
                 (
                     "nraw_opengate.h",
                     '#include "nraw_opengate.h"\nvoid z52_probe_og(void) { (void)z52_nraw_og_state(); }\n',

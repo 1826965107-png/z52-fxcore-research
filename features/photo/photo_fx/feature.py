@@ -68,12 +68,12 @@ class PhotoFxFeature(Feature):
     requires = ("gate",)
     c_sources = (
         ROOT / "runtime" / "drivers" / "z52_osd.c",
-        ROOT / "runtime" / "drivers" / "z52_osd_badge.c",
         FEAT_DIR / "photo_fx.c",
         FEAT_DIR / "photo_fx_kernel.c",
     )
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_photo_fx_tick"
+    uses_osd_badge = True
     ram_bytes = 256
     extra_ram_slots = (
         ("photo_fx_scratch", 12288, 64, "patch_ext"),

@@ -64,7 +64,11 @@ class TestLivePhotoFeature(unittest.TestCase):
             gen_dir = prepare_target_gen_dir(Path(td))
             write_mock_ram_slots(
                 gen_dir,
-                {"gate": (0x0A165F0100, 0x640), "live_photo": (0x0A16CD1380, LivePhotoFeature.ram_bytes)},
+                {
+                    "gate": (0x0A165F0100, 0x640),
+                    "live_photo": (0x0A16CD1380, LivePhotoFeature.ram_bytes),
+                    "osd_badge": (0x0A16C80000, 2560),
+                },
             )
             (gen_dir / "z52_settings_gen.h").write_text(
                 "#ifndef Z52_SETTINGS_GEN_H\n#define Z52_SETTINGS_GEN_H\n"
@@ -827,6 +831,7 @@ int main(void) {
 static uint32_t g_shoot_mode = 0u;
 static uint32_t g_disp_state = 0u;
 static uint32_t g_pb_active  = 0u;
+static uint32_t g_imb_layout = 4u;
 static uint64_t g_now_us     = 100000ULL;
 static uint32_t g_drv_dim    = (240u << 16) | 320u;
 static uint16_t g_drv_ystr   = 320u;
@@ -850,15 +855,17 @@ static uint8_t  g_lp_ram[32768] __attribute__((aligned(64)));
 #undef FW_DISP_DRV_CROP_X1_VA
 #undef FW_DISP_DRV_CROP_Y1_VA
 #undef FW_LV_QUEUE_VA
+#undef FW_STILL_IMB_LAYOUT_SEL_VA
 
-#define Z52_STATE_RAM_VA          ((uint64_t)(uintptr_t)g_gate_ram)
-#define Z52_RAM_GATE_VA           ((uint64_t)(uintptr_t)(g_gate_ram + 0x100))
-#define Z52_RAM_GATE_SIZE         1600u
-#define Z52_RAM_LIVE_PHOTO_VA     ((uint64_t)(uintptr_t)g_lp_ram)
-#define Z52_RAM_LIVE_PHOTO_SIZE   sizeof(g_lp_ram)
-#define FW_SHOOT_MODE_VA          ((uint64_t)(uintptr_t)&g_shoot_mode)
-#define FW_DISP_VA_STATE_VA       ((uint64_t)(uintptr_t)&g_disp_state)
-#define Z52_CAM_STATE_TEST_PB_VA  ((uint64_t)(uintptr_t)&g_pb_active)
+#define Z52_STATE_RAM_VA           ((uint64_t)(uintptr_t)g_gate_ram)
+#define Z52_RAM_GATE_VA            ((uint64_t)(uintptr_t)(g_gate_ram + 0x100))
+#define Z52_RAM_GATE_SIZE          1600u
+#define Z52_RAM_LIVE_PHOTO_VA      ((uint64_t)(uintptr_t)g_lp_ram)
+#define Z52_RAM_LIVE_PHOTO_SIZE    sizeof(g_lp_ram)
+#define FW_SHOOT_MODE_VA           ((uint64_t)(uintptr_t)&g_shoot_mode)
+#define FW_DISP_VA_STATE_VA        ((uint64_t)(uintptr_t)&g_disp_state)
+#define Z52_CAM_STATE_TEST_PB_VA   ((uint64_t)(uintptr_t)&g_pb_active)
+#define FW_STILL_IMB_LAYOUT_SEL_VA ((uint64_t)(uintptr_t)&g_imb_layout)
 #define FW_DISP_DRV_DIM_VA        ((uint64_t)(uintptr_t)&g_drv_dim)
 #define FW_DISP_DRV_Y_STRIDE_VA   ((uint64_t)(uintptr_t)&g_drv_ystr)
 #define FW_DISP_DRV_UV_STRIDE_VA  ((uint64_t)(uintptr_t)&g_drv_uvstr)
@@ -893,8 +900,17 @@ void z52_lp_preempt_all(z52_live_photo_state_t *st) { (void)st; }
 void z52_lp_preempt_with_cooldown(z52_live_photo_state_t *st, uint64_t c) { (void)st; (void)c; }
 int z52_lp_pb_is_in_playback_or_mp(void) { return 0; }
 int z52_feature_enabled(uint32_t f) { (void)f; return 1; }
+static uint32_t g_badge_sync_calls = 0u;
+static uint8_t  g_badge_last_tag   = 0u;
+static int      g_badge_keep_active = 0;
 void z52_osd_badge_sync(volatile z52_osd_badge_state_t *st, const z52_osd_badge_spec_t *sp, const z52_osd_badge_draw_t *dr) {
-    (void)st; (void)sp; (void)dr;
+    (void)st; (void)sp;
+    g_badge_sync_calls++;
+    if (dr) g_badge_last_tag = dr->tag_id;
+}
+void z52_osd_badge_keep(z52_osd_badge_slot_t slot, z52_osd_badge_refresh_fn_t fn, void *ctx, int active) {
+    (void)slot; (void)fn; (void)ctx;
+    g_badge_keep_active = active;
 }
 
 static void set_retained_node(uint64_t y, uint64_t uv, uint32_t fmt, int busy_a58) {
@@ -1024,6 +1040,32 @@ int main(void) {
     z52_live_photo_lv_submit_before(regs);
     assert(st->lv_prev_y == 0ULL);
     assert(st->lv_warmup_skip == 2u);
+    assert(g_badge_last_tag == 0u);
+
+    /* 10. LIVE badge syncs on EVERY Slot 53 cmd_type==0 frame (even when 30fps-throttled)
+     *     and tracks white (tag=1), yellow capture/mux (tag=2), and HSFC+/OFF hide (tag=0). */
+    assert(g_badge_sync_calls >= 8u);
+    g_disp_state = 1u;
+    g_pb_active  = 0u;
+    g_imb_layout = 4u;
+    st->capture_state = Z52_LIVE_CAP_IDLE;
+    st->mux_state     = Z52_LIVE_MUX_IDLE;
+    uint32_t bc0 = g_badge_sync_calls;
+    z52_live_photo_lv_submit_before(regs);
+    assert(g_badge_sync_calls == bc0 + 1u && g_badge_last_tag == 1u);
+
+    st->capture_state = Z52_LIVE_CAP_POST;
+    z52_live_photo_lv_submit_before(regs);
+    assert(g_badge_sync_calls == bc0 + 2u && g_badge_last_tag == 2u);
+
+    g_imb_layout = 1u; /* HSFC+ hides LIVE badge immediately */
+    z52_live_photo_lv_submit_before(regs);
+    assert(g_badge_sync_calls == bc0 + 3u && g_badge_last_tag == 0u);
+    assert(g_badge_keep_active == 1);
+
+    st->mode = Z52_LIVE_MODE_OFF;
+    z52_live_photo_lv_submit_before(regs);
+    assert(g_badge_keep_active == 0);
 
     printf("LIVE_PHOTO_RETAINED_TAP_OK\n");
     return 0;

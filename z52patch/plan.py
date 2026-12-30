@@ -60,6 +60,8 @@ W5_DEC_CB_RAM_BYTES = 64
 W5_DEC_CB_RAM_ALIGN = 64
 MP_DISP_RAM_BYTES = 64
 MP_DISP_RAM_ALIGN = 64
+OSD_BADGE_RAM_BYTES = 2560
+OSD_BADGE_RAM_ALIGN = 64
 FILE_BROWSE_RAM_BYTES = 256
 FILE_BROWSE_RAM_ALIGN = 64
 ASSET_SVC_RAM_BYTES = 2048
@@ -772,6 +774,7 @@ def _stage_allocate_resources(
     has_card_settings: bool,
     has_w5_dec_cb: bool = False,
     has_mp_disp: bool = False,
+    has_osd_badge: bool = False,
 ) -> tuple[
     list[PlannedRamSlot],
     tuple[int, int, int],
@@ -923,6 +926,13 @@ def _stage_allocate_resources(
         _reserve_ram("w5_dec_cb", W5_DEC_CB_RAM_BYTES, W5_DEC_CB_RAM_ALIGN)
     if has_mp_disp:
         _reserve_ram("mp_disp", MP_DISP_RAM_BYTES, MP_DISP_RAM_ALIGN)
+    if has_osd_badge:
+        _reserve_ram(
+            "osd_badge",
+            OSD_BADGE_RAM_BYTES,
+            OSD_BADGE_RAM_ALIGN,
+            arena="patch_ext" if allow_patch_ext else "auto",
+        )
     if has_file_browse:
         _reserve_ram("file_browse", FILE_BROWSE_RAM_BYTES, FILE_BROWSE_RAM_ALIGN)
     if has_asset_svc:
@@ -1060,6 +1070,7 @@ def _stage_collect_sources(
     has_card_settings: bool,
     has_w5_dec_cb: bool = False,
     has_mp_disp: bool = False,
+    has_osd_badge: bool = False,
     has_file_browse: bool = False,
     has_asset_svc: bool = False,
 ) -> tuple[list[PlannedSource], list[Path]]:
@@ -1132,6 +1143,12 @@ def _stage_collect_sources(
                 RUNTIME_DRIVERS_DIR / "z52_mp_disp.c",
                 "mp_disp",
                 "Linked into WL.PATCH for shared MoviePlay LCD 3:2 display rect arbitrator",
+            )
+        if has_osd_badge:
+            _add_linked(
+                RUNTIME_DRIVERS_DIR / "z52_osd_badge.c",
+                "osd_badge",
+                "Linked into WL.PATCH for shared LiveView OSD badge engine & 2ms keeper",
             )
         if has_settings:
             _add_linked(
@@ -1224,6 +1241,12 @@ def _stage_collect_sources(
                 RUNTIME_DRIVERS_DIR / "z52_mp_disp.c",
                 "mp_disp",
                 "Linked into static image for shared MoviePlay LCD 3:2 display rect arbitrator",
+            )
+        if has_osd_badge:
+            _add_linked(
+                RUNTIME_DRIVERS_DIR / "z52_osd_badge.c",
+                "osd_badge",
+                "Linked into static image for shared LiveView OSD badge engine & 2ms keeper",
             )
         if has_settings:
             _add_linked(
@@ -1326,6 +1349,7 @@ def plan_build(
     has_card_settings = any(r.spec.storage == "card" for r in resolved_settings)
     has_w5_dec_cb = any(getattr(f, "uses_w5_dec_cb", False) for f in active_for_hooks_png)
     has_mp_disp = any(getattr(f, "uses_mp_disp", False) for f in active_for_hooks_png)
+    has_osd_badge = any(getattr(f, "uses_osd_badge", False) for f in active_for_hooks_png)
     (
         ram_slots_ordered,
         (ram_pri, ram_ext, ram_pext),
@@ -1345,6 +1369,7 @@ def plan_build(
         has_card_settings=has_card_settings,
         has_w5_dec_cb=has_w5_dec_cb,
         has_mp_disp=has_mp_disp,
+        has_osd_badge=has_osd_badge,
     )
     has_file_browse = any(slot.owner == "file_browse" for slot in ram_slots_ordered)
     has_asset_svc = any(slot.owner == "asset_svc" for slot in ram_slots_ordered)
@@ -1358,6 +1383,7 @@ def plan_build(
         has_card_settings=has_card_settings,
         has_w5_dec_cb=has_w5_dec_cb,
         has_mp_disp=has_mp_disp,
+        has_osd_badge=has_osd_badge,
         has_file_browse=has_file_browse,
         has_asset_svc=has_asset_svc,
     )

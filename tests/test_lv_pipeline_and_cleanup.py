@@ -568,6 +568,7 @@ int main(void) {
                 "gate": (0x0A165F0100, 0x640),
                 "w5_dec_cb": (0x0A165F0800, 0x40),
                 "mp_disp": (0x0A165F0840, 0x40),
+                "osd_badge": (0x0A16C80000, 2560),
             },
         )
 

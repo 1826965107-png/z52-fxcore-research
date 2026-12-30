@@ -59,7 +59,6 @@ class LivePhotoFeature(Feature):
     requires = ("gate",)
     c_sources = (
         ROOT / "runtime" / "drivers" / "z52_osd.c",
-        ROOT / "runtime" / "drivers" / "z52_osd_badge.c",
         ROOT / "runtime" / "drivers" / "z52_wave5.c",
         ROOT / "runtime" / "drivers" / "z52_audio_rec.c",
         ROOT / "runtime" / "codecs" / "z52_aac_enc.c",
@@ -78,6 +77,7 @@ class LivePhotoFeature(Feature):
     tick_fn = "z52_live_photo_tick"
     uses_w5_dec_cb = True
     uses_mp_disp = True
+    uses_osd_badge = True
     ram_bytes = 24576
     ram_align = 64
     ram_arena = "patch_ext"

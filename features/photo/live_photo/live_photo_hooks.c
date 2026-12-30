@@ -158,6 +158,16 @@ static inline void lp_lv_reset_prev(z52_live_photo_state_t *st) {
 void z52_live_photo_lv_submit_before(uint64_t *regs) {
     if (!regs || !regs[0]) return;
     z52_live_photo_state_t *st = z52_lp_init_if_needed();
+
+    uint64_t req = regs[0];
+    if ((req & 3ULL) != 0ULL || z52_mem_to_pa(req, 0x130ULL) == 0ULL) return;
+    /* Only cmd_type == 0 is LiveView Direct Input */
+    if (*(const volatile uint32_t *)(uintptr_t)req != 0u) return;
+
+    /* Sync LIVE badge on every LiveView frame BEFORE the 30 fps throttle & 1.5 MiB NEON
+     * copy (matching photo_fx) so it never starves behind CPU2 cap_task or loader_worker. */
+    z52_lp_update_badge(st);
+
     if (!__atomic_load_n(&st->active, __ATOMIC_ACQUIRE) || st->mode == Z52_LIVE_MODE_OFF) {
         lp_lv_reset_prev(st);
         return;
@@ -167,11 +177,6 @@ void z52_live_photo_lv_submit_before(uint64_t *regs) {
         st->lv_warmup_skip = 2u;
         return;
     }
-
-    uint64_t req = regs[0];
-    if ((req & 3ULL) != 0ULL || z52_mem_to_pa(req, 0x130ULL) == 0ULL) return;
-    /* Only cmd_type == 0 is LiveView Direct Input */
-    if (*(const volatile uint32_t *)(uintptr_t)req != 0u) return;
 
     z52_lv_geom_t g;
     z52_lv_read_drv_geom(req, &g);
@@ -349,17 +354,22 @@ void z52_live_photo_lv_submit_before(uint64_t *regs) {
 }
 
 /* ---- LiveView OSD LIVE badge (Slot 1: y=168..198, alpha=228..231 via z52_osd_badge) ---- */
+static void lp_badge_keeper_cb(void *ctx) {
+    z52_lp_update_badge((z52_live_photo_state_t *)ctx);
+}
+
 void z52_lp_update_badge(z52_live_photo_state_t *st) {
     if (!z52_cam_is_lv_visible()) {
         st->lv_warmup_skip = 2u;
     }
     uint8_t badge = 0u;
-    if (st->mode != Z52_LIVE_MODE_OFF &&
-        st->active &&
+    int enabled_lp = (st->mode != Z52_LIVE_MODE_OFF && z52_feature_enabled(Z52_FEAT_LIVE_PHOTO)) ? 1 : 0;
+    if (enabled_lp &&
+        __atomic_load_n(&st->active, __ATOMIC_ACQUIRE) &&
         !__atomic_load_n(&st->release_req, __ATOMIC_ACQUIRE) &&
-        z52_feature_enabled(Z52_FEAT_LIVE_PHOTO) &&
         z52_cam_is_photo_mode() &&
         z52_cam_is_lv_visible() &&
+        !z52_cam_is_playback_active() &&
         !z52_lp_pb_is_in_playback_or_mp() &&
         !z52_cam_is_hsfc_active()) {
         uint32_t cstate = __atomic_load_n(&st->capture_state, __ATOMIC_ACQUIRE);
@@ -383,4 +393,6 @@ void z52_lp_update_badge(z52_live_photo_state_t *st) {
         .extra_user = (void *)0,
     };
     z52_osd_badge_sync(&st->badge, &k_lp_badge_spec, &draw);
+    int keep = (enabled_lp || st->badge.planes[0] || st->badge.planes[1] || st->badge.planes[2]) ? 1 : 0;
+    z52_osd_badge_keep(Z52_OSD_BADGE_SLOT_1, lp_badge_keeper_cb, (void *)st, keep);
 }

@@ -1,7 +1,133 @@
 #include "z52_osd_badge.h"
 #include "z52_mem.h"
 
-/* Pure-RO LiveView OSD badge engine (zero writable .data/.bss). */
+#if defined(__aarch64__) || defined(Z52_RTOS_HOST_HOOKS)
+#  include "z52_cam_state.h"
+#  include "z52_rtos.h"
+#  ifndef Z52_RAM_OSD_BADGE_VA
+#    error "Z52_RAM_OSD_BADGE_VA must be provided by generated z52_ram_slots.h"
+#  endif
+#endif
+
+/* Pure-RO LiveView OSD badge engine + shared 2 ms RTOS keeper (zero writable .data/.bss). */
+
+#if defined(__aarch64__) || defined(Z52_RTOS_HOST_HOOKS)
+
+#define Z52_OSD_BADGE_KEEPER_MAGIC   0x5A354247u /* "Z5BG" */
+#define Z52_OSD_BADGE_KEEPER_STACK   2048u
+
+typedef struct z52_osd_badge_keeper_slot {
+    z52_osd_badge_refresh_fn_t refresh_fn;
+    void                      *ctx;
+    uint32_t                   active;
+    uint32_t                   _pad0;
+} z52_osd_badge_keeper_slot_t;
+
+typedef struct z52_osd_badge_keeper {
+    uint32_t                    magic;
+    uint32_t                    _pad0;
+    z52_rtos_task_t             task;
+    z52_osd_badge_keeper_slot_t slots[Z52_OSD_BADGE_SLOT_COUNT];
+    uint8_t                     stack[Z52_OSD_BADGE_KEEPER_STACK] __attribute__((aligned(16)));
+} z52_osd_badge_keeper_t;
+
+#ifdef Z52_RAM_OSD_BADGE_SIZE
+_Static_assert(sizeof(z52_osd_badge_keeper_t) <= Z52_RAM_OSD_BADGE_SIZE,
+               "z52_osd_badge_keeper_t exceeds Z52_RAM_OSD_BADGE_SIZE");
+#endif
+
+static inline z52_osd_badge_keeper_t *badge_keeper(void) {
+    return (z52_osd_badge_keeper_t *)(uintptr_t)Z52_RAM_OSD_BADGE_VA;
+}
+
+static void badge_keeper_entry(uintptr_t exinf) {
+    z52_osd_badge_keeper_t *k = (z52_osd_badge_keeper_t *)exinf;
+    for (;;) {
+        uint32_t any_active = 0u;
+        for (uint32_t i = 0u; i < (uint32_t)Z52_OSD_BADGE_SLOT_COUNT; i++) {
+            if (!__atomic_load_n(&k->slots[i].active, __ATOMIC_ACQUIRE)) {
+                continue;
+            }
+            z52_osd_badge_refresh_fn_t fn =
+                __atomic_load_n(&k->slots[i].refresh_fn, __ATOMIC_ACQUIRE);
+            void *ctx = __atomic_load_n(&k->slots[i].ctx, __ATOMIC_ACQUIRE);
+            if (fn) {
+                any_active = 1u;
+                fn(ctx);
+            }
+        }
+        /* 2 ms (500 Hz) in active LiveView beats scanline y=132 (~3.2 ms) even at
+         * 10 fps dark/lens-cap LV or during Wave5 encode; 20 ms off-LV, 50 ms idle. */
+        uint32_t sleep_ms = 50u;
+        if (any_active) {
+            sleep_ms = z52_cam_is_lv_visible() ? 2u : 20u;
+        }
+        z52_rtos_sleep_ms(sleep_ms);
+    }
+}
+
+void z52_osd_badge_keep(
+    z52_osd_badge_slot_t       slot,
+    z52_osd_badge_refresh_fn_t refresh_fn,
+    void                      *ctx,
+    int                        active) {
+    if ((uint32_t)slot >= (uint32_t)Z52_OSD_BADGE_SLOT_COUNT) {
+        return;
+    }
+    z52_osd_badge_keeper_t *k = badge_keeper();
+    if (__atomic_load_n(&k->magic, __ATOMIC_ACQUIRE) != Z52_OSD_BADGE_KEEPER_MAGIC) {
+        for (uint32_t i = 0u; i < (uint32_t)Z52_OSD_BADGE_SLOT_COUNT; i++) {
+            k->slots[i].refresh_fn = (z52_osd_badge_refresh_fn_t)0;
+            k->slots[i].ctx        = (void *)0;
+            k->slots[i].active     = 0u;
+        }
+        k->task.id    = 0;
+        k->task.state = Z52_RTOS_TASK_IDLE;
+        __atomic_store_n(&k->magic, Z52_OSD_BADGE_KEEPER_MAGIC, __ATOMIC_RELEASE);
+    }
+
+    uint32_t want = (active && refresh_fn) ? 1u : 0u;
+    if (want) {
+        if (__atomic_load_n(&k->slots[slot].ctx, __ATOMIC_RELAXED) != ctx) {
+            __atomic_store_n(&k->slots[slot].ctx, ctx, __ATOMIC_RELEASE);
+        }
+        if (__atomic_load_n(&k->slots[slot].refresh_fn, __ATOMIC_RELAXED) != refresh_fn) {
+            __atomic_store_n(&k->slots[slot].refresh_fn, refresh_fn, __ATOMIC_RELEASE);
+        }
+        if (!__atomic_load_n(&k->slots[slot].active, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&k->slots[slot].active, 1u, __ATOMIC_RELEASE);
+        }
+        if (!z52_rtos_task_is_running(&k->task)) {
+            const z52_rtos_task_cfg_t cfg = {
+                .entry       = badge_keeper_entry,
+                .ctx         = (uintptr_t)k,
+                .stack       = k->stack,
+                .stack_bytes = sizeof(k->stack),
+                .prio        = (FW_RTOS_PRIO_BG_REALTIME > 1u) ? (FW_RTOS_PRIO_BG_REALTIME - 1u) : FW_RTOS_PRIO_BG_REALTIME,
+                .cpu_hint    = FW_RTOS_CPU_WORKER,
+                .pin_cpu     = 0,
+            };
+            (void)z52_rtos_task_spawn_once(&k->task, &cfg);
+        }
+    } else if (__atomic_load_n(&k->slots[slot].active, __ATOMIC_RELAXED)) {
+        __atomic_store_n(&k->slots[slot].active, 0u, __ATOMIC_RELEASE);
+    }
+}
+
+#else
+
+void z52_osd_badge_keep(
+    z52_osd_badge_slot_t       slot,
+    z52_osd_badge_refresh_fn_t refresh_fn,
+    void                      *ctx,
+    int                        active) {
+    (void)slot;
+    (void)refresh_fn;
+    (void)ctx;
+    (void)active;
+}
+
+#endif
 
 static void badge_record_plane(volatile uintptr_t ring[3], uintptr_t plane) {
     if (!plane || ring[0] == plane) {

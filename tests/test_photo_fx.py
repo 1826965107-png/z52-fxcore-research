@@ -90,6 +90,8 @@ class TestPhotoFxPureRoAarch64(unittest.TestCase):
                 "#define Z52_RAM_PHOTO_FX_SIZE 256u\n"
                 "#define Z52_RAM_PHOTO_FX_SCRATCH_VA (Z52_STATE_RAM_VA + 0x20000ULL)\n"
                 "#define Z52_RAM_PHOTO_FX_SCRATCH_SIZE 12288u\n"
+                "#define Z52_RAM_OSD_BADGE_VA (Z52_STATE_RAM_VA + 0x24000ULL)\n"
+                "#define Z52_RAM_OSD_BADGE_SIZE 2560u\n"
                 "#endif\n",
             )
             srcs = (
@@ -170,7 +172,7 @@ class TestPhotoFxPureRoAarch64(unittest.TestCase):
             # addresses unmapped so any accidental call fails the test.
             unused = ("z52_feature_enabled", "z52_gate_arm_from_menu", "z52_osd_acquire",
                       "z52_osd_clear_rect", "z52_osd_draw_text_2x", "z52_osd_fill_box",
-                      "z52_osd_badge_sync", "fw_save_settings", "fw_language")
+                      "z52_osd_badge_sync", "z52_osd_badge_keep", "fw_save_settings", "fw_language")
             blob, symbols, _ = compile_and_link(
                 src, 0x100000, 0x180000, external_symbols=dict.fromkeys(unused, 0x800000),
                 include_dirs=[
@@ -816,9 +818,17 @@ int main(void) {
 
         g_imb_layout = 4u;
         memset(lv_buf_a, 100, sizeof(lv_buf_a));
+        memset(alpha, 0, sizeof(alpha));
         z52_photo_fx_lv_submit_before(lv_regs);
         assert(fx->lv_frames == f0 + 1u);
         assert(memcmp(lv_buf_a, lv_snap_a, sizeof(lv_buf_a)) != 0);
+        /* Slot 53 immediately repaints M+G badge without waiting for periodic_tick */
+        assert(alpha[FX_Y][FX_X] == FX_ALPHA + 3);
+        /* Entering HSFC+ immediately erases badge on Slot 53 without waiting for periodic_tick */
+        g_imb_layout = 1u;
+        z52_photo_fx_lv_submit_before(lv_regs);
+        assert(alpha[FX_Y][FX_X] == 0u);
+        g_imb_layout = 4u;
         z52_photo_fx_tick();
         assert(alpha[FX_Y][FX_X] == FX_ALPHA + 3);
 
