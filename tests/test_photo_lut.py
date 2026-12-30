@@ -322,8 +322,8 @@ static inline uint32_t z52_fs_mount_gen(char d) {
 #define Z52_LUT_IO_H
 #include <stdint.h>
 #include "fw_api.h"
-/* Full 128 KiB photo LUT pool backing (16 slots + 4K stage + 16K fit work + 2K preview + headroom) */
-extern uint8_t g_mock_photo_pool[32][4096];
+/* Full 256 KiB LUT pool backing (photo slots/stage/fit/preview + video + import work + scratch) */
+extern uint8_t g_mock_photo_pool[64][4096];
 #define Z52_LUT_POOL_VA             ((uint64_t)(uintptr_t)&g_mock_photo_pool[0][0])
 #define Z52_LUT_POOL_HOST_DYNAMIC   1
 #define Z52_LUT_PHOTO_POOL_VA       (Z52_LUT_POOL_VA + 0x00000ULL)
@@ -335,6 +335,8 @@ extern uint8_t g_mock_photo_pool[32][4096];
 #define Z52_LUT_PHOTO_PREVIEW_VA    (Z52_LUT_PHOTO_POOL_VA + 0x15000ULL)
 #define Z52_LUT_PHOTO_PREVIEW_SIZE  0x00000800u
 #define Z52_LUT_VIDEO_POOL_VA       (Z52_LUT_POOL_VA + 0x20000ULL)
+#define Z52_LUT_IMPORT_WORK_VA      (Z52_LUT_POOL_VA + 0x2E000ULL)
+#define Z52_LUT_IMPORT_WORK_SIZE    0x0000E000u
 #define Z52_LUT_SRC_NONE 0u
 #define Z52_LUT_SRC_SD_A 2u
 #define Z52_LUT_SRC_SD_B 3u
@@ -368,6 +370,7 @@ static inline void z52_lut_scratch_unlock(void) { g_mock_scratch_lock = 0u; }
 #define Z52_ZPL_GRADE_COUNT 4u
 #define Z52_ZPL_PAYLOAD_SIZE (4u * sizeof(z52_mipu_grade_t))
 #define Z52_ZPL_FILE_SIZE (Z52_ZPL_HDR_SIZE + Z52_ZPL_PAYLOAD_SIZE)
+#define Z52_CUBE_RGB17_ELEMS (17u * 17u * 17u * 3u)
 typedef struct z52_zpl_header {
     uint32_t magic; uint16_t version; uint8_t grade_count; uint8_t base_profile;
     uint32_t payload_crc32; uint16_t cube_size; uint16_t flags;
@@ -406,7 +409,7 @@ uint8_t  g_mock_ui_pool[65536] __attribute__((aligned(64)));
 uint8_t  g_mock_photo_state[1024];
 uint8_t  g_mock_isp_mipu_state[4096];
 uint8_t  g_mock_asset_svc_ram[2048];
-uint8_t  g_mock_photo_pool[32][4096];
+uint8_t  g_mock_photo_pool[64][4096];
 z52_core_ram_t g_mock_core_ram;
 int g_mock_armed = 1;
 static int g_slot1_present = 1;
@@ -1176,7 +1179,7 @@ extern uint8_t g_mock_file_browse_ram[256];
 #define Z52_MEMORY_MAP_GEN_H
 #include <stdint.h>
 extern uint8_t g_mock_ui_ram[0x4000];
-extern uint8_t g_mock_photo_pool[32][4096];
+extern uint8_t g_mock_photo_pool[64][4096];
 extern uint32_t g_mock_scratch_lock;
 extern uint8_t g_mock_qsd_staging[128];
 extern uint8_t g_mock_qsd_vfs[2112];
@@ -1425,7 +1428,7 @@ uint8_t  g_mock_isp_mipu_state[4096];
 uint8_t  g_mock_asset_svc_ram[2048];
 uint8_t  g_mock_card_cfg_ram[2048];
 uint8_t  g_mock_file_browse_ram[256];
-uint8_t  g_mock_photo_pool[32][4096];
+uint8_t  g_mock_photo_pool[64][4096];
 uint8_t  g_mock_qsd_staging[128];
 uint8_t  g_mock_qsd_vfs[2112];
 uint8_t  g_mock_loader_buf[4096];
@@ -1741,6 +1744,149 @@ int main(void) {
                 exe_name="harness_real_cfg",
             )
             self.assertIn("HOST_PHOTO_LUT_REAL_ASSET_CFG_OK", run_res.stdout)
+
+    def test_cpxs_continuous_ray_reprojected_composition(self) -> None:
+        """Verify z52_isp_mipu_compose_cpxs_continuous eliminates hue-seam jumps across
+        rotating non-identity stock_cpxs, writes identity for mono, and clamps direct lut."""
+        with tempfile.TemporaryDirectory() as td:
+            td_path = Path(td)
+            mock_inc = td_path / "mock_inc"
+            mock_inc.mkdir()
+            (mock_inc / "fw_api.h").write_text(
+                "#ifndef FW_API_H\n#define FW_API_H\n#include <stdint.h>\n#include <stddef.h>\n"
+                "extern uint32_t g_sm, g_ds, g_rec, g_be;\n"
+                "#define FW_SHOOT_MODE_VA ((uint64_t)(uintptr_t)&g_sm)\n"
+                "#define FW_DISP_VA_STATE_VA ((uint64_t)(uintptr_t)&g_ds)\n"
+                "#define FW_MOVIE_REC_STATE_VA ((uint64_t)(uintptr_t)&g_rec)\n"
+                "#define FW_STILL_BE_ACTIVE_CNT_VA ((uint64_t)(uintptr_t)&g_be)\n"
+                "#endif\n",
+                encoding="utf-8",
+            )
+            (mock_inc / "z52_ram.h").write_text(
+                "#ifndef Z52_RAM_H\n#define Z52_RAM_H\n#include <stdint.h>\n"
+                "extern uint8_t g_mipu_ram[4096];\n"
+                "#define Z52_RAM_ISP_MIPU_VA ((uint64_t)(uintptr_t)g_mipu_ram)\n"
+                "#define Z52_RAM_ISP_MIPU_SIZE 4096u\n"
+                "#endif\n",
+                encoding="utf-8",
+            )
+            (mock_inc / "z52_mem.h").write_text(
+                "#ifndef Z52_MEM_H\n#define Z52_MEM_H\n#include <stddef.h>\n#include <stdint.h>\n"
+                "static inline void z52_mem_wmb(void) {}\n"
+                "static inline void z52_mem_copy_to_vol(volatile void *d, const void *s, size_t n) {\n"
+                "    volatile uint8_t *dp = (volatile uint8_t *)d; const uint8_t *sp = (const uint8_t *)s;\n"
+                "    for (size_t i = 0; i < n; i++) dp[i] = sp[i];\n"
+                "}\n"
+                "static inline void z52_mem_copy_vol(volatile void *d, const volatile void *s, size_t n) {\n"
+                "    volatile uint8_t *dp = (volatile uint8_t *)d; const volatile uint8_t *sp = (const volatile uint8_t *)s;\n"
+                "    for (size_t i = 0; i < n; i++) dp[i] = sp[i];\n"
+                "}\n"
+                "#endif\n",
+                encoding="utf-8",
+            )
+            (mock_inc / "z52_isp_mipu_addrs.h").write_text(
+                (FW_DIR / "z52_isp_mipu_addrs.h").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            test_c = td_path / "test_cpxs.c"
+            test_c.write_text(
+                r"""
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+#include "z52_isp_mipu_internal.h"
+
+uint32_t g_sm = 0u, g_ds = 1u, g_rec = 0u, g_be = 0u;
+uint8_t  g_mipu_ram[4096];
+
+int main(void) {
+    const double pi = 3.14159265358979323846;
+    /* Build C0-continuous LUT CPXS (strong sector-dependent gain + luma shift) */
+    volatile int16_t lut[6][32];
+    double lu_node[32], lv_node[32], ly_node[32];
+    for (int i = 0; i < 32; i++) {
+        double th = i * pi / 16.0;
+        double gain = 1.0 + 0.35 * sin(2.0 * th);
+        double rot  = 0.18 * cos(th);
+        lu_node[i] = gain * cos(th + rot);
+        lv_node[i] = gain * sin(th + rot);
+        ly_node[i] = 0.25 * cos(3.0 * th);
+    }
+    double det = sin(pi / 16.0);
+    for (int i = 0; i < 32; i++) {
+        int j = (i + 1) & 31;
+        double ci = cos(i * pi / 16.0), si = sin(i * pi / 16.0);
+        double cj = cos(j * pi / 16.0), sj = sin(j * pi / 16.0);
+        lut[0][i] = (int16_t)llround(256.0 * (lu_node[i] * sj - lu_node[j] * si) / det);
+        lut[1][i] = (int16_t)llround(256.0 * (lu_node[j] * ci - lu_node[i] * cj) / det);
+        lut[2][i] = (int16_t)llround(256.0 * (lv_node[i] * sj - lv_node[j] * si) / det);
+        lut[3][i] = (int16_t)llround(256.0 * (lv_node[j] * ci - lv_node[i] * cj) / det);
+        lut[4][i] = (int16_t)llround(256.0 * (ly_node[i] * sj - ly_node[j] * si) / det);
+        lut[5][i] = (int16_t)llround(256.0 * (ly_node[j] * ci - ly_node[i] * cj) / det);
+    }
+
+    /* Non-identity rotating stock_cpxs (18 deg hue rotation + 1.1x chroma + luma tilt) */
+    volatile int16_t stk[6][32];
+    double s_rot = 18.0 * pi / 180.0;
+    for (int i = 0; i < 32; i++) {
+        stk[0][i] = (int16_t)llround(256.0 * 1.10 * cos(s_rot));
+        stk[1][i] = (int16_t)llround(-256.0 * 1.10 * sin(s_rot));
+        stk[2][i] = (int16_t)llround(256.0 * 1.10 * sin(s_rot));
+        stk[3][i] = (int16_t)llround(256.0 * 1.10 * cos(s_rot));
+        stk[4][i] = 16;
+        stk[5][i] = -12;
+    }
+
+    volatile int16_t out[6][32];
+    volatile int16_t *dst[6] = { out[0], out[1], out[2], out[3], out[4], out[5] };
+
+    /* 1. Continuous composition with non-identity rotating stock_cpxs */
+    z52_isp_mipu_compose_cpxs_continuous(lut, stk, 1, 0, dst);
+    for (int i = 0; i < 32; i++) {
+        int prev = (i - 1) & 31;
+        double u = cos(i * pi / 16.0), v = sin(i * pi / 16.0);
+        for (int ch = 0; ch < 3; ch++) {
+            double left  = ((double)out[ch * 2][prev] * u + (double)out[ch * 2 + 1][prev] * v) / 256.0;
+            double right = ((double)out[ch * 2][i]    * u + (double)out[ch * 2 + 1][i]    * v) / 256.0;
+            /* C0 continuity across every sector boundary ray (only Q8 rounding error <= 1.5/256!) */
+            assert(fabs(left - right) < 0.015);
+        }
+        for (int r = 0; r < 4; r++) assert(out[r][i] >= -1024 && out[r][i] <= 1024);
+        for (int r = 4; r < 6; r++) assert(out[r][i] >= -512  && out[r][i] <= 512);
+    }
+
+    /* 2. Mono mode -> exact identity (256, 0, 0, 256, 0, 0) */
+    z52_isp_mipu_compose_cpxs_continuous(lut, stk, 1, 1, dst);
+    for (int i = 0; i < 32; i++) {
+        assert(out[0][i] == 256 && out[1][i] == 0);
+        assert(out[2][i] == 0   && out[3][i] == 256);
+        assert(out[4][i] == 0   && out[5][i] == 0);
+    }
+
+    /* 3. !have_stk -> direct clamped LUT copy */
+    lut[0][0] = 1500; lut[4][0] = -800;
+    z52_isp_mipu_compose_cpxs_continuous(lut, stk, 0, 0, dst);
+    assert(out[0][0] == 1024 && out[4][0] == -512);
+    assert(out[0][5] == lut[0][5] && out[5][5] == lut[5][5]);
+
+    printf("CPXS_CONTINUOUS_COMPOSE_OK\n");
+    return 0;
+}
+""",
+                encoding="utf-8",
+            )
+            run = compile_and_run_host_c(
+                self,
+                [RUNTIME_DIR / "drivers" / "z52_isp_mipu.c", test_c],
+                include_dirs=[mock_inc, RUNTIME_DIR / "services", RUNTIME_DIR / "drivers"],
+                extra_flags=("-Wall", "-Wextra", "-Werror", "-lm"),
+                work_dir=td_path,
+                include_runtime=False,
+                include_fw=False,
+                exe_name="test_cpxs",
+            )
+            self.assertIn("CPXS_CONTINUOUS_COMPOSE_OK", run.stdout)
 
 
 if __name__ == "__main__":

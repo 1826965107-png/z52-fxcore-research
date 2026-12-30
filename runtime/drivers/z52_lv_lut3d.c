@@ -8,7 +8,20 @@
 /*
  * 1/4-Grid 17^3 Tetrahedral YUV->YUV 3D LUT + Full-Res 1D Y NEON Kernel
  * (Pure-RO, ZERO writable .data/.bss; called from runtime/drivers/z52_lv_pipe.c).
+ *
+ * Supports:
+ *   - Piecewise Log chroma window [32..224] (inner [80..176] step 8, outer step 24)
+ *   - Legacy Log chroma window [64..192] (100% backward compatible with older .ZVL)
+ *   - Full [0..255] chroma window
+ *   - Sub-LSB 2x2 Ordered Bayer dithering for y1d using Q4 fractions in table[0..255][3]
+ *     (automatically bypassed on legacy .ZVL where table[0..255][3] == 0)
  */
+
+enum {
+    LV_V3D_WIN_FULL       = 0,
+    LV_V3D_WIN_LOG_LEGACY = 1,
+    LV_V3D_WIN_LOG_PW     = 2
+};
 
 static inline uint8_t lv_v3d_add_sat_u8(uint8_t y, int8_t dy) {
     int32_t v = (int32_t)y + (int32_t)dy;
@@ -17,20 +30,35 @@ static inline uint8_t lv_v3d_add_sat_u8(uint8_t y, int8_t dy) {
     return (uint8_t)v;
 }
 
-/* Pure integer Q4 SWAR tetrahedral interpolation over 17^3 { dy+128, cb, cr, 0 } table.
+/* Exact piecewise Log chroma mapping [32..224] -> Q4 [0..256]:
+ *   outer [32..80)  : ((c - 32) * 171 + 128) >> 8  (exact match to ((c-32)*2+1)/3 for 0..48)
+ *   inner [80..176] : 32 + ((c - 80) << 1)
+ *   outer (176..224]: 224 + (((c - 176) * 171 + 128) >> 8) */
+static inline uint32_t lv_v3d_chroma_pw_q4(uint32_t c) {
+    if (c <= 32u)  return 0u;
+    if (c < 80u)   return ((c - 32u) * 171u + 128u) >> 8u;
+    if (c <= 176u) return 32u + ((c - 80u) << 1u);
+    if (c < 224u)  return 224u + (((c - 176u) * 171u + 128u) >> 8u);
+    return 256u;
+}
+
+/* Pure integer Q4 SWAR tetrahedral interpolation over 17^3 { dy+128, cb, cr, frac } table.
  * 4 aligned 32-bit loads + SWAR dual-lane multiply-add (computes dy+128 & cr together). */
 static inline void lv_v3d_eval_tetra(
     const uint8_t table[Z52_V3D_ENTRIES][4],
     uint32_t y_avg,
     uint32_t cb,
     uint32_t cr,
-    int log_chroma_window,
+    int win_mode,
     int8_t  *dy_out,
     uint8_t *cb_out,
     uint8_t *cr_out) {
     uint32_t y_q4 = (y_avg * 257u + 128u) >> 8u; /* [0..256] */
     uint32_t u_q4, v_q4;
-    if (log_chroma_window) {
+    if (win_mode == LV_V3D_WIN_LOG_PW) {
+        u_q4 = lv_v3d_chroma_pw_q4(cb);
+        v_q4 = lv_v3d_chroma_pw_q4(cr);
+    } else if (win_mode == LV_V3D_WIN_LOG_LEGACY) {
         uint32_t uc = (cb <= 64u) ? 0u : ((cb >= 192u) ? 128u : (cb - 64u));
         uint32_t vc = (cr <= 64u) ? 0u : ((cr >= 192u) ? 128u : (cr - 64u));
         u_q4 = uc << 1u; /* [0..256] */
@@ -104,7 +132,8 @@ static inline void lv_v3d_eval_tetra(
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
 
-/* Full-res NEON 1D luma table + 2x2-broadcast signed delta saturation add on 2 NV12 rows. */
+/* Full-res NEON 1D luma table + 2x2-broadcast signed delta saturation add on 2 NV12 rows
+ * (fast legacy path when all table[0..255][3] == 0). */
 static void lv_v3d_y_pair_neon(
     uint8_t *yr0,
     uint8_t *yr1,
@@ -196,6 +225,73 @@ static void lv_v3d_y_row_neon(
     }
 }
 
+/* 2-pass L1D-hot 32-px/iter row kernel for 2x2 Ordered Bayer sub-LSB y1d dithering.
+ * Uses pre-baked (y1d_even, y1d_odd) 256 B tables -> 0 register spills and exact 8 tbl/tbx per 32 px. */
+static __attribute__((noinline)) void lv_v3d_y_row_neon_dither(
+    uint8_t *yr,
+    uint32_t w,
+    const uint8_t *y1d_even,
+    const uint8_t *y1d_odd,
+    const int8_t *dy_buf) {
+    const uint8x16_t c64 = vdupq_n_u8(64u);
+    const int8x16_t  z0  = vdupq_n_s8(0);
+    const uint32_t x_vec_end = w & ~31u;
+
+    {
+        const uint8x16x4_t b0 = vld1q_u8_x4(y1d_even +   0u);
+        const uint8x16x4_t b1 = vld1q_u8_x4(y1d_even +  64u);
+        const uint8x16x4_t b2 = vld1q_u8_x4(y1d_even + 128u);
+        const uint8x16x4_t b3 = vld1q_u8_x4(y1d_even + 192u);
+        for (uint32_t x = 0u; x < x_vec_end; x += 32u) {
+            uint8x16x2_t px = vld2q_u8(yr + x);
+            uint8x16_t a  = px.val[0];
+            uint8x16_t ra = vqtbl4q_u8(b0, a);
+            a  = vsubq_u8(a, c64);
+            ra = vqtbx4q_u8(ra, b1, a);
+            a  = vsubq_u8(a, c64);
+            ra = vqtbx4q_u8(ra, b2, a);
+            a  = vsubq_u8(a, c64);
+            ra = vqtbx4q_u8(ra, b3, a);
+
+            int8x16_t  d16 = vld1q_s8(dy_buf + (x >> 1u));
+            uint8x16_t pos = vreinterpretq_u8_s8(vmaxq_s8(d16, z0));
+            uint8x16_t neg = vreinterpretq_u8_s8(vabsq_s8(vminq_s8(d16, z0)));
+            px.val[0] = vqsubq_u8(vqaddq_u8(ra, pos), neg);
+            vst2q_u8(yr + x, px);
+        }
+    }
+
+    {
+        const uint8x16x4_t b0 = vld1q_u8_x4(y1d_odd +   0u);
+        const uint8x16x4_t b1 = vld1q_u8_x4(y1d_odd +  64u);
+        const uint8x16x4_t b2 = vld1q_u8_x4(y1d_odd + 128u);
+        const uint8x16x4_t b3 = vld1q_u8_x4(y1d_odd + 192u);
+        for (uint32_t x = 0u; x < x_vec_end; x += 32u) {
+            uint8x16x2_t px = vld2q_u8(yr + x);
+            uint8x16_t b  = px.val[1];
+            uint8x16_t rb = vqtbl4q_u8(b0, b);
+            b  = vsubq_u8(b, c64);
+            rb = vqtbx4q_u8(rb, b1, b);
+            b  = vsubq_u8(b, c64);
+            rb = vqtbx4q_u8(rb, b2, b);
+            b  = vsubq_u8(b, c64);
+            rb = vqtbx4q_u8(rb, b3, b);
+
+            int8x16_t  d16 = vld1q_s8(dy_buf + (x >> 1u));
+            uint8x16_t pos = vreinterpretq_u8_s8(vmaxq_s8(d16, z0));
+            uint8x16_t neg = vreinterpretq_u8_s8(vabsq_s8(vminq_s8(d16, z0)));
+            px.val[1] = vqsubq_u8(vqaddq_u8(rb, pos), neg);
+            vst2q_u8(yr + x, px);
+        }
+    }
+
+    for (uint32_t x = x_vec_end; x + 1u < w; x += 2u) {
+        int8_t d = dy_buf[x >> 1u];
+        yr[x]      = lv_v3d_add_sat_u8(y1d_even[yr[x]], d);
+        yr[x + 1u] = lv_v3d_add_sat_u8(y1d_odd[yr[x + 1u]], d);
+    }
+}
+
 #endif
 
 void z52_lv_pipe_apply_video_3dlut(
@@ -204,8 +300,36 @@ void z52_lv_pipe_apply_video_3dlut(
     uint32_t ystride, uint32_t uvstride,
     int is_nv12,
     const z52_video_3dlut_t *v3d) {
-    int8_t dy_buf[1024]; /* up to w <= 2048 -> 1024 chroma pairs (1 KB stack) */
-    int log_win = (v3d->c_lo == Z52_V3D_LOG_C_LO && v3d->c_hi == Z52_V3D_LOG_C_HI);
+    int8_t  dy_buf[1024];  /* up to w <= 2048 -> 1024 chroma pairs (1 KB stack) */
+    uint8_t y1d_b[4][256]; /* 4 pre-baked 2x2 Bayer y1d tables (1 KB stack) */
+
+    int win_mode = LV_V3D_WIN_FULL;
+    if (v3d->c_lo == Z52_V3D_PW_C_LO && v3d->c_hi == Z52_V3D_PW_C_HI) {
+        win_mode = LV_V3D_WIN_LOG_PW;
+    } else if (v3d->c_lo == Z52_V3D_LOG_C_LO && v3d->c_hi == Z52_V3D_LOG_C_HI) {
+        win_mode = LV_V3D_WIN_LOG_LEGACY;
+    }
+
+    int has_dither = 0;
+    for (uint32_t i = 0u; i < 256u; i++) {
+        if ((v3d->table[i][3] & 15u) != 0u) {
+            has_dither = 1;
+            break;
+        }
+    }
+    if (has_dither) {
+        /* 2x2 Ordered Bayer thresholds {{0,2},{3,1}}*4 + 2 -> exact nearest-1/4 LSB rounding,
+         * never lifting y == 0 when frac == 0 and clamping base + 1 <= 255. */
+        static const uint8_t k_bayer2_thr[4] = { 2u, 10u, 14u, 6u };
+        for (uint32_t p = 0u; p < 4u; p++) {
+            uint8_t thr = k_bayer2_thr[p];
+            for (uint32_t i = 0u; i < 256u; i++) {
+                uint8_t base = v3d->y1d[i];
+                uint8_t frac = v3d->table[i][3] & 15u;
+                y1d_b[p][i] = (uint8_t)((frac >= thr && base < 255u) ? (base + 1u) : base);
+            }
+        }
+    }
 
     if (is_nv12) {
         for (uint32_t y = 0u; y + 1u < h; y += 2u) {
@@ -224,7 +348,7 @@ void z52_lv_pipe_apply_video_3dlut(
             int8_t  prev_dy = 0;
             uint8_t prev_cb = 128u, prev_cr = 128u;
             if (w >= 2u) {
-                lv_v3d_eval_tetra(v3d->table, yr0[0], uvr[0], uvr[1], log_win, &prev_dy, &prev_cb, &prev_cr);
+                lv_v3d_eval_tetra(v3d->table, yr0[0], uvr[0], uvr[1], win_mode, &prev_dy, &prev_cb, &prev_cr);
                 uvr[0] = prev_cb;
                 uvr[1] = prev_cr;
                 dy_buf[0] = prev_dy;
@@ -233,7 +357,7 @@ void z52_lv_pipe_apply_video_3dlut(
             for (; x + 1u < w; x += 4u) {
                 int8_t  cur_dy;
                 uint8_t cur_cb, cur_cr;
-                lv_v3d_eval_tetra(v3d->table, yr0[x], uvr[x], uvr[x + 1u], log_win, &cur_dy, &cur_cb, &cur_cr);
+                lv_v3d_eval_tetra(v3d->table, yr0[x], uvr[x], uvr[x + 1u], win_mode, &cur_dy, &cur_cb, &cur_cr);
                 uvr[x - 2u]            = (uint8_t)(((uint32_t)prev_cb + (uint32_t)cur_cb + 1u) >> 1u);
                 uvr[x - 1u]            = (uint8_t)(((uint32_t)prev_cr + (uint32_t)cur_cr + 1u) >> 1u);
                 dy_buf[(x >> 1u) - 1u] = (int8_t)(((int32_t)prev_dy + (int32_t)cur_dy) >> 1);
@@ -250,17 +374,32 @@ void z52_lv_pipe_apply_video_3dlut(
                 dy_buf[(x >> 1u) - 1u] = prev_dy;
             }
 #if defined(__aarch64__) && defined(__ARM_NEON)
-            lv_v3d_y_pair_neon(yr0, yr1, w, v3d->y1d, dy_buf);
+            if (has_dither) {
+                lv_v3d_y_row_neon_dither(yr0, w, y1d_b[0], y1d_b[1], dy_buf);
+                lv_v3d_y_row_neon_dither(yr1, w, y1d_b[2], y1d_b[3], dy_buf);
+            } else {
+                lv_v3d_y_pair_neon(yr0, yr1, w, v3d->y1d, dy_buf);
+            }
             z52_mem_dcache_clean_inv_nodsb(yr0, w);
             z52_mem_dcache_clean_inv_nodsb(yr1, w);
             z52_mem_dcache_clean_inv_nodsb(uvr, w);
 #else
-            for (uint32_t x = 0u; x + 1u < w; x += 2u) {
-                int8_t d = dy_buf[x >> 1u];
-                yr0[x]      = lv_v3d_add_sat_u8(v3d->y1d[yr0[x]], d);
-                yr0[x + 1u] = lv_v3d_add_sat_u8(v3d->y1d[yr0[x + 1u]], d);
-                yr1[x]      = lv_v3d_add_sat_u8(v3d->y1d[yr1[x]], d);
-                yr1[x + 1u] = lv_v3d_add_sat_u8(v3d->y1d[yr1[x + 1u]], d);
+            if (has_dither) {
+                for (uint32_t xi = 0u; xi + 1u < w; xi += 2u) {
+                    int8_t d = dy_buf[xi >> 1u];
+                    yr0[xi]      = lv_v3d_add_sat_u8(y1d_b[0][yr0[xi]], d);
+                    yr0[xi + 1u] = lv_v3d_add_sat_u8(y1d_b[1][yr0[xi + 1u]], d);
+                    yr1[xi]      = lv_v3d_add_sat_u8(y1d_b[2][yr1[xi]], d);
+                    yr1[xi + 1u] = lv_v3d_add_sat_u8(y1d_b[3][yr1[xi + 1u]], d);
+                }
+            } else {
+                for (uint32_t xi = 0u; xi + 1u < w; xi += 2u) {
+                    int8_t d = dy_buf[xi >> 1u];
+                    yr0[xi]      = lv_v3d_add_sat_u8(v3d->y1d[yr0[xi]], d);
+                    yr0[xi + 1u] = lv_v3d_add_sat_u8(v3d->y1d[yr0[xi + 1u]], d);
+                    yr1[xi]      = lv_v3d_add_sat_u8(v3d->y1d[yr1[xi]], d);
+                    yr1[xi + 1u] = lv_v3d_add_sat_u8(v3d->y1d[yr1[xi + 1u]], d);
+                }
             }
 #endif
         }
@@ -277,7 +416,7 @@ void z52_lv_pipe_apply_video_3dlut(
             int8_t  prev_dy = 0;
             uint8_t prev_cb = 128u, prev_cr = 128u;
             if (w >= 2u) {
-                lv_v3d_eval_tetra(v3d->table, yr[0], uvr[0], uvr[1], log_win, &prev_dy, &prev_cb, &prev_cr);
+                lv_v3d_eval_tetra(v3d->table, yr[0], uvr[0], uvr[1], win_mode, &prev_dy, &prev_cb, &prev_cr);
                 uvr[0] = prev_cb;
                 uvr[1] = prev_cr;
                 dy_buf[0] = prev_dy;
@@ -286,7 +425,7 @@ void z52_lv_pipe_apply_video_3dlut(
             for (; x + 1u < w; x += 4u) {
                 int8_t  cur_dy;
                 uint8_t cur_cb, cur_cr;
-                lv_v3d_eval_tetra(v3d->table, yr[x], uvr[x], uvr[x + 1u], log_win, &cur_dy, &cur_cb, &cur_cr);
+                lv_v3d_eval_tetra(v3d->table, yr[x], uvr[x], uvr[x + 1u], win_mode, &cur_dy, &cur_cb, &cur_cr);
                 uvr[x - 2u]            = (uint8_t)(((uint32_t)prev_cb + (uint32_t)cur_cb + 1u) >> 1u);
                 uvr[x - 1u]            = (uint8_t)(((uint32_t)prev_cr + (uint32_t)cur_cr + 1u) >> 1u);
                 dy_buf[(x >> 1u) - 1u] = (int8_t)(((int32_t)prev_dy + (int32_t)cur_dy) >> 1);
@@ -303,14 +442,30 @@ void z52_lv_pipe_apply_video_3dlut(
                 dy_buf[(x >> 1u) - 1u] = prev_dy;
             }
 #if defined(__aarch64__) && defined(__ARM_NEON)
-            lv_v3d_y_row_neon(yr, w, v3d->y1d, dy_buf);
+            if (has_dither) {
+                const uint8_t *ye = y1d_b[(y & 1u) ? 2u : 0u];
+                const uint8_t *yo = y1d_b[(y & 1u) ? 3u : 1u];
+                lv_v3d_y_row_neon_dither(yr, w, ye, yo, dy_buf);
+            } else {
+                lv_v3d_y_row_neon(yr, w, v3d->y1d, dy_buf);
+            }
             z52_mem_dcache_clean_inv_nodsb(yr, w);
             z52_mem_dcache_clean_inv_nodsb(uvr, w);
 #else
-            for (uint32_t x = 0u; x + 1u < w; x += 2u) {
-                int8_t d = dy_buf[x >> 1u];
-                yr[x]      = lv_v3d_add_sat_u8(v3d->y1d[yr[x]], d);
-                yr[x + 1u] = lv_v3d_add_sat_u8(v3d->y1d[yr[x + 1u]], d);
+            if (has_dither) {
+                const uint8_t *ye = y1d_b[(y & 1u) ? 2u : 0u];
+                const uint8_t *yo = y1d_b[(y & 1u) ? 3u : 1u];
+                for (uint32_t xi = 0u; xi + 1u < w; xi += 2u) {
+                    int8_t d = dy_buf[xi >> 1u];
+                    yr[xi]      = lv_v3d_add_sat_u8(ye[yr[xi]], d);
+                    yr[xi + 1u] = lv_v3d_add_sat_u8(yo[yr[xi + 1u]], d);
+                }
+            } else {
+                for (uint32_t xi = 0u; xi + 1u < w; xi += 2u) {
+                    int8_t d = dy_buf[xi >> 1u];
+                    yr[xi]      = lv_v3d_add_sat_u8(v3d->y1d[yr[xi]], d);
+                    yr[xi + 1u] = lv_v3d_add_sat_u8(v3d->y1d[yr[xi + 1u]], d);
+                }
             }
 #endif
         }

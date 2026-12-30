@@ -2,7 +2,18 @@
 
 /* ============================================================================
  * Video LUT: 17^3 YUV->YUV Tetrahedral 3D LUT Baker & .ZVL Library I/O
+ *   - Direct PCHIP neutral y1d in Q4 (integer in y1d[0..255], frac in table[0..255][3])
+ *   - Piecewise Log chroma window [32..224]: outer [32..80],[176..224] step 24,
+ *     inner [80..176] step 8 (preserves full inner Log resolution without outer clipping)
+ *   - Exact tetrahedral evaluation from Q15 17^3 uint16_t RGB cube
  * ============================================================================ */
+
+/* Piecewise Log chroma knots: ui=0..1 step 24, ui=2..14 step 8 (ui=8 -> 128), ui=15..16 step 24 */
+static const uint8_t k_pw_chroma_knots[Z52_V3D_GRID] = {
+    32u,  56u,
+    80u,  88u,  96u, 104u, 112u, 120u, 128u, 136u, 144u, 152u, 160u, 168u, 176u,
+    200u, 224u,
+};
 
 void z52_zvl_slot_path(uint32_t slot, char *out, uint32_t cap) {
     char num[8];
@@ -18,64 +29,72 @@ static inline uint8_t v3d_clamp_u8(int32_t v) {
     return (uint8_t)v;
 }
 
-static inline void v3d_rgb_to_yuv8(float r, float g, float b, uint8_t *y_out, uint8_t *cb_out, uint8_t *cr_out) {
-    float yf  = (0.299f * r + 0.587f * g + 0.114f * b) * 255.0f;
-    float cbf = (-0.168736f * r - 0.331264f * g + 0.5f * b) * 255.0f + 128.0f;
-    float crf = (0.5f * r - 0.418688f * g - 0.081312f * b) * 255.0f + 128.0f;
-    *y_out  = v3d_clamp_u8(cf_iround(yf));
-    *cb_out = v3d_clamp_u8(cf_iround(cbf));
-    *cr_out = v3d_clamp_u8(cf_iround(crf));
+static inline void v3d_rgb_to_yuv_f(
+    float r, float g, float b, float *yf, float *cbf, float *crf) {
+    *yf  = (0.299f * r + 0.587f * g + 0.114f * b) * 255.0f;
+    *cbf = (-0.168736f * r - 0.331264f * g + 0.5f * b) * 255.0f + 128.0f;
+    *crf = (0.5f * r - 0.418688f * g - 0.081312f * b) * 255.0f + 128.0f;
 }
 
 void z52_cube_bake_video_3dlut(
-    const uint8_t     *rgb17,
+    const uint16_t    *rgb17_u16,
+    const float        neut_raw[65][3],
+    uint32_t           neut_n,
     uint32_t           slot,
     z52_video_3dlut_t *out_v3d) {
-    if (!rgb17 || !out_v3d) return;
+    if (!rgb17_u16 || !out_v3d) return;
 
     uint8_t *raw = (uint8_t *)out_v3d;
     for (uint32_t i = 0u; i < sizeof(z52_video_3dlut_t); i++) raw[i] = 0u;
 
-    /* Log curves keep chroma compact near 128; focusing [64..192] doubles UV grid resolution. */
-    uint8_t c_lo = (uint8_t)Z52_V3D_LOG_C_LO;
-    uint8_t c_hi = (uint8_t)Z52_V3D_LOG_C_HI;
-
-    /* 1. Full-resolution neutral-axis 1D luma table (y1d[0..255]) */
+    /* 1. Full-resolution neutral-axis 1D luma table in Q4 (0..4080):
+     *    integer part in y1d[0..255], Q4 fractional nibble in table[0..255][3]. */
     for (uint32_t y = 0u; y < 256u; y++) {
         float yf = (float)y * (1.0f / 255.0f);
-        float or_, og_, ob_;
-        z52_cf_eval_rgb17(rgb17, yf, yf, yf, &or_, &og_, &ob_);
-        uint8_t oy, ocb, ocr;
-        v3d_rgb_to_yuv8(or_, og_, ob_, &oy, &ocb, &ocr);
-        out_v3d->y1d[y] = oy;
+        float or_, og_, ob_, oy, ocb, ocr;
+        if (neut_raw && neut_n >= 2u) {
+            z52_cf_pchip_neutral(neut_raw, neut_n, yf, &or_, &og_, &ob_);
+        } else {
+            z52_cf_eval_rgb17_u16(rgb17_u16, yf, yf, yf, &or_, &og_, &ob_);
+        }
+        v3d_rgb_to_yuv_f(or_, og_, ob_, &oy, &ocb, &ocr);
+        if (oy < 0.0f) oy = 0.0f;
+        if (oy > 255.0f) oy = 255.0f;
+        int32_t q4 = cf_iround(oy * 16.0f);
+        if (q4 < 0) q4 = 0;
+        if (q4 > 255 * 16) q4 = 255 * 16;
+        out_v3d->y1d[y]      = (uint8_t)(q4 >> 4);
+        out_v3d->table[y][3] = (uint8_t)(q4 & 15);
     }
 
-    /* 2. 17^3 YUV->(dY, Cb', Cr') table in BT.601 Full range (matches DISP Direct Input) */
-    float c_span = (float)(c_hi - c_lo);
+    /* 2. 17^3 YUV->(dY, Cb', Cr') table in BT.601 Full range with piecewise Log chroma knots.
+     *    dy is measured against float neutral luma at the exact node yf = yi/16 so neutral
+     *    nodes (yi, 8, 8) always carry dy == 0 and preserve the Q4 PCHIP neutral ramp cleanly. */
     uint32_t idx = 0u;
     for (uint32_t yi = 0u; yi < Z52_V3D_GRID; yi++) {
-        float y8 = (float)yi * (255.0f / 16.0f);
-        uint32_t y_ref_idx = (uint32_t)v3d_clamp_u8(cf_iround(y8));
-        int32_t y_base = (int32_t)out_v3d->y1d[y_ref_idx];
-        float yf = y8 * (1.0f / 255.0f);
+        float yf = (float)yi * (1.0f / 16.0f);
+        float nr, ng, nb, y_base_f, ncb, ncr;
+        z52_cf_eval_rgb17_u16(rgb17_u16, yf, yf, yf, &nr, &ng, &nb);
+        v3d_rgb_to_yuv_f(nr, ng, nb, &y_base_f, &ncb, &ncr);
         for (uint32_t ui = 0u; ui < Z52_V3D_GRID; ui++) {
-            float cbf = ((float)c_lo + (float)ui * (c_span / 16.0f) - 128.0f) * (1.0f / 255.0f);
+            float cbf = ((float)k_pw_chroma_knots[ui] - 128.0f) * (1.0f / 255.0f);
             for (uint32_t vi = 0u; vi < Z52_V3D_GRID; vi++) {
-                float crf = ((float)c_lo + (float)vi * (c_span / 16.0f) - 128.0f) * (1.0f / 255.0f);
+                float crf = ((float)k_pw_chroma_knots[vi] - 128.0f) * (1.0f / 255.0f);
                 float r_in = cf_clamp01(yf + 1.402f * crf);
                 float g_in = cf_clamp01(yf - 0.344136f * cbf - 0.714136f * crf);
                 float b_in = cf_clamp01(yf + 1.772f * cbf);
-                float or_, og_, ob_;
-                z52_cf_eval_rgb17(rgb17, r_in, g_in, b_in, &or_, &og_, &ob_);
-                uint8_t oy, ocb, ocr;
-                v3d_rgb_to_yuv8(or_, og_, ob_, &oy, &ocb, &ocr);
-                int32_t dy = (int32_t)oy - y_base;
+                float or_, og_, ob_, oy, ocb, ocr;
+                z52_cf_eval_rgb17_u16(rgb17_u16, r_in, g_in, b_in, &or_, &og_, &ob_);
+                v3d_rgb_to_yuv_f(or_, og_, ob_, &oy, &ocb, &ocr);
+                int32_t dy = cf_iround(oy - y_base_f);
                 if (dy < -127) dy = -127;
                 if (dy > 127)  dy = 127;
                 out_v3d->table[idx][0] = (uint8_t)(dy + 128);
-                out_v3d->table[idx][1] = ocb;
-                out_v3d->table[idx][2] = ocr;
-                out_v3d->table[idx][3] = 0u;
+                out_v3d->table[idx][1] = v3d_clamp_u8(cf_iround(ocb));
+                out_v3d->table[idx][2] = v3d_clamp_u8(cf_iround(ocr));
+                if (idx >= 256u) {
+                    out_v3d->table[idx][3] = 0u;
+                }
                 idx++;
             }
         }
@@ -83,8 +102,8 @@ void z52_cube_bake_video_3dlut(
 
     out_v3d->magic = Z52_V3D_MAGIC;
     out_v3d->grid  = (uint16_t)Z52_V3D_GRID;
-    out_v3d->c_lo  = c_lo;
-    out_v3d->c_hi  = c_hi;
+    out_v3d->c_lo  = (uint8_t)Z52_V3D_PW_C_LO;
+    out_v3d->c_hi  = (uint8_t)Z52_V3D_PW_C_HI;
     out_v3d->slot  = slot;
     out_v3d->crc32 = z52_crc32(out_v3d->y1d, sizeof(out_v3d->y1d) + sizeof(out_v3d->table));
 }
@@ -102,10 +121,10 @@ int32_t z52_zvl_build_candidate(
         return Z52_ASSET_ERR_ARG;
     }
 
-    uint8_t *rgb17 = (uint8_t *)(uintptr_t)Z52_LUT_SCRATCH_VA;
+    z52_cube_parsed_t *parsed = (z52_cube_parsed_t *)(uintptr_t)Z52_LUT_IMPORT_WORK_VA;
     char title[64];
     uint16_t cube_sz = 0u;
-    int32_t rc = z52_cf_stream_parse_cube_ref(ref, io, rgb17, title, sizeof(title), &cube_sz);
+    int32_t rc = z52_cf_stream_parse_cube_ref(ref, io, parsed, title, sizeof(title), &cube_sz);
     if (rc != Z52_ASSET_OK) {
         return rc;
     }
@@ -114,7 +133,7 @@ int32_t z52_zvl_build_candidate(
     z52_zvl_header_t  *hdr = (z52_zvl_header_t *)out_buf;
     z52_video_3dlut_t *v3d = (z52_video_3dlut_t *)(out_buf + Z52_ZVL_HDR_SIZE);
 
-    z52_cube_bake_video_3dlut(rgb17, slot, v3d);
+    z52_cube_bake_video_3dlut(parsed->rgb17, parsed->neut_raw, parsed->neut_n, slot, v3d);
 
     hdr->magic     = Z52_ZVL_MAGIC;
     hdr->version   = Z52_ZVL_VERSION;

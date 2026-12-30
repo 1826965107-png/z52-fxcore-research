@@ -10,15 +10,16 @@
  * Pure-RO In-Camera Streaming .cube Parser & OKLab Perceptual Fitters.
  *
  * - Zero heap, zero writable .data/.bss, zero libc/libm.
- * - Streams 17^3 / 33^3 / 65^3 Adobe .cube files in 4 KB chunks from SD:/IMPORT/
- *   and downsamples on-the-fly to a 17^3 RGB table (14,739 B) in Z52_LUT_SCRATCH_VA.
+ * - Streams 2^3..65^3 Adobe .cube files in 1 KB chunks from SD:/IMPORT/ with
+ *   exact streaming trilinear resampling into a Q15 17^3 uint16_t RGB table +
+ *   exact float32 neutral axis in Z52_LUT_IMPORT_WORK_VA (56 KiB).
  * - Display name = filename (generic Resolve TITLE ignored), fallback to TITLE and formats
  *   <=23 char middle-ellipsized names + <=6 char parent short badges.
  * - Video LUT (.ZVL v3, 20,036 B): 17^3 YUV->YUV tetrahedral 3D LUT baker
- *   (fixed Log [64..192] chroma window + 256 B neutral y1d) -> SD:/Z52/LIB/VIDEO/S02..S16.ZVL.
+ *   (piecewise Log [32..224] chroma window + PCHIP Q4 neutral y1d) -> SD:/Z52/LIB/VIDEO/S02..S16.ZVL.
  * - Photo LUT (.ZPL, 3,264 B): OKLab MIPU 2A fitter (4 strengths 25/50/75/100%,
- *   continuous 32-sector CPXS + M1 coordinate descent + Neutral Stage-0 base)
- *   -> SD:/Z52/LIB/PHOTO/S01.ZPL..S16.ZPL.
+ *   PCHIP monotone neutral RGB65 + continuous 32-sector CPXS + M1 coordinate descent +
+ *   Neutral Stage-0 base) -> SD:/Z52/LIB/PHOTO/S01.ZPL..S16.ZPL.
  */
 
 #define Z52_ZVL_MAGIC           0x314C565Au  /* "ZVL1" LE */
@@ -36,7 +37,7 @@
 
 #define Z52_CUBE_NAME_MAX       24u
 #define Z52_CUBE_SHORT_MAX      8u
-#define Z52_CUBE_RGB17_BYTES    14739u       /* 17 * 17 * 17 * 3 */
+#define Z52_CUBE_RGB17_ELEMS    (17u * 17u * 17u * 3u) /* 14,739 Q15 uint16_t (0..32768) */
 
 #define Z52_CUBE_OK             0
 #define Z52_CUBE_ERR_ARG       (-1)
@@ -84,8 +85,17 @@ enum {
     Z52_INPUT_LINEAR = 0, Z52_INPUT_SDR = 1, Z52_INPUT_SLOG3 = 2,
     Z52_INPUT_NLOG = 3, Z52_INPUT_LOG3G10 = 4
 };
-void z52_cube_bake_video_3dlut(const uint8_t *rgb17, uint32_t slot, z52_video_3dlut_t *out_v3d);
-void z52_cube_fit_mipu_grades(const uint8_t *rgb17, z52_mipu_grade_t out_grades[4]);
+void z52_cube_bake_video_3dlut(
+    const uint16_t    *rgb17_u16,
+    const float        neut_raw[65][3],
+    uint32_t           neut_n,
+    uint32_t           slot,
+    z52_video_3dlut_t *out_v3d);
+void z52_cube_fit_mipu_grades(
+    const uint16_t   *rgb17_u16,
+    const float       neut_raw[65][3],
+    uint32_t          neut_n,
+    z52_mipu_grade_t  out_grades[4]);
 
 /* Video LUT pure candidate builder & buffer validator (official I/O owned by z52_asset_svc) */
 int32_t z52_zvl_build_candidate(

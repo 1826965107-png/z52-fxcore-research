@@ -375,6 +375,107 @@ void z52_isp_mipu_compose_m1_cmat(
     }
 }
 
+/* Precomputed 32 boundary rays (cos(i*pi/16), sin(i*pi/16)) and sin(pi/16) for C0 CPXS composition */
+static const float k_mipu_ray_cos[FW_MIPU_S2_CPXS_SECTORS] = {
+     1.000000f,  0.980785f,  0.923880f,  0.831470f,  0.707107f,  0.555570f,  0.382683f,  0.195090f,
+     0.000000f, -0.195090f, -0.382683f, -0.555570f, -0.707107f, -0.831470f, -0.923880f, -0.980785f,
+    -1.000000f, -0.980785f, -0.923880f, -0.831470f, -0.707107f, -0.555570f, -0.382683f, -0.195090f,
+     0.000000f,  0.195090f,  0.382683f,  0.555570f,  0.707107f,  0.831470f,  0.923880f,  0.980785f,
+};
+
+static const float k_mipu_ray_sin[FW_MIPU_S2_CPXS_SECTORS] = {
+     0.000000f,  0.195090f,  0.382683f,  0.555570f,  0.707107f,  0.831470f,  0.923880f,  0.980785f,
+     1.000000f,  0.980785f,  0.923880f,  0.831470f,  0.707107f,  0.555570f,  0.382683f,  0.195090f,
+     0.000000f, -0.195090f, -0.382683f, -0.555570f, -0.707107f, -0.831470f, -0.923880f, -0.980785f,
+    -1.000000f, -0.980785f, -0.923880f, -0.831470f, -0.707107f, -0.555570f, -0.382683f, -0.195090f,
+};
+
+#define MIPU_RAY_DET 0.19509032f
+
+static inline float mipu_fabsf(float x) {
+    return (x < 0.0f) ? -x : x;
+}
+
+static inline int32_t mipu_iround(float x) {
+    return (x >= 0.0f) ? (int32_t)(x + 0.5f) : (int32_t)(x - 0.5f);
+}
+
+/* Pure-RO atan2f(y, x) returning [-pi, pi], max error < 0.0005 rad, zero libm */
+static float mipu_atan2f(float y, float x) {
+    const float k_pi  = 3.14159265f;
+    const float k_pi2 = 1.57079633f;
+    float ax = mipu_fabsf(x);
+    float ay = mipu_fabsf(y);
+    if (ax < 1e-9f && ay < 1e-9f) return 0.0f;
+    float a = (ax > ay) ? (ay / ax) : (ax / ay);
+    float s = a * a;
+    float r = ((-0.0464964749f * s + 0.15931422f) * s - 0.327622764f) * s * a + a;
+    if (ay > ax) r = k_pi2 - r;
+    if (x < 0.0f) r = k_pi - r;
+    if (y < 0.0f) r = -r;
+    return r;
+}
+
+/* C0-continuous ray-reprojected CPXS composition: evaluates M_lut(M_stock(v_i)) on
+ * each of the 32 boundary rays (using M_stock's actual output sector in M_lut) and
+ * reprojects back onto each sector's linear basis, eliminating hue-seam discontinuities. */
+void z52_isp_mipu_compose_cpxs_continuous(
+    const volatile int16_t lut[FW_MIPU_S2_CPXS_ROWS][FW_MIPU_S2_CPXS_SECTORS],
+    const volatile int16_t stk[FW_MIPU_S2_CPXS_ROWS][FW_MIPU_S2_CPXS_SECTORS],
+    int have_stk,
+    int is_mono,
+    volatile int16_t *dst[FW_MIPU_S2_CPXS_ROWS]) {
+    if (is_mono) {
+        for (uint32_t s = 0u; s < FW_MIPU_S2_CPXS_SECTORS; s++) {
+            dst[0][s] = 256; dst[1][s] = 0;
+            dst[2][s] = 0;   dst[3][s] = 256;
+            dst[4][s] = 0;   dst[5][s] = 0;
+        }
+        return;
+    }
+    if (!have_stk || !stk) {
+        for (uint32_t s = 0u; s < FW_MIPU_S2_CPXS_SECTORS; s++) {
+            dst[0][s] = (int16_t)clamp_i32((int32_t)lut[0][s], -1024, 1024);
+            dst[1][s] = (int16_t)clamp_i32((int32_t)lut[1][s], -1024, 1024);
+            dst[2][s] = (int16_t)clamp_i32((int32_t)lut[2][s], -1024, 1024);
+            dst[3][s] = (int16_t)clamp_i32((int32_t)lut[3][s], -1024, 1024);
+            dst[4][s] = (int16_t)clamp_i32((int32_t)lut[4][s], -512,  512);
+            dst[5][s] = (int16_t)clamp_i32((int32_t)lut[5][s], -512,  512);
+        }
+        return;
+    }
+
+    float p[3][FW_MIPU_S2_CPXS_SECTORS];
+    for (uint32_t i = 0u; i < FW_MIPU_S2_CPXS_SECTORS; i++) {
+        uint32_t prev = (i - 1u) & 31u;
+        float u = k_mipu_ray_cos[i];
+        float v = k_mipu_ray_sin[i];
+        float wu = 0.5f * (((float)stk[0][prev] + (float)stk[0][i]) * u +
+                           ((float)stk[1][prev] + (float)stk[1][i]) * v) * (1.0f / 256.0f);
+        float wv = 0.5f * (((float)stk[2][prev] + (float)stk[2][i]) * u +
+                           ((float)stk[3][prev] + (float)stk[3][i]) * v) * (1.0f / 256.0f);
+        float wy = 0.5f * (((float)stk[4][prev] + (float)stk[4][i]) * u +
+                           ((float)stk[5][prev] + (float)stk[5][i]) * v) * (1.0f / 256.0f);
+        float ang = mipu_atan2f(wv, wu);
+        if (ang < 0.0f) ang += 6.2831853f;
+        uint32_t s = ((uint32_t)(ang * (16.0f / 3.14159265f))) & 31u;
+        p[0][i] = ((float)lut[0][s] * wu + (float)lut[1][s] * wv) * (1.0f / 256.0f);
+        p[1][i] = ((float)lut[2][s] * wu + (float)lut[3][s] * wv) * (1.0f / 256.0f);
+        p[2][i] = wy + ((float)lut[4][s] * wu + (float)lut[5][s] * wv) * (1.0f / 256.0f);
+    }
+
+    for (uint32_t ch = 0u; ch < 3u; ch++) {
+        int32_t lim = (ch == 2u) ? 512 : 1024;
+        for (uint32_t i = 0u; i < FW_MIPU_S2_CPXS_SECTORS; i++) {
+            uint32_t j = (i + 1u) & 31u;
+            float c0 = (p[ch][i] * k_mipu_ray_sin[j] - p[ch][j] * k_mipu_ray_sin[i]) * (1.0f / MIPU_RAY_DET);
+            float c1 = (p[ch][j] * k_mipu_ray_cos[i] - p[ch][i] * k_mipu_ray_cos[j]) * (1.0f / MIPU_RAY_DET);
+            dst[ch * 2u][i]      = (int16_t)clamp_i32(mipu_iround(256.0f * c0), -lim, lim);
+            dst[ch * 2u + 1u][i] = (int16_t)clamp_i32(mipu_iround(256.0f * c1), -lim, lim);
+        }
+    }
+}
+
 static void mipu_apply_s1_pipe(uint64_t out_s1, uint32_t col_off) {
     if (!mipu_ptr_valid(out_s1, FW_MIPU_S1_MIN_BYTES)) {
         return;
@@ -487,57 +588,20 @@ static void mipu_apply_s2_pipe(
         s2_flg[k_rgb65_flg_idx[ch]] = 1u;
     }
 
-    /* 3b. Compose 32-sector CPXS HSL: M_out = M_lut * M_stock (or pure identity for mono/toned-mono
-     *     since M1 already collapsed input chroma and RGB65 carries any selenium/sepia split tint). */
+    /* 3b. Compose 32-sector CPXS HSL via C0-continuous ray-reprojected composition
+     *     (or pure identity for mono/toned-mono since M1 already collapsed input chroma). */
     int is_mono = ((grade->flags & Z52_MIPU_GRADE_MONO) != 0u);
     int have_cpxs_snap = ((pipe->snap_flags & Z52_MIPU_SNAP_CPXS) != 0u);
-    volatile int16_t *d0 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_A_OFF);
-    volatile int16_t *d1 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_B_OFF);
-    volatile int16_t *d2 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_C_OFF);
-    volatile int16_t *d3 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_D_OFF);
-    volatile int16_t *d4 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_E_OFF);
-    volatile int16_t *d5 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_F_OFF);
-
-    for (uint32_t s = 0u; s < FW_MIPU_S2_CPXS_SECTORS; s++) {
-        if (is_mono) {
-            d0[s] = 256; d1[s] = 0; d2[s] = 0; d3[s] = 256; d4[s] = 0; d5[s] = 0;
-            continue;
-        }
-        int32_t sa = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[0][s] : 256;
-        int32_t sb = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[1][s] : 0;
-        int32_t sc = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[2][s] : 0;
-        int32_t sd = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[3][s] : 256;
-        int32_t se = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[4][s] : 0;
-        int32_t sf = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[5][s] : 0;
-
-        int32_t la = (int32_t)grade->cpxs[0][s];
-        int32_t lb = (int32_t)grade->cpxs[1][s];
-        int32_t lc = (int32_t)grade->cpxs[2][s];
-        int32_t ld = (int32_t)grade->cpxs[3][s];
-        int32_t le = (int32_t)grade->cpxs[4][s];
-        int32_t lf = (int32_t)grade->cpxs[5][s];
-
-        int32_t oa = (la * sa + lb * sc);
-        int32_t ob = (la * sb + lb * sd);
-        int32_t oc = (lc * sa + ld * sc);
-        int32_t od = (lc * sb + ld * sd);
-        int32_t oe = (le * sa + lf * sc);
-        int32_t of = (le * sb + lf * sd);
-
-        oa = (oa >= 0) ? ((oa + 128) >> 8) : -((-oa + 128) >> 8);
-        ob = (ob >= 0) ? ((ob + 128) >> 8) : -((-ob + 128) >> 8);
-        oc = (oc >= 0) ? ((oc + 128) >> 8) : -((-oc + 128) >> 8);
-        od = (od >= 0) ? ((od + 128) >> 8) : -((-od + 128) >> 8);
-        oe = se + ((oe >= 0) ? ((oe + 128) >> 8) : -((-oe + 128) >> 8));
-        of = sf + ((of >= 0) ? ((of + 128) >> 8) : -((-of + 128) >> 8));
-
-        d0[s] = (int16_t)clamp_i32(oa, -1024, 1024);
-        d1[s] = (int16_t)clamp_i32(ob, -1024, 1024);
-        d2[s] = (int16_t)clamp_i32(oc, -1024, 1024);
-        d3[s] = (int16_t)clamp_i32(od, -1024, 1024);
-        d4[s] = (int16_t)clamp_i32(oe, -512,  512);
-        d5[s] = (int16_t)clamp_i32(of, -512,  512);
-    }
+    volatile int16_t *cpxs_dst[FW_MIPU_S2_CPXS_ROWS] = {
+        (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_A_OFF),
+        (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_B_OFF),
+        (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_C_OFF),
+        (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_D_OFF),
+        (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_E_OFF),
+        (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_F_OFF),
+    };
+    z52_isp_mipu_compose_cpxs_continuous(
+        grade->cpxs, pipe->stock_cpxs, have_cpxs_snap, is_mono, cpxs_dst);
     for (uint32_t r = 0u; r < FW_MIPU_S2_CPXS_ROWS; r++) {
         s2_flg[k_cpxs_flg_idx[r]] = 1u;
     }

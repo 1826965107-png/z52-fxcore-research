@@ -18,8 +18,11 @@ static float cf_atan2f(float y, float x) {
 
 
 /* ============================================================================
- * 4. Photo LUT: OKLab MIPU 2A Fitter (4 Strengths x 800 B z52_mipu_grade_t)
- *    Implements simulation-verified `oklab_compact` (within 0.01 dE00 of PC!)
+ * Photo LUT: OKLab MIPU 2A Fitter (4 Strengths x 800 B z52_mipu_grade_t)
+ *   - Direct PCHIP 12-bit neutral curve + PAV monotone projection
+ *   - 7^3 + 8 skin = 351 interior CPXS samples (inside 16 KiB fit workspace)
+ *   - 1st-order + 2nd-order cyclic smoothness + 32 Gauss-Seidel sweeps
+ *   - M1 linear negative-clipping soft penalty in OKLab coordinate descent
  * ============================================================================ */
 
 static const float k_skin_anchors[8][3] = {
@@ -69,14 +72,21 @@ static float mipu_inv_rgb65(const uint16_t tbl[65], float y) {
 static void mipu_forward_rgb(
     float r, float g, float b,
     const int16_t cmat[9], const uint16_t rgb65[3][65], const int16_t cpxs[6][32],
-    float *or_, float *og, float *ob) {
+    float *or_, float *og, float *ob, float *neg_clip_out) {
     float lr = cf_srgb_eotf(r), lg = cf_srgb_eotf(g), lb = cf_srgb_eotf(b);
-    float mr = cf_clamp01(((float)cmat[0]*lr + (float)cmat[1]*lg + (float)cmat[2]*lb) * (1.0f / 1024.0f));
-    float mg = cf_clamp01(((float)cmat[3]*lr + (float)cmat[4]*lg + (float)cmat[5]*lb) * (1.0f / 1024.0f));
-    float mb = cf_clamp01(((float)cmat[6]*lr + (float)cmat[7]*lg + (float)cmat[8]*lb) * (1.0f / 1024.0f));
-    float gr = mipu_eval_rgb65(rgb65[0], cf_srgb_oetf(mr));
-    float gg = mipu_eval_rgb65(rgb65[1], cf_srgb_oetf(mg));
-    float gb = mipu_eval_rgb65(rgb65[2], cf_srgb_oetf(mb));
+    float mr0 = ((float)cmat[0]*lr + (float)cmat[1]*lg + (float)cmat[2]*lb) * (1.0f / 1024.0f);
+    float mg0 = ((float)cmat[3]*lr + (float)cmat[4]*lg + (float)cmat[5]*lb) * (1.0f / 1024.0f);
+    float mb0 = ((float)cmat[6]*lr + (float)cmat[7]*lg + (float)cmat[8]*lb) * (1.0f / 1024.0f);
+    if (neg_clip_out) {
+        float nc = 0.0f;
+        if (mr0 < 0.0f) nc -= mr0;
+        if (mg0 < 0.0f) nc -= mg0;
+        if (mb0 < 0.0f) nc -= mb0;
+        *neg_clip_out = nc;
+    }
+    float gr = mipu_eval_rgb65(rgb65[0], cf_srgb_oetf(cf_clamp01(mr0)));
+    float gg = mipu_eval_rgb65(rgb65[1], cf_srgb_oetf(cf_clamp01(mg0)));
+    float gb = mipu_eval_rgb65(rgb65[2], cf_srgb_oetf(cf_clamp01(mb0)));
     float y, cb, cr;
     cf_rgb_to_ycbcr(gr, gg, gb, &y, &cb, &cr);
     float u = cb - 128.0f, v = cr - 128.0f;
@@ -103,9 +113,13 @@ static void mipu_fit_continuous_cpxs(
     const int16_t cm[9], const uint16_t curves[3][65],
     const mipu_sample_t *samps, uint32_t ns,
     int16_t out_cpxs[6][32]) {
+    const float lam1_uv = 1200.0f;
+    const float lam2_uv =  300.0f;
+    const float lam1_y  = 1800.0f;
+    const float lam2_y  =  400.0f;
     float diag[32], edge[32], rhs[3][32];
     for (uint32_t i = 0u; i < 32u; i++) {
-        diag[i] = 80.0f; edge[i] = 0.0f;
+        diag[i] = 120.0f; edge[i] = 0.0f;
         rhs[0][i] = 0.0f; rhs[1][i] = 0.0f; rhs[2][i] = 0.0f;
     }
     for (uint32_t k = 0u; k < ns; k++) {
@@ -140,17 +154,21 @@ static void mipu_fit_continuous_cpxs(
     }
 
     for (int ch = 0; ch < 3; ch++) {
+        float l1 = (ch == 2) ? lam1_y : lam1_uv;
+        float l2 = (ch == 2) ? lam2_y : lam2_uv;
         float nodes[32];
         for (uint32_t i = 0u; i < 32u; i++) nodes[i] = 0.0f;
-        for (int sw = 0; sw < 12; sw++) {
+        for (int sw = 0; sw < 32; sw++) {
             for (uint32_t i = 0u; i < 32u; i++) {
-                uint32_t j = (i + 1u) & 31u;
+                uint32_t j   = (i + 1u) & 31u;
                 uint32_t im1 = (i - 1u) & 31u;
                 uint32_t im2 = (i - 2u) & 31u;
                 uint32_t ip2 = (i + 2u) & 31u;
-                float smooth = 4.0f * (nodes[im1] + nodes[j]) - nodes[im2] - nodes[ip2];
-                nodes[i] = (rhs[ch][i] - edge[im1] * nodes[im1] - edge[i] * nodes[j] + 180.0f * smooth)
-                           / (diag[i] + 1080.0f);
+                float s1 = nodes[im1] + nodes[j];
+                float s2 = 4.0f * (nodes[im1] + nodes[j]) - nodes[im2] - nodes[ip2];
+                nodes[i] = (rhs[ch][i] - edge[im1] * nodes[im1] - edge[i] * nodes[j]
+                            + l1 * s1 + l2 * s2)
+                           / (diag[i] + 2.0f * l1 + 6.0f * l2);
             }
         }
         int32_t lim = (ch == 2) ? 512 : 1024;
@@ -168,6 +186,7 @@ static void mipu_fit_continuous_cpxs(
     }
 }
 
+/* Neutral precomp with exact O(65) Pool-Adjacent-Violators (PAV) monotone projection */
 static void mipu_precomp_neutral(
     const int16_t cm[9], uint16_t rgb65[3][65], const int16_t cpxs[6][32],
     const float neut[65][3]) {
@@ -175,7 +194,7 @@ static void mipu_precomp_neutral(
         for (uint32_t k = 0u; k < 65u; k++) {
             float t = (float)k * (1.0f / 64.0f);
             float hr, hg, hb;
-            mipu_forward_rgb(t, t, t, cm, rgb65, cpxs, &hr, &hg, &hb);
+            mipu_forward_rgb(t, t, t, cm, rgb65, cpxs, &hr, &hg, &hb, NULL);
             float tr[3] = { neut[k][0] - hr, neut[k][1] - hg, neut[k][2] - hb };
             for (int ch = 0; ch < 3; ch++) {
                 int32_t v = (int32_t)rgb65[ch][k] + cf_iround(0.65f * tr[ch] * 4095.0f);
@@ -184,18 +203,53 @@ static void mipu_precomp_neutral(
             }
         }
     }
+    for (int ch = 0; ch < 3; ch++) {
+        int target_mono = 1;
+        for (uint32_t k = 1u; k < 65u; k++) {
+            if (neut[k][ch] + 1e-4f < neut[k - 1u][ch]) {
+                target_mono = 0;
+                break;
+            }
+        }
+        if (!target_mono) continue;
+        float vals[65];
+        uint8_t cnt[65];
+        uint32_t sp = 0u;
+        for (uint32_t k = 0u; k < 65u; k++) {
+            vals[sp] = (float)rgb65[ch][k];
+            cnt[sp] = 1u;
+            sp++;
+            while (sp >= 2u && vals[sp - 2u] > vals[sp - 1u]) {
+                uint32_t n0 = cnt[sp - 2u], n1 = cnt[sp - 1u];
+                vals[sp - 2u] = (vals[sp - 2u] * (float)n0 + vals[sp - 1u] * (float)n1)
+                                / (float)(n0 + n1);
+                cnt[sp - 2u] = (uint8_t)(n0 + n1);
+                sp--;
+            }
+        }
+        uint32_t idx = 0u;
+        for (uint32_t b = 0u; b < sp; b++) {
+            int32_t q = cf_iround(vals[b]);
+            if (q < 0) q = 0;
+            if (q > 4095) q = 4095;
+            for (uint32_t j = 0u; j < cnt[b]; j++) rgb65[ch][idx++] = (uint16_t)q;
+        }
+    }
 }
 
-static void cf_eval_mixed(const uint8_t *rgb17, float s_mix, float r, float g, float b, float *or_, float *og, float *ob) {
+static void cf_eval_mixed_u16(
+    const uint16_t *rgb17_u16, float s_mix,
+    float r, float g, float b, float *or_, float *og, float *ob) {
     float tr, tg, tb;
-    z52_cf_eval_rgb17(rgb17, r, g, b, &tr, &tg, &tb);
+    z52_cf_eval_rgb17_u16(rgb17_u16, r, g, b, &tr, &tg, &tb);
     if (s_mix >= 0.999f) { *or_ = tr; *og = tg; *ob = tb; return; }
     *or_ = cf_clamp01(r + s_mix * (tr - r));
     *og  = cf_clamp01(g + s_mix * (tg - g));
     *ob  = cf_clamp01(b + s_mix * (tb - b));
 }
 
-static uint32_t mipu_build_eval_pts(const uint8_t *rgb17, float s_mix, mipu_eval_pt_t *epts) {
+static uint32_t mipu_build_eval_pts(
+    const uint16_t *rgb17_u16, float s_mix, mipu_eval_pt_t *epts) {
     uint32_t ne = 0u;
     uint32_t rng = 0x26011337u;
     for (uint32_t i = 0u; i < 128u; i++) {
@@ -203,7 +257,7 @@ static uint32_t mipu_build_eval_pts(const uint8_t *rgb17, float s_mix, mipu_eval
         rng = rng * 1664525u + 1013904223u; float g = (float)(rng >> 16u) * (1.0f / 65535.0f);
         rng = rng * 1664525u + 1013904223u; float b = (float)(rng >> 16u) * (1.0f / 65535.0f);
         float tr, tg, tb;
-        cf_eval_mixed(rgb17, s_mix, r, g, b, &tr, &tg, &tb);
+        cf_eval_mixed_u16(rgb17_u16, s_mix, r, g, b, &tr, &tg, &tb);
         epts[ne].r = r; epts[ne].g = g; epts[ne].b = b; epts[ne].w = 1.0f;
         epts[ne].ref_ok = cf_srgb_to_oklab(tr, tg, tb);
         ne++;
@@ -211,7 +265,7 @@ static uint32_t mipu_build_eval_pts(const uint8_t *rgb17, float s_mix, mipu_eval
     for (uint32_t sk = 0u; sk < 8u; sk++) {
         float r = k_skin_anchors[sk][0], g = k_skin_anchors[sk][1], b = k_skin_anchors[sk][2];
         float tr, tg, tb;
-        cf_eval_mixed(rgb17, s_mix, r, g, b, &tr, &tg, &tb);
+        cf_eval_mixed_u16(rgb17_u16, s_mix, r, g, b, &tr, &tg, &tb);
         epts[ne].r = r; epts[ne].g = g; epts[ne].b = b; epts[ne].w = 4.0f;
         epts[ne].ref_ok = cf_srgb_to_oklab(tr, tg, tb);
         ne++;
@@ -224,29 +278,42 @@ static float mipu_score_oklab(
     const int16_t cm[9], const uint16_t curves[3][65], const int16_t cpxs[6][32]) {
     float tot = 0.0f;
     for (uint32_t i = 0u; i < npts; i++) {
-        float gr, gg, gb;
-        mipu_forward_rgb(pts[i].r, pts[i].g, pts[i].b, cm, curves, cpxs, &gr, &gg, &gb);
-        tot += pts[i].w * cf_oklab_dist(pts[i].ref_ok, cf_srgb_to_oklab(gr, gg, gb));
+        float gr, gg, gb, nc = 0.0f;
+        mipu_forward_rgb(pts[i].r, pts[i].g, pts[i].b, cm, curves, cpxs, &gr, &gg, &gb, &nc);
+        tot += pts[i].w * (cf_oklab_dist(pts[i].ref_ok, cf_srgb_to_oklab(gr, gg, gb)) + 0.15f * nc);
     }
     return tot;
 }
 
 typedef struct {
     float          neut[65][3];
-    mipu_sample_t  interior[224];
-    mipu_eval_pt_t epts[136];
-} mipu_fit_work_t;
+    mipu_sample_t  interior[351]; /* 7^3 + 8 skin = 351 -> 9,828 B */
+    mipu_eval_pt_t epts[136];     /* 3,808 B */
+} mipu_fit_work_t;                /* Total: 14,416 B <= 16 KiB */
 
 _Static_assert(sizeof(mipu_fit_work_t) <= Z52_CUBE_FIT_WORK_SIZE,
                "mipu_fit_work_t exceeds 16 KiB fitting workspace");
 
-static void mipu_fit_one_strength(const uint8_t *rgb17, float s_mix, z52_mipu_grade_t *out_grade) {
+static void mipu_fit_one_strength(
+    const uint16_t *rgb17_u16, const float neut_raw[65][3], uint32_t neut_n,
+    float s_mix, z52_mipu_grade_t *out_grade) {
     mipu_fit_work_t *wk = (mipu_fit_work_t *)(uintptr_t)Z52_CUBE_FIT_WORK_VA;
     float (*neut)[3] = wk->neut;
     uint16_t rgb65[3][65], avg_curve[65];
     for (uint32_t k = 0u; k < 65u; k++) {
         float t = (float)k * (1.0f / 64.0f);
-        cf_eval_mixed(rgb17, s_mix, t, t, t, &neut[k][0], &neut[k][1], &neut[k][2]);
+        float tr, tg, tb;
+        if (neut_raw && neut_n >= 2u) {
+            z52_cf_pchip_neutral(neut_raw, neut_n, t, &tr, &tg, &tb);
+        } else {
+            z52_cf_eval_rgb17_u16(rgb17_u16, t, t, t, &tr, &tg, &tb);
+        }
+        if (s_mix < 0.999f) {
+            tr = cf_clamp01(t + s_mix * (tr - t));
+            tg = cf_clamp01(t + s_mix * (tg - t));
+            tb = cf_clamp01(t + s_mix * (tb - t));
+        }
+        neut[k][0] = tr; neut[k][1] = tg; neut[k][2] = tb;
         for (int ch = 0; ch < 3; ch++) {
             int32_t v = cf_iround(neut[k][ch] * 4095.0f);
             rgb65[ch][k] = (uint16_t)((v < 0) ? 0 : ((v > 4095) ? 4095 : v));
@@ -262,7 +329,7 @@ static void mipu_fit_one_strength(const uint8_t *rgb17, float s_mix, z52_mipu_gr
     float max_chr = 0.0f;
     for (int i = 0; i < 6; i++) {
         float or_, og, ob, oy, ocb, ocr, ny, ncb, ncr;
-        cf_eval_mixed(rgb17, s_mix, k_sat_probes[i][0], k_sat_probes[i][1], k_sat_probes[i][2], &or_, &og, &ob);
+        cf_eval_mixed_u16(rgb17_u16, s_mix, k_sat_probes[i][0], k_sat_probes[i][1], k_sat_probes[i][2], &or_, &og, &ob);
         cf_rgb_to_ycbcr(or_, og, ob, &oy, &ocb, &ocr);
         float nt = cf_clamp01(oy * (1.0f / 255.0f));
         cf_rgb_to_ycbcr(mipu_eval_rgb65(rgb65[0], nt), mipu_eval_rgb65(rgb65[1], nt), mipu_eval_rgb65(rgb65[2], nt),
@@ -287,7 +354,7 @@ static void mipu_fit_one_strength(const uint8_t *rgb17, float s_mix, z52_mipu_gr
 
         /* Optimize nonnegative Q10 RGB channel mixer weights (row-sum = 1024) */
         mipu_eval_pt_t *epts = wk->epts;
-        uint32_t ne = mipu_build_eval_pts(rgb17, s_mix, epts);
+        uint32_t ne = mipu_build_eval_pts(rgb17_u16, s_mix, epts);
         float best_loss = mipu_score_oklab(epts, ne, cmat, rgb65, cpxs);
         static const int16_t k_msteps[6] = { 128, 64, 32, 16, 8, 4 };
         static const uint8_t k_pairs[3][2] = { {0u, 1u}, {1u, 2u}, {0u, 2u} };
@@ -338,7 +405,7 @@ static void mipu_fit_one_strength(const uint8_t *rgb17, float s_mix, z52_mipu_gr
                 w = 2.5f;
             }
             float tr, tg, tb;
-            cf_eval_mixed(rgb17, s_mix, r, g, b, &tr, &tg, &tb);
+            cf_eval_mixed_u16(rgb17_u16, s_mix, r, g, b, &tr, &tg, &tb);
             float ty = 0.299f * tr + 0.587f * tg + 0.114f * tb;
             if (ty <= 0.03f || ty >= 0.97f) continue;
             float nt = mipu_inv_rgb65(avg_curve, ty);
@@ -378,17 +445,17 @@ static void mipu_fit_one_strength(const uint8_t *rgb17, float s_mix, z52_mipu_gr
             cmat[row * 3 + 2] = (int16_t)q[2];
         }
 
-        /* 2. Build 6^3 + 8 skin interior samples (224 samples) in Z52_CUBE_FIT_WORK_VA */
+        /* 2. Build 7^3 + 8 skin interior samples (351 samples) in Z52_CUBE_FIT_WORK_VA */
         mipu_sample_t *interior = wk->interior;
         uint32_t ni = 0u;
-        for (uint32_t ir = 0u; ir < 6u; ir++) {
-            for (uint32_t ig = 0u; ig < 6u; ig++) {
-                for (uint32_t ib = 0u; ib < 6u; ib++) {
-                    float r = ((float)ir + 0.48f) * (1.0f / 6.0f);
-                    float g = ((float)ig + 0.48f) * (1.0f / 6.0f);
-                    float b = ((float)ib + 0.48f) * (1.0f / 6.0f);
+        for (uint32_t ir = 0u; ir < 7u; ir++) {
+            for (uint32_t ig = 0u; ig < 7u; ig++) {
+                for (uint32_t ib = 0u; ib < 7u; ib++) {
+                    float r = ((float)ir + 0.45f) * (1.0f / 7.0f);
+                    float g = ((float)ig + 0.45f) * (1.0f / 7.0f);
+                    float b = ((float)ib + 0.45f) * (1.0f / 7.0f);
                     float tr, tg, tb, yt, cb, cr;
-                    cf_eval_mixed(rgb17, s_mix, r, g, b, &tr, &tg, &tb);
+                    cf_eval_mixed_u16(rgb17_u16, s_mix, r, g, b, &tr, &tg, &tb);
                     cf_rgb_to_ycbcr(tr, tg, tb, &yt, &cb, &cr);
                     mipu_sample_t *s = &interior[ni++];
                     s->r = r; s->g = g; s->b = b; s->w = 1.0f;
@@ -399,16 +466,16 @@ static void mipu_fit_one_strength(const uint8_t *rgb17, float s_mix, z52_mipu_gr
         for (uint32_t sk = 0u; sk < 8u; sk++) {
             float r = k_skin_anchors[sk][0], g = k_skin_anchors[sk][1], b = k_skin_anchors[sk][2];
             float tr, tg, tb, yt, cb, cr;
-            cf_eval_mixed(rgb17, s_mix, r, g, b, &tr, &tg, &tb);
+            cf_eval_mixed_u16(rgb17_u16, s_mix, r, g, b, &tr, &tg, &tb);
             cf_rgb_to_ycbcr(tr, tg, tb, &yt, &cb, &cr);
             mipu_sample_t *s = &interior[ni++];
-            s->r = r; s->g = g; s->b = b; s->w = 3.5f;
+            s->r = r; s->g = g; s->b = b; s->w = 4.5f;
             s->yt = yt; s->ut = cb - 128.0f; s->vt = cr - 128.0f;
         }
 
         /* 3. Build 136 OKLab evaluation points (128 LCG + 8 skin anchors) in Z52_CUBE_FIT_WORK_VA */
         mipu_eval_pt_t *epts = wk->epts;
-        uint32_t ne = mipu_build_eval_pts(rgb17, s_mix, epts);
+        uint32_t ne = mipu_build_eval_pts(rgb17_u16, s_mix, epts);
 
         /* 4. Fit continuous CPXS + neutral precomp for initial M1 */
         uint16_t best_rgb65[3][65];
@@ -497,10 +564,14 @@ static void mipu_fit_one_strength(const uint8_t *rgb17, float s_mix, z52_mipu_gr
     out_grade->flags = Z52_MIPU_GRADE_VALID | (is_mono ? Z52_MIPU_GRADE_MONO : 0u);
 }
 
-void z52_cube_fit_mipu_grades(const uint8_t *rgb17, z52_mipu_grade_t out_grades[4]) {
+void z52_cube_fit_mipu_grades(
+    const uint16_t   *rgb17_u16,
+    const float       neut_raw[65][3],
+    uint32_t          neut_n,
+    z52_mipu_grade_t  out_grades[4]) {
     static const float k_strengths[4] = { 0.25f, 0.50f, 0.75f, 1.00f };
     for (uint32_t i = 0u; i < 4u; i++) {
-        mipu_fit_one_strength(rgb17, k_strengths[i], &out_grades[i]);
+        mipu_fit_one_strength(rgb17_u16, neut_raw, neut_n, k_strengths[i], &out_grades[i]);
     }
 }
 
@@ -517,8 +588,6 @@ void z52_zpl_slot_path(uint32_t slot, char *out, uint32_t cap) {
     z52_strlcat(out, ".ZPL", cap);
 }
 
-
-
 int32_t z52_zpl_build_candidate(
     const z52_file_ref_t *ref,
     const z52_asset_io_t *io,
@@ -529,10 +598,10 @@ int32_t z52_zpl_build_candidate(
     /* Caller owns z52_lut_scratch_try_lock() for the full import+write+verify transaction. */
     if (!ref || !out_buf || out_cap < Z52_ZPL_FILE_SIZE) return Z52_ASSET_ERR_ARG;
 
-    uint8_t *rgb17 = (uint8_t *)(uintptr_t)Z52_LUT_SCRATCH_VA;
+    z52_cube_parsed_t *parsed = (z52_cube_parsed_t *)(uintptr_t)Z52_LUT_IMPORT_WORK_VA;
     char title[64];
     uint16_t cube_sz = 0u;
-    int32_t rc = z52_cf_stream_parse_cube_ref(ref, io, rgb17, title, sizeof(title), &cube_sz);
+    int32_t rc = z52_cf_stream_parse_cube_ref(ref, io, parsed, title, sizeof(title), &cube_sz);
     if (rc != Z52_ASSET_OK) {
         return rc;
     }
@@ -540,7 +609,7 @@ int32_t z52_zpl_build_candidate(
     for (uint32_t i = 0u; i < Z52_ZPL_HDR_SIZE; i++) out_buf[i] = 0u;
     z52_zpl_header_t *hdr = (z52_zpl_header_t *)out_buf;
     uint8_t *gbytes = out_buf + Z52_ZPL_HDR_SIZE;
-    z52_cube_fit_mipu_grades(rgb17, (z52_mipu_grade_t *)gbytes);
+    z52_cube_fit_mipu_grades(parsed->rgb17, parsed->neut_raw, parsed->neut_n, (z52_mipu_grade_t *)gbytes);
     hdr->magic         = Z52_ZPL_MAGIC;
     hdr->version       = Z52_ZPL_VERSION;
     hdr->grade_count   = Z52_ZPL_GRADE_COUNT;

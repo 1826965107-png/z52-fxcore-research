@@ -600,6 +600,117 @@ int main(void) {
             self.assertEqual(bank["slot_shorts"][15], "L16")
             self.assertEqual(bank["slot_crcs"][15], "0xa000000f")
 
+    @unittest.skipUnless(shutil.which("clang"), "clang required")
+    def test_video_3dlut_piecewise_chroma_bayer_dither_and_legacy_compat(self) -> None:
+        """Verify piecewise [32..224] chroma mapping, Q4 sub-LSB 2x2 Bayer dithering (NV12/NV16),
+        exact 0/255 endpoints, and 100% backward compatibility with legacy [64..192] .ZVL files."""
+        harness = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+
+#define Z52_MEM_H
+#define Z52_RAM_H
+#define Z52_GATE_H
+#define Z52_LV_PIPE_H
+#include "z52_lut_io.h"
+
+#include "z52_lv_lut3d.c"
+
+int main(void) {
+    static z52_video_3dlut_t v3d;
+    memset(&v3d, 0, sizeof(v3d));
+    v3d.magic = Z52_V3D_MAGIC;
+    v3d.grid  = Z52_V3D_GRID;
+
+    /* 1. Piecewise [32..224]: encode knot index * 15 into cb_out & cr_out
+     *    to verify exact inner [80..176] step 8 and non-clamping outer [32..80],[176..224] step 24. */
+    v3d.c_lo = Z52_V3D_PW_C_LO;
+    v3d.c_hi = Z52_V3D_PW_C_HI;
+    for (uint32_t i = 0u; i < 256u; i++) v3d.y1d[i] = (uint8_t)i;
+    for (uint32_t yi = 0u; yi < 17u; yi++) {
+        for (uint32_t ui = 0u; ui < 17u; ui++) {
+            for (uint32_t vi = 0u; vi < 17u; vi++) {
+                uint32_t idx = (yi * 17u + ui) * 17u + vi;
+                v3d.table[idx][0] = 128u; /* dy = 0 */
+                v3d.table[idx][1] = (uint8_t)(ui * 15u);
+                v3d.table[idx][2] = (uint8_t)(vi * 15u);
+            }
+        }
+    }
+    static const uint8_t k_knots[17] = {
+        32, 56, 80, 88, 96, 104, 112, 120, 128, 136, 144, 152, 160, 168, 176, 200, 224
+    };
+    for (uint32_t k = 0u; k < 17u; k++) {
+        uint8_t ybuf[4 * 2] = { 128,128,128,128, 128,128,128,128 };
+        uint8_t uvbuf[4]    = { k_knots[k], k_knots[16u - k], k_knots[k], k_knots[16u - k] };
+        z52_lv_pipe_apply_video_3dlut(ybuf, uvbuf, 4u, 2u, 4u, 4u, 1, &v3d);
+        assert(uvbuf[0] == (uint8_t)(k * 15u));
+        assert(uvbuf[1] == (uint8_t)((16u - k) * 15u));
+    }
+    /* Non-clamping outer check: mid-outer cb=44 strictly between knot 0 (0) & knot 1 (15);
+     * cr=212 strictly between knot 15 (225) & knot 16 (240). */
+    {
+        uint8_t y0[8], uv0[4] = { 44, 212, 44, 212 };
+        memset(y0, 128, sizeof(y0));
+        z52_lv_pipe_apply_video_3dlut(y0, uv0, 4u, 2u, 4u, 4u, 1, &v3d);
+        assert(uv0[0] > 0u && uv0[0] < 15u);
+        assert(uv0[1] > 225u && uv0[1] < 240u);
+    }
+
+    /* 2. Q4 sub-LSB 2x2 Ordered Bayer dithering (NV12 and NV16):
+     *    exact 0/255 endpoints and exact 2x2 spatial sums for frac=0,4,8,12,15. */
+    v3d.y1d[0]   = 0u;   v3d.table[0][3]   = 0u;
+    v3d.y1d[10]  = 100u; v3d.table[10][3]  = 4u;
+    v3d.y1d[11]  = 100u; v3d.table[11][3]  = 8u;
+    v3d.y1d[12]  = 100u; v3d.table[12][3]  = 12u;
+    v3d.y1d[13]  = 100u; v3d.table[13][3]  = 15u;
+    v3d.y1d[255] = 255u; v3d.table[255][3] = 15u;
+
+    static const struct { uint8_t yin; uint32_t want_sum4; } k_dither_cases[6] = {
+        { 0u,   0u    },
+        { 10u,  401u  },
+        { 11u,  402u  },
+        { 12u,  403u  },
+        { 13u,  404u  },
+        { 255u, 1020u },
+    };
+    for (int fmt = 0; fmt < 2; fmt++) { /* 0 = NV16, 1 = NV12 */
+        for (int ci = 0; ci < 6; ci++) {
+            uint8_t ybuf[4 * 2];
+            uint8_t uvbuf[4 * 2];
+            memset(ybuf, k_dither_cases[ci].yin, sizeof(ybuf));
+            memset(uvbuf, 128u, sizeof(uvbuf));
+            z52_lv_pipe_apply_video_3dlut(ybuf, uvbuf, 4u, 2u, 4u, 4u, fmt, &v3d);
+            uint32_t sum_blk0 = (uint32_t)ybuf[0] + ybuf[1] + ybuf[4] + ybuf[5];
+            uint32_t sum_blk1 = (uint32_t)ybuf[2] + ybuf[3] + ybuf[6] + ybuf[7];
+            assert(sum_blk0 == k_dither_cases[ci].want_sum4);
+            assert(sum_blk1 == k_dither_cases[ci].want_sum4);
+        }
+    }
+
+    /* 3. Legacy [64..192] .ZVL backward compatibility (all table[0..255][3] == 0):
+     *    zero dithering, cb<=64 clamps to u=0, cb>=192 clamps to u=16. */
+    for (uint32_t i = 0u; i < 256u; i++) v3d.table[i][3] = 0u;
+    v3d.c_lo = Z52_V3D_LOG_C_LO;
+    v3d.c_hi = Z52_V3D_LOG_C_HI;
+    {
+        uint8_t ybuf[8], uvbuf[4] = { 40u, 220u, 128u, 128u };
+        memset(ybuf, 10u, sizeof(ybuf));
+        z52_lv_pipe_apply_video_3dlut(ybuf, uvbuf, 4u, 2u, 4u, 4u, 1, &v3d);
+        for (int i = 0; i < 8; i++) assert(ybuf[i] == 100u);
+        assert(uvbuf[0] == 0u);
+        assert(uvbuf[1] == 16u * 15u);
+    }
+
+    printf("VIDEO_3DLUT_PW_DITHER_LEGACY_OK\n");
+    return 0;
+}
+"""
+        run = compile_and_run_host_c(self, harness, exe_name="test_v3d_pw")
+        self.assertIn("VIDEO_3DLUT_PW_DITHER_LEGACY_OK", run.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()

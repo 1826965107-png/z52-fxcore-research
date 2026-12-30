@@ -18,6 +18,7 @@
  *   - 0x0A165C0000..0x0A165C1FFF (8 KB)  : Reserved (former DISP bundle slots)
  *   - 0x0A165C2000..0x0A165C7FFF (24 KB) : Active Video 17^3 YUV 3D LUT (z52_video_3dlut_t, 19,972 B)
  *   - 0x0A165C8000..0x0A165CDFFF (24 KB) : .ZVL v3 import/load staging buffer (under lut_scratch_lock)
+ *   - 0x0A165CE000..0x0A165DBFFF (56 KB) : Shared .cube import work buffer (Z52_LUT_IMPORT_WORK_VA, under lut_scratch_lock)
  *   - 0x0A165DC000..0x0A165DFFFB (16380 B): Shared 17^3 RGB scratch buffer
  *   - 0x0A165F0098..0x0A165F009B (4 B)   : Atomic try-lock in z52_core_ram_t (zeroed on boot/resume)
  */
@@ -51,9 +52,20 @@ _Static_assert(
 #define Z52_LUT_VIDEO_3D_SIZE       0x00006000u  /* 24 KB */
 #define Z52_LUT_VIDEO_3D_STAGE_VA   (Z52_LUT_POOL_VA + 0x28000ULL)
 #define Z52_LUT_VIDEO_3D_STAGE_SIZE 0x00006000u  /* 24 KB */
+#define Z52_LUT_IMPORT_WORK_VA      (Z52_LUT_POOL_VA + 0x2E000ULL)
+#define Z52_LUT_IMPORT_WORK_SIZE    0x0000E000u  /* 56 KB: shared .cube parse/resample work buffer */
 
 #define Z52_LUT_SCRATCH_VA          (Z52_LUT_POOL_VA + 0x3C000ULL)
 #define Z52_LUT_SCRATCH_SIZE        0x00003FFCu  /* 16,380 B */
+
+#ifndef Z52_LUT_POOL_HOST_DYNAMIC
+_Static_assert(
+    Z52_LUT_IMPORT_WORK_VA >= Z52_LUT_VIDEO_3D_STAGE_VA + Z52_LUT_VIDEO_3D_STAGE_SIZE,
+    "Z52_LUT_IMPORT_WORK_VA overlaps video 3D LUT staging buffer");
+_Static_assert(
+    Z52_LUT_IMPORT_WORK_VA + Z52_LUT_IMPORT_WORK_SIZE <= Z52_LUT_SCRATCH_VA,
+    "Z52_LUT_IMPORT_WORK_VA overlaps shared LUT scratch buffer");
+#endif
 /* Placed in zeroed-on-boot/resume core state RAM (z52_core_ram_t.lut_scratch_lock at +0x98),
  * because Loader-mode cold boot only copies ROM up to 0x40900000 and leaves 0x0A165A0000..0x0A165DFFFF
  * uninitialized on real LPDDR4 hardware. */
@@ -87,17 +99,19 @@ static inline uint32_t z52_lut_vfs_generation(void) {
 #define Z52_V3D_ENTRIES         (17u * 17u * 17u) /* 4,913 */
 #define Z52_V3D_LOG_C_LO        64u
 #define Z52_V3D_LOG_C_HI        192u
+#define Z52_V3D_PW_C_LO         32u          /* piecewise Log chroma: outer [32..80],[176..224] step 24 */
+#define Z52_V3D_PW_C_HI         224u         /* inner [80..176] step 8 */
 
 typedef struct z52_video_3dlut {
     uint32_t magic;                       /* +0x000: Z52_V3D_MAGIC */
     uint32_t crc32;                       /* +0x004: IEEE CRC32 of y1d[256] + table[4913][4] */
     uint16_t grid;                        /* +0x008: 17 */
-    uint8_t  c_lo;                        /* +0x00A: chroma low bound (64 Log / 0 SDR) */
-    uint8_t  c_hi;                        /* +0x00B: chroma high bound (192 Log / 255 SDR) */
+    uint8_t  c_lo;                        /* +0x00A: chroma low bound (32 PW / 64 Log / 0 SDR) */
+    uint8_t  c_hi;                        /* +0x00B: chroma high bound (224 PW / 192 Log / 255 SDR) */
     uint32_t slot;                        /* +0x00C: slot number (2..16) */
     uint32_t reserved[12];                /* +0x010..+0x03F: pad to 64 B */
-    uint8_t  y1d[256];                    /* +0x040..+0x13F: neutral-axis 1D luma curve */
-    uint8_t  table[Z52_V3D_ENTRIES][4];   /* +0x140..+0x4E03: { (u8)(i8)dy, cb, cr, 0 } */
+    uint8_t  y1d[256];                    /* +0x040..+0x13F: neutral-axis 1D luma curve (integer part) */
+    uint8_t  table[Z52_V3D_ENTRIES][4];   /* +0x140..+0x4E03: { (u8)(dy+128), cb, cr, idx<256 ? y1d_frac_q4 : 0 } */
 } z52_video_3dlut_t;
 
 _Static_assert(sizeof(z52_video_3dlut_t) == 19972u, "z52_video_3dlut_t must be 19,972 B");

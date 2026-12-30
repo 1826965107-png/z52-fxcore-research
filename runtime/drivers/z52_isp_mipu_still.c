@@ -141,57 +141,20 @@ static void mipu_apply_still_s2(uint64_t out_s2, uint32_t path_bit, int force_by
         }
     }
 
-    /* 3b. Compose 32-sector CPXS HSL if enabled */
+    /* 3b. Compose 32-sector CPXS HSL via shared C0-continuous ray-reprojected helper */
     if (en_cpxs) {
         int is_mono = ((st->grade.flags & Z52_MIPU_GRADE_MONO) != 0u);
         int have_cpxs_snap = ((pipe->snap_flags & Z52_MIPU_SNAP_CPXS) != 0u);
-        volatile int16_t *d0 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_A_OFF);
-        volatile int16_t *d1 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_B_OFF);
-        volatile int16_t *d2 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_C_OFF);
-        volatile int16_t *d3 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_D_OFF);
-        volatile int16_t *d4 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_E_OFF);
-        volatile int16_t *d5 = (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_F_OFF);
-
-        for (uint32_t s = 0u; s < FW_MIPU_S2_CPXS_SECTORS; s++) {
-            if (is_mono) {
-                d0[s] = 256; d1[s] = 0; d2[s] = 0; d3[s] = 256; d4[s] = 0; d5[s] = 0;
-                continue;
-            }
-            int32_t sa = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[0][s] : 256;
-            int32_t sb = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[1][s] : 0;
-            int32_t sc = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[2][s] : 0;
-            int32_t sd = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[3][s] : 256;
-            int32_t se = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[4][s] : 0;
-            int32_t sf = have_cpxs_snap ? (int32_t)pipe->stock_cpxs[5][s] : 0;
-
-            int32_t la = (int32_t)st->grade.cpxs[0][s];
-            int32_t lb = (int32_t)st->grade.cpxs[1][s];
-            int32_t lc = (int32_t)st->grade.cpxs[2][s];
-            int32_t ld = (int32_t)st->grade.cpxs[3][s];
-            int32_t le = (int32_t)st->grade.cpxs[4][s];
-            int32_t lf = (int32_t)st->grade.cpxs[5][s];
-
-            int32_t oa = (la * sa + lb * sc);
-            int32_t ob = (la * sb + lb * sd);
-            int32_t oc = (lc * sa + ld * sc);
-            int32_t od = (lc * sb + ld * sd);
-            int32_t oe = (le * sa + lf * sc);
-            int32_t of = (le * sb + lf * sd);
-
-            oa = (oa >= 0) ? ((oa + 128) >> 8) : -((-oa + 128) >> 8);
-            ob = (ob >= 0) ? ((ob + 128) >> 8) : -((-ob + 128) >> 8);
-            oc = (oc >= 0) ? ((oc + 128) >> 8) : -((-oc + 128) >> 8);
-            od = (od >= 0) ? ((od + 128) >> 8) : -((-od + 128) >> 8);
-            oe = se + ((oe >= 0) ? ((oe + 128) >> 8) : -((-oe + 128) >> 8));
-            of = sf + ((of >= 0) ? ((of + 128) >> 8) : -((-of + 128) >> 8));
-
-            d0[s] = (int16_t)clamp_i32(oa, -1024, 1024);
-            d1[s] = (int16_t)clamp_i32(ob, -1024, 1024);
-            d2[s] = (int16_t)clamp_i32(oc, -1024, 1024);
-            d3[s] = (int16_t)clamp_i32(od, -1024, 1024);
-            d4[s] = (int16_t)clamp_i32(oe, -512,  512);
-            d5[s] = (int16_t)clamp_i32(of, -512,  512);
-        }
+        volatile int16_t *cpxs_dst[FW_MIPU_S2_CPXS_ROWS] = {
+            (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_A_OFF),
+            (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_B_OFF),
+            (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_C_OFF),
+            (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_D_OFF),
+            (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_E_OFF),
+            (volatile int16_t *)(uintptr_t)(s2_col + FW_MIPU_S2_CPXS_F_OFF),
+        };
+        z52_isp_mipu_compose_cpxs_continuous(
+            st->grade.cpxs, pipe->stock_cpxs, have_cpxs_snap, is_mono, cpxs_dst);
         for (uint32_t r = 0u; r < FW_MIPU_S2_CPXS_ROWS; r++) {
             s2_flg[z52_isp_mipu_cpxs_flg_idx[r]] = 1u;
         }

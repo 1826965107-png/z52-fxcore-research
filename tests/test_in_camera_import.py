@@ -31,12 +31,15 @@ class TestInCameraImportRuntime(unittest.TestCase):
 extern uint8_t g_ui_ram[0x4000];
 extern uint8_t g_state_ram[0x100];
 extern uint8_t g_lut_scratch[0x4000];
+extern uint8_t g_lut_import_work[0xE000];
 extern uint8_t g_photo_pool[24][4096];
 extern uint8_t g_video_pool[15][512];
 #define Z52_STATE_RAM_VA       ((uint64_t)(uintptr_t)&g_state_ram[0])
 #define Z52_STATE_RAM_SIZE     0x100u
 #define Z52_UI_SHARED_RAM_VA   ((uint64_t)(uintptr_t)&g_ui_ram[0])
 #define Z52_UI_SHARED_RAM_SIZE 0x4000u
+#define Z52_LUT_IMPORT_WORK_VA   ((uint64_t)(uintptr_t)&g_lut_import_work[0])
+#define Z52_LUT_IMPORT_WORK_SIZE 0x0000E000u
 #define Z52_LUT_SCRATCH_VA     ((uint64_t)(uintptr_t)&g_lut_scratch[0])
 #define Z52_LUT_SCRATCH_LOCK_VA (Z52_STATE_RAM_VA + 0x98ULL)
 #define Z52_LUT_PHOTO_POOL_VA  ((uint64_t)(uintptr_t)&g_photo_pool[0][0])
@@ -87,6 +90,8 @@ extern unsigned char g_v3d_stage[24576];
 #define Z52_V3D_ENTRIES         (17u * 17u * 17u)
 #define Z52_V3D_LOG_C_LO        64u
 #define Z52_V3D_LOG_C_HI        192u
+#define Z52_V3D_PW_C_LO         32u
+#define Z52_V3D_PW_C_HI         224u
 typedef struct z52_video_3dlut {
     uint32_t magic;
     uint32_t crc32;
@@ -152,6 +157,7 @@ static inline void z52_lut_scratch_unlock(void) {
 #include "z52_widgets.h"
 #include "z52_asset_svc.h"
 #include "z52_cube_fit.h"
+#include "z52_cube_fit_internal.h"
 
 uint32_t z52_ui_effective_lang(void) { return 1u; }
 
@@ -159,6 +165,7 @@ uint8_t g_ui_ram[0x4000];
 uint8_t g_ui_pool_buf[65536] __attribute__((aligned(64)));
 uint8_t g_state_ram[0x100];
 uint8_t g_lut_scratch[0x4000];
+uint8_t g_lut_import_work[0xE000] __attribute__((aligned(16)));
 uint8_t g_photo_pool[24][4096];
 uint8_t g_video_pool[15][512];
 unsigned char g_vfs[2112];
@@ -397,13 +404,15 @@ int main(void) {
     assert(z52_zvl_build_candidate(&fref_a, 16u, &k_aio, zvl_buf, sizeof(zvl_buf), &out_len, &vh) == Z52_ASSET_OK);
     assert(out_len == Z52_ZVL_FILE_SIZE);
     assert(z52_zvl_validate_and_decode(zvl_buf, out_len, 16u, &vh, &v) == Z52_ASSET_OK);
-    assert(v.c_lo == 64u && v.c_hi == 192u);
+    assert(v.c_lo == Z52_V3D_PW_C_LO && v.c_hi == Z52_V3D_PW_C_HI);
     assert(z52_zvl_build_candidate(&fref_b, 16u, &k_aio, zvl_buf, sizeof(zvl_buf), &out_len, &vh) == Z52_ASSET_OK);
-    /* 2^3 identity must fill every node, including the old sparse-map holes. */
+    /* 2^3 identity must fill every Q15 node in Z52_LUT_IMPORT_WORK_VA cleanly. */
+    const z52_cube_parsed_t *parsed = (const z52_cube_parsed_t *)(uintptr_t)Z52_LUT_IMPORT_WORK_VA;
+    assert(parsed->neut_n == 2u);
     for (unsigned j = 0; j < 4913; ++j) {
-        assert(g_lut_scratch[3*j] == ((j/289)*255+8)/16);
-        assert(g_lut_scratch[3*j+1] == ((j/17%17)*255+8)/16);
-        assert(g_lut_scratch[3*j+2] == ((j%17)*255+8)/16);
+        assert(parsed->rgb17[3u * j + 0u] == ((j / 289u) << 11));
+        assert(parsed->rgb17[3u * j + 1u] == (((j / 17u) % 17u) << 11));
+        assert(parsed->rgb17[3u * j + 2u] == ((j % 17u) << 11));
     }
     assert(z52_zvl_validate_and_decode(zvl_buf, out_len, 16u, &vh, &reload) == Z52_ASSET_OK);
     assert(memcmp(&reload, &v, sizeof(v)) == 0);
@@ -424,29 +433,33 @@ int main(void) {
     assert(z52_zpl_validate_and_decode(zpl_buf, out_len, &ph, live) == Z52_ASSET_OK);
     assert((live[0].flags & Z52_MIPU_GRADE_VALID) != 0u);
 
-    /* 4. Identity 17^3 -> OKLab VA bundle + MIPU 2A 4-strength grades */
-    uint8_t rgb17[Z52_CUBE_RGB17_BYTES];
+    /* 4. Identity Q15 17^3 -> Video 3D LUT + MIPU 2A 4-strength grades (NULL neut_raw fallback) */
+    static uint16_t rgb17[Z52_CUBE_RGB17_ELEMS];
     for (uint32_t r = 0u; r < 17u; r++)
         for (uint32_t g = 0u; g < 17u; g++)
             for (uint32_t b = 0u; b < 17u; b++) {
-                uint8_t *p = rgb17 + (((r * 17u + g) * 17u + b) * 3u);
-                p[0] = (uint8_t)((r * 255u + 8u) / 16u);
-                p[1] = (uint8_t)((g * 255u + 8u) / 16u);
-                p[2] = (uint8_t)((b * 255u + 8u) / 16u);
+                uint16_t *p = rgb17 + (((r * 17u + g) * 17u + b) * 3u);
+                p[0] = (uint16_t)(r << 11);
+                p[1] = (uint16_t)(g << 11);
+                p[2] = (uint16_t)(b << 11);
             }
     static z52_video_3dlut_t v3d;
-    z52_cube_bake_video_3dlut(rgb17, 2u, &v3d);
+    z52_cube_bake_video_3dlut(rgb17, NULL, 0u, 2u, &v3d);
     assert(v3d.magic == Z52_V3D_MAGIC);
     assert(v3d.grid == 17u);
-    assert(v3d.c_lo == 64u && v3d.c_hi == 192u);
+    assert(v3d.c_lo == Z52_V3D_PW_C_LO && v3d.c_hi == Z52_V3D_PW_C_HI);
     assert(v3d.y1d[0] == 0u && v3d.y1d[128] == 128u && v3d.y1d[255] == 255u);
+    assert(v3d.table[0][3] == 0u && v3d.table[255][3] == 0u);
+    for (uint32_t k = 256u; k < Z52_V3D_ENTRIES; k++) {
+        assert(v3d.table[k][3] == 0u);
+    }
     /* Neutral center node (8, 8, 8) of identity LUT must have dy==0 (stored as 128), cb==128, cr==128 */
     uint32_t mid = (8u * 17u + 8u) * 17u + 8u;
     assert(v3d.table[mid][0] == 128u);
     assert(v3d.table[mid][1] == 128u && v3d.table[mid][2] == 128u);
 
     z52_mipu_grade_t grades[4];
-    z52_cube_fit_mipu_grades(rgb17, grades);
+    z52_cube_fit_mipu_grades(rgb17, NULL, 0u, grades);
     for (int i = 0; i < 4; i++) {
         assert((grades[i].flags & Z52_MIPU_GRADE_VALID) != 0u);
         assert((grades[i].flags & Z52_MIPU_GRADE_MONO) == 0u);
@@ -455,15 +468,15 @@ int main(void) {
         assert(grades[i].cmat[6] + grades[i].cmat[7] + grades[i].cmat[8] == 1024);
     }
 
-    /* 5. Monochrome 17^3 with red-heavy channel mix optimizes M1 away from BT.601 */
+    /* 5. Monochrome Q15 17^3 with red-heavy channel mix optimizes M1 away from BT.601 */
     for (uint32_t r = 0u; r < 17u; r++)
         for (uint32_t g = 0u; g < 17u; g++)
             for (uint32_t b = 0u; b < 17u; b++) {
-                uint8_t *p = rgb17 + (((r * 17u + g) * 17u + b) * 3u);
-                uint32_t y = (uint32_t)((r * 70u + g * 20u + b * 10u) * 255u / 1600u);
-                p[0] = p[1] = p[2] = (uint8_t)y;
+                uint16_t *p = rgb17 + (((r * 17u + g) * 17u + b) * 3u);
+                uint32_t y = (uint32_t)((r * 70u + g * 20u + b * 10u) * 32768u / 1600u);
+                p[0] = p[1] = p[2] = (uint16_t)y;
             }
-    z52_cube_fit_mipu_grades(rgb17, grades);
+    z52_cube_fit_mipu_grades(rgb17, NULL, 0u, grades);
     assert((grades[3].flags & Z52_MIPU_GRADE_MONO) != 0u);
     assert(grades[3].cmat[0] > 500 && grades[3].cmat[0] + grades[3].cmat[1] + grades[3].cmat[2] == 1024);
     assert(grades[3].cmat[0] == grades[3].cmat[3] && grades[3].cmat[1] == grades[3].cmat[4] && grades[3].cmat[2] == grades[3].cmat[5]);
@@ -519,14 +532,305 @@ int main(void) {
             )
             self.assertIn("IN_CAMERA_IMPORT_ALL_OK", run.stdout)
 
-    def test_cube_fit_stack_usage_under_4kb(self) -> None:
-        """Every function in z52_cube_fit{,_video,_photo}.c must stay within 4 KiB stack on AArch64."""
-        names = ("z52_cube_fit.c", "z52_cube_fit_video.c", "z52_cube_fit_photo.c")
+    def test_streaming_32cube_resampling_tetrahedral_and_monotone_photo_fit(self) -> None:
+        """Verify 32^3 streaming trilinear resampling (no mid-gray cliff), DOMAIN_MIN/MAX,
+        exact tetrahedral neutral isolation, PAV monotone Photo RGB65, bounded CPXS,
+        and piecewise Video LUT Q4 neutral y1d."""
+        with tempfile.TemporaryDirectory() as td:
+            td_p = Path(td)
+            mock = td_p / "mock"
+            mock.mkdir()
+            (mock / "fw_api.h").write_text(
+                r"""
+#ifndef Z52_FW_API_H
+#define Z52_FW_API_H
+#include <stdint.h>
+#include <stddef.h>
+extern uint8_t g_lut_pool[0x40000];
+extern uint8_t g_state_ram[0x100];
+#define Z52_STATE_RAM_VA          ((uint64_t)(uintptr_t)&g_state_ram[0])
+#define Z52_LUT_POOL_VA           ((uint64_t)(uintptr_t)&g_lut_pool[0])
+#define Z52_LUT_POOL_HOST_DYNAMIC 1
+#endif
+""",
+                encoding="utf-8",
+            )
+            (mock / "z52_ram.h").write_text('#include "fw_api.h"\n', encoding="utf-8")
+            (mock / "z52_isp_mipu_addrs.h").write_text((FW_DIR / "z52_isp_mipu_addrs.h").read_text(encoding="utf-8"), encoding="utf-8")
+            (mock / "z52_fs.h").write_text(
+                '#include "fw_api.h"\n'
+                "extern unsigned char g_vfs[2112];\n"
+                "#define Z52_QEMU_VFS_VA ((uintptr_t)g_vfs)\n"
+                + (RUNTIME_DIR / "services" / "z52_fs.h").read_text(encoding="utf-8"),
+                encoding="utf-8",
+            )
+            (mock / "z52_mem.h").write_text(
+                "#ifndef Z52_MEM_H\n#define Z52_MEM_H\n"
+                "#include <stddef.h>\n#include <stdint.h>\n"
+                "static inline void z52_mem_wmb(void) { __atomic_thread_fence(__ATOMIC_RELEASE); }\n"
+                "static inline void z52_mem_zero(void *d, size_t n) { uint8_t *p = (uint8_t *)d; for (size_t i = 0; i < n; i++) p[i] = 0u; }\n"
+                "#endif\n",
+                encoding="utf-8",
+            )
+            test_c = td_p / "test_algo.c"
+            test_c.write_text(
+                r"""
+#include <assert.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "z52_cube_fit_internal.h"
+
+uint8_t g_lut_pool[0x40000] __attribute__((aligned(64)));
+uint8_t g_state_ram[0x100];
+unsigned char g_vfs[2112];
+
+static const char *g_buf = NULL;
+static uint32_t g_len = 0u, g_pos = 0u;
+
+static uint32_t m_dc(void *u) { (void)u; return 1u; }
+static char     m_da(void *u, uint32_t i) { (void)u; return (i == 0u) ? 'A' : '\0'; }
+static uint32_t m_mg(void *u, char d) { (void)u; return (d == 'A') ? 1u : 0u; }
+static int      m_cid(void *u, char d, uint8_t c[16]) { (void)u; (void)d; memset(c, 0x33, 16u); return 1; }
+static int      m_rec(void *u) { (void)u; return 0; }
+static int32_t  m_open(void *u, char d, uint32_t g, const char *r) { (void)u; (void)d; (void)g; (void)r; g_pos = 0u; return 1; }
+static int32_t  m_read(void *u, int32_t fd, void *dst, uint32_t want, uint32_t *got) {
+    (void)u; (void)fd;
+    uint32_t left = (g_pos < g_len) ? (g_len - g_pos) : 0u;
+    if (want > left) want = left;
+    if (want > 0u) memcpy(dst, g_buf + g_pos, want);
+    g_pos += want;
+    *got = want;
+    return Z52_ASSET_OK;
+}
+static void m_close(void *u, int32_t fd) { (void)u; (void)fd; }
+
+static const z52_asset_io_t k_io = {
+    .drive_count = m_dc, .drive_at = m_da, .mount_gen = m_mg,
+    .read_cid = m_cid, .is_recording = m_rec,
+    .open_read = m_open, .read_chunk = m_read, .close_fd = m_close,
+};
+
+static z52_file_ref_t make_fref(const char *name) {
+    z52_dir_entry_t ent;
+    memset(&ent, 0, sizeof(ent));
+    strcpy(ent.name, name);
+    strcpy(ent.short_name, "TEST.CUB");
+    ent.size = g_len;
+    ent.flags = Z52_FREF_F_HAS_LFN | Z52_FREF_F_HAS_SHORT;
+    uint8_t cid[16];
+    memset(cid, 0x33, 16u);
+    z52_file_ref_t fref;
+    assert(z52_file_ref_build('A', 1u, cid, 1, "IMPORT\\PHOTO", "", "", 0u, &ent, &fref) == Z52_ASSET_OK);
+    return fref;
+}
+
+int main(void) {
+    /* 1. 32^3 streaming trilinear resampling: exact mid-gray (zero 2x slope cliff)
+     *    + exact neutral diagonal capture + off-diagonal tint isolated by tetrahedral eval. */
+    char *cube32 = (char *)malloc(2u * 1024u * 1024u);
+    assert(cube32 != NULL);
+    int off = sprintf(cube32, "TITLE \"Test32\"\nLUT_3D_SIZE 32\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 1.0 1.0 1.0\n");
+    for (int ib = 0; ib < 32; ib++) {
+        for (int ig = 0; ig < 32; ig++) {
+            for (int ir = 0; ir < 32; ir++) {
+                float r = (float)ir / 31.0f;
+                float g = (float)ig / 31.0f;
+                float b = (float)ib / 31.0f;
+                float or_, og, ob;
+                if (ir == ig && ig == ib) {
+                    /* Monotone filmic shoulder + slight warm split tone */
+                    float t = r;
+                    or_ = fminf(1.0f, t * (1.05f - 0.05f * t * t));
+                    og  = fminf(1.0f, t * (1.00f - 0.02f * t * t));
+                    ob  = fminf(1.0f, 0.01f + 0.96f * t * (0.98f + 0.02f * t));
+                } else {
+                    /* Strong off-diagonal shift to test tetrahedral isolation on neutral axis */
+                    float sat = fabsf(r - g) + fabsf(g - b);
+                    or_ = fminf(1.0f, fmaxf(0.0f, r * 0.92f + g * 0.08f + 0.10f * sat));
+                    og  = fminf(1.0f, fmaxf(0.0f, g * 0.95f + b * 0.05f - 0.08f * sat));
+                    ob  = fminf(1.0f, fmaxf(0.0f, b * 0.90f + r * 0.10f + 0.06f * sat));
+                }
+                off += sprintf(cube32 + off, "%.6f %.6f %.6f\n", or_, og, ob);
+            }
+        }
+    }
+    g_buf = cube32; g_len = (uint32_t)off;
+    z52_file_ref_t fref = make_fref("Test32.cube");
+    z52_cube_parsed_t *parsed = (z52_cube_parsed_t *)(uintptr_t)Z52_LUT_IMPORT_WORK_VA;
+    char title[64];
+    uint16_t sz = 0u;
+    assert(z52_cf_stream_parse_cube_ref(&fref, &k_io, parsed, title, sizeof(title), &sz) == Z52_ASSET_OK);
+    assert(sz == 32u && parsed->neut_n == 32u);
+
+    /* Verify linear 32^3 mid-gray has NO 2x slope cliff (exact 0.5000 = 16384 at k=8) */
+    off = sprintf(cube32, "LUT_3D_SIZE 32\n");
+    for (int ib = 0; ib < 32; ib++)
+        for (int ig = 0; ig < 32; ig++)
+            for (int ir = 0; ir < 32; ir++)
+                off += sprintf(cube32 + off, "%.6f %.6f %.6f\n", ir / 31.0f, ig / 31.0f, ib / 31.0f);
+    g_buf = cube32; g_len = (uint32_t)off;
+    fref = make_fref("Lin32.cube");
+    assert(z52_cf_stream_parse_cube_ref(&fref, &k_io, parsed, title, sizeof(title), &sz) == Z52_ASSET_OK);
+    for (uint32_t k = 0u; k < 17u; k++) {
+        uint32_t idx = ((k * 17u + k) * 17u + k) * 3u;
+        int32_t want = (int32_t)(k << 11);
+        assert(abs((int32_t)parsed->rgb17[idx + 0u] - want) <= 1);
+        assert(abs((int32_t)parsed->rgb17[idx + 1u] - want) <= 1);
+        assert(abs((int32_t)parsed->rgb17[idx + 2u] - want) <= 1);
+    }
+
+    /* 2. Exact tetrahedral neutral isolation: huge off-diagonal color, pure neutral diagonal */
+    static uint16_t diag_cube[Z52_CUBE_RGB17_ELEMS];
+    for (uint32_t r = 0u; r < 17u; r++) {
+        for (uint32_t g = 0u; g < 17u; g++) {
+            for (uint32_t b = 0u; b < 17u; b++) {
+                uint16_t *p = diag_cube + (((r * 17u + g) * 17u + b) * 3u);
+                if (r == g && g == b) {
+                    p[0] = p[1] = p[2] = (uint16_t)(r << 11);
+                } else {
+                    p[0] = 32768u; p[1] = 0u; p[2] = 0u; /* pure red off-diagonal! */
+                }
+            }
+        }
+    }
+    for (int i = 0; i <= 100; i++) {
+        float t = (float)i / 100.0f;
+        float r, g, b;
+        z52_cf_eval_rgb17_u16(diag_cube, t, t, t, &r, &g, &b);
+        assert(fabsf(r - t) < 1e-4f && fabsf(g - t) < 1e-4f && fabsf(b - t) < 1e-4f);
+    }
+
+    /* 3. Non-default DOMAIN_MIN / DOMAIN_MAX remapping (DOMAIN_MAX 2.0 -> input 1.0 reads 0.5) */
+    off = sprintf(cube32, "LUT_3D_SIZE 17\nDOMAIN_MIN 0.0 0.0 0.0\nDOMAIN_MAX 2.0 2.0 2.0\n");
+    for (int ib = 0; ib < 17; ib++)
+        for (int ig = 0; ig < 17; ig++)
+            for (int ir = 0; ir < 17; ir++)
+                off += sprintf(cube32 + off, "%.6f %.6f %.6f\n", ir / 16.0f, ig / 16.0f, ib / 16.0f);
+    g_buf = cube32; g_len = (uint32_t)off;
+    fref = make_fref("Dom2.cube");
+    assert(z52_cf_stream_parse_cube_ref(&fref, &k_io, parsed, title, sizeof(title), &sz) == Z52_ASSET_OK);
+    float dr, dg, db;
+    z52_cf_eval_rgb17_u16(parsed->rgb17, 1.0f, 1.0f, 1.0f, &dr, &dg, &db);
+    assert(fabsf(dr - 0.5f) < 1e-3f && fabsf(dg - 0.5f) < 1e-3f && fabsf(db - 0.5f) < 1e-3f);
+    z52_cf_pchip_neutral(parsed->neut_raw, parsed->neut_n, 1.0f, &dr, &dg, &db);
+    assert(fabsf(dr - 0.5f) < 1e-3f && fabsf(dg - 0.5f) < 1e-3f && fabsf(db - 0.5f) < 1e-3f);
+
+    /* 4. Photo LUT MIPU 2A fitter: strict RGB65 monotonicity on monotone shoulder + bounded CPXS */
+    off = sprintf(cube32, "LUT_3D_SIZE 32\n");
+    for (int ib = 0; ib < 32; ib++) {
+        for (int ig = 0; ig < 32; ig++) {
+            for (int ir = 0; ir < 32; ir++) {
+                float r = ir / 31.0f, g = ig / 31.0f, b = ib / 31.0f;
+                /* Soft highlight roll-off + warm shadow/cool highlight split + gentle hue shift */
+                float or_ = fminf(1.0f, powf(r, 0.90f) * 0.985f + 0.008f + 0.03f * (r - b));
+                float og  = fminf(1.0f, powf(g, 0.95f) * 0.990f + 0.004f);
+                float ob  = fminf(1.0f, powf(b, 1.02f) * 0.960f + 0.015f - 0.02f * (r - b));
+                if (or_ < 0.0f) or_ = 0.0f;
+                if (og  < 0.0f) og  = 0.0f;
+                if (ob  < 0.0f) ob  = 0.0f;
+                off += sprintf(cube32 + off, "%.6f %.6f %.6f\n", or_, og, ob);
+            }
+        }
+    }
+    g_buf = cube32; g_len = (uint32_t)off;
+    fref = make_fref("Filmic32.cube");
+    assert(z52_cf_stream_parse_cube_ref(&fref, &k_io, parsed, title, sizeof(title), &sz) == Z52_ASSET_OK);
+
+    z52_mipu_grade_t grades[4];
+    z52_cube_fit_mipu_grades(parsed->rgb17, parsed->neut_raw, parsed->neut_n, grades);
+    for (int gi = 0; gi < 4; gi++) {
+        assert((grades[gi].flags & Z52_MIPU_GRADE_VALID) != 0u);
+        assert((grades[gi].flags & Z52_MIPU_GRADE_MONO) == 0u);
+        for (int ch = 0; ch < 3; ch++) {
+            for (int k = 0; k < 64; k++) {
+                assert(grades[gi].rgb65[ch][k + 1] >= grades[gi].rgb65[ch][k]);
+            }
+        }
+        for (int s = 0; s < 32; s++) {
+            for (int r = 0; r < 4; r++) {
+                assert(grades[gi].cpxs[r][s] >= -1024 && grades[gi].cpxs[r][s] <= 1024);
+            }
+            for (int r = 4; r < 6; r++) {
+                assert(grades[gi].cpxs[r][s] >= -512 && grades[gi].cpxs[r][s] <= 512);
+            }
+        }
+    }
+
+    /* 5. Video 3D LUT bake: piecewise [32..224] + non-zero Q4 sub-LSB frac + neutral dy==0 */
+    static z52_video_3dlut_t v3d;
+    z52_cube_bake_video_3dlut(parsed->rgb17, parsed->neut_raw, parsed->neut_n, 3u, &v3d);
+    assert(v3d.c_lo == Z52_V3D_PW_C_LO && v3d.c_hi == Z52_V3D_PW_C_HI);
+    int nonzero_frac = 0;
+    for (uint32_t i = 0u; i < 256u; i++) {
+        assert(v3d.table[i][3] <= 15u);
+        if (v3d.table[i][3] != 0u) nonzero_frac++;
+    }
+    assert(nonzero_frac > 100);
+    for (uint32_t i = 256u; i < Z52_V3D_ENTRIES; i++) {
+        assert(v3d.table[i][3] == 0u);
+    }
+    /* Every neutral axis node (yi, 8, 8) must have exact dy == 0 (stored as 128) */
+    for (uint32_t yi = 0u; yi < 17u; yi++) {
+        uint32_t idx = (yi * 17u + 8u) * 17u + 8u;
+        assert(v3d.table[idx][0] == 128u);
+    }
+
+    free(cube32);
+    printf("ALGO_UPGRADES_ALL_OK\n");
+    return 0;
+}
+""",
+                encoding="utf-8",
+            )
+            run = compile_and_run_host_c(
+                self,
+                [
+                    RUNTIME_DIR / "services" / "z52_crc32.c",
+                    RUNTIME_DIR / "services" / "z52_str.c",
+                    RUNTIME_DIR / "services" / "z52_card_cfg.c",
+                    RUNTIME_DIR / "services" / "z52_file_browse.c",
+                    RUNTIME_DIR / "services" / "z52_asset_svc.c",
+                    RUNTIME_DIR / "codecs" / "z52_cube_fit.c",
+                    RUNTIME_DIR / "codecs" / "z52_cube_fit_video.c",
+                    RUNTIME_DIR / "codecs" / "z52_cube_fit_photo.c",
+                    test_c,
+                ],
+                include_dirs=[
+                    mock,
+                    RUNTIME_DIR / "services",
+                    RUNTIME_DIR / "drivers",
+                    RUNTIME_DIR / "codecs",
+                ],
+                extra_flags=(
+                    "-Wall", "-Wextra", "-Werror", "-lm",
+                    "-DZ52_FILE_BROWSE_HOST_STANDALONE",
+                    "-DZ52_ASSET_SVC_HOST_STANDALONE",
+                    "-DZ52_CARD_CFG_HOST_STANDALONE",
+                ),
+                work_dir=td_p,
+                include_runtime=False,
+                include_fw=False,
+                exe_name="test_algo",
+            )
+            self.assertIn("ALGO_UPGRADES_ALL_OK", run.stdout)
+
+    def test_cube_fit_and_lut_drivers_stack_usage_under_budget(self) -> None:
+        """Verify AArch64 Pure-RO and strict per-function stack limits across codecs & LUT/MIPU drivers."""
+        budgets = [
+            (RUNTIME_DIR / "codecs" / "z52_cube_fit.c", 4096),
+            (RUNTIME_DIR / "codecs" / "z52_cube_fit_video.c", 4096),
+            (RUNTIME_DIR / "codecs" / "z52_cube_fit_photo.c", 4096),
+            (RUNTIME_DIR / "drivers" / "z52_isp_mipu.c", 1024),
+            (RUNTIME_DIR / "drivers" / "z52_isp_mipu_still.c", 1024),
+            (RUNTIME_DIR / "drivers" / "z52_lv_lut3d.c", 3072),
+        ]
         with tempfile.TemporaryDirectory() as td:
             td_p = Path(td)
             assert_aarch64_pure_ro(
                 self,
-                [RUNTIME_DIR / "codecs" / name for name in names],
+                [p for p, _ in budgets],
                 include_dirs=[
                     FW_DIR,
                     RUNTIME_DIR / "core",
@@ -535,12 +839,15 @@ int main(void) {
                     RUNTIME_DIR / "ui",
                     RUNTIME_DIR / "codecs",
                 ],
+                ram_slots={
+                    "gate": (0x0A165F0100, 0x640),
+                },
                 extra_flags=("-fstack-usage",),
                 out_dir=td_p,
             )
-            for name in names:
-                su_file = td_p / f"{Path(name).stem}.su"
-                self.assertTrue(su_file.exists(), f".su file not emitted for {name}")
+            for src_path, limit in budgets:
+                su_file = td_p / f"{src_path.stem}.su"
+                self.assertTrue(su_file.exists(), f".su file not emitted for {src_path.name}")
                 worst_fn, worst_bytes = "", 0
                 for line in su_file.read_text(encoding="utf-8").splitlines():
                     parts = line.split("\t")
@@ -549,10 +856,10 @@ int main(void) {
                         if sz > worst_bytes:
                             worst_fn, worst_bytes = parts[0], sz
                         self.assertLessEqual(
-                            sz, 4096,
-                            f"{parts[0]} uses {sz} B stack (limit 4096 B)",
+                            sz, limit,
+                            f"{parts[0]} uses {sz} B stack (limit {limit} B)",
                         )
-                self.assertGreater(worst_bytes, 0, f"empty stack usage output for {name} ({worst_fn})")
+                self.assertGreater(worst_bytes, 0, f"empty stack usage output for {src_path.name} ({worst_fn})")
 
 
 if __name__ == "__main__":

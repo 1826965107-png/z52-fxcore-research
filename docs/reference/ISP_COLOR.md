@@ -9,8 +9,8 @@
 
 ## 输入文件与机内硬件拟合
 
-[runtime/codecs/z52_cube_fit.c](../../runtime/codecs/z52_cube_fit.c)（公共 `.cube` 流式解析）配合 [z52_cube_fit_video.c](../../runtime/codecs/z52_cube_fit_video.c) 与 [z52_cube_fit_photo.c](../../runtime/codecs/z52_cube_fit_photo.c) 在机内以 1 KiB 流式解析 `SD:/IMPORT/{PHOTO,VIDEO}/*.cube`（`17³`/`33³`/`65³`，优先使用文件名，缺失时读取 `TITLE`），在 OKLab 空间直接拟合硬件参数并写入 `SD:/Z52/LIB/`：
-- **视频监看 `.ZVL`**（`20,036 B`，`Z52/LIB/VIDEO/S02..S16.ZVL`）：64 B 头（魔数 `"ZVL1"`、`version=3`、名称、短名与 IEEE CRC32）+ 19,972 B `z52_video_3dlut_t`（256 B 全分辨率中性轴 `y1d` + 17³ `{dy, Cb', Cr', 0}` 四面体 3D 表，固定 Log `[64..192]` 色度窗，导入无需手选输入曲线）。仅在视频 Log 色调模式（`z52_disp_va_is_video_log_tone()`，与原厂 `0x403A9A70` 一致）下生效，切到 H.264 / H.265 8-bit / SDR / HLG 自动暂停。槽 `01: Rec.709` 走 0% CPU 硬件 DISP View Assist；自定义槽 `S02..S16` 直接走 4×2 色度子网格 17³ NEON 四面体 3D LUT（复用 `+0xA60` 1 帧保留管线，DISP Mode-1 切 LCD `enB=1,enA=1` 恒等直通 + EVF 原厂 OLED 校准，槽 17 仅重定向不二次处理像素，开启伪色或切回照片档时自动让位并恢复 DISP）。视频档开启 Log 自定义槽时，Log/代理视频回放因同样经 8-bit NV12/NV16 与 `disp_state <= 1` 进入 DISP 直通表（`PB 0x4167EB80`），会同步套用当前 17³ 3D LUT（回放旧 SDR 视频时可临时关闭 `Video Log LUT` 或拨回照片档还原）。
+[runtime/codecs/z52_cube_fit.c](../../runtime/codecs/z52_cube_fit.c)（公共 `.cube` 流式解析）配合 [z52_cube_fit_video.c](../../runtime/codecs/z52_cube_fit_video.c) 与 [z52_cube_fit_photo.c](../../runtime/codecs/z52_cube_fit_photo.c) 在机内以 1 KiB 流式解析 `SD:/IMPORT/{PHOTO,VIDEO}/*.cube`（`2³..65³`，支持 `DOMAIN_MIN`/`DOMAIN_MAX`，经 2 切片单遍流式三线性重采样至共享 56 KiB 导入工作区 `Z52_LUT_IMPORT_WORK_VA` 中的 Q15 `uint16_t` 17³ 表并精确采集 `float32` 中性轴供单调三次 Hermite PCHIP 插值，3D 采样统一走精确四面体插值消除中性灰斜率断层与非对角渗色；优先使用文件名，缺失时读取 `TITLE`），在 OKLab 空间直接拟合硬件参数并写入 `SD:/Z52/LIB/`：
+- **视频监看 `.ZVL`**（`20,036 B`，`Z52/LIB/VIDEO/S02..S16.ZVL`）：64 B 头（魔数 `"ZVL1"`、`version=3`、名称、短名与 IEEE CRC32）+ 19,972 B `z52_video_3dlut_t`（256 B 全分辨率 PCHIP 中性轴 `y1d` 整数位 + `table[0..255][3]` 存储 Q4 亚像素小数位供 2×2 Ordered Bayer 抖动，`table[0..4912][0..2]` 为 17³ `{dy+128, Cb', Cr'}` 四面体 3D 表；采用分段 Log `[32..224]` 色度窗——内段 `[80..176]` 步长 8 保持原 Log 精度、外段 `[32..80)`/`(176..224]` 步长 24 消除高饱和裁切，同时运行时完全向后兼容旧版 `[64..192]` 且 `table[][3]==0` 的 `.ZVL` 走原非抖动快路径，导入无需手选输入曲线）。仅在视频 Log 色调模式（`z52_disp_va_is_video_log_tone()`，与原厂 `0x403A9A70` 一致）下生效，切到 H.264 / H.265 8-bit / SDR / HLG 自动暂停。槽 `01: Rec.709` 走 0% CPU 硬件 DISP View Assist；自定义槽 `S02..S16` 直接走 4×2 色度子网格 17³ NEON 四面体 3D LUT + 2-pass L1D 热 `vld2q/vst2q` 2×2 Bayer 抖动亮度核（复用 `+0xA60` 1 帧保留管线，DISP Mode-1 切 LCD `enB=1,enA=1` 恒等直通 + EVF 原厂 OLED 校准，槽 17 仅重定向不二次处理像素，开启伪色或切回照片档时自动让位并恢复 DISP）。视频档开启 Log 自定义槽时，Log/代理视频回放因同样经 8-bit NV12/NV16 与 `disp_state <= 1` 进入 DISP 直通表（`PB 0x4167EB80`），会同步套用当前 17³ 3D LUT（回放旧 SDR 视频时可临时关闭 `Video Log LUT` 或拨回照片档还原）。
 - **照片 2A `.ZPL`**（`3,264 B`，`Z52/LIB/PHOTO/S01..S16.ZPL`）：64 B 头（魔数 `"ZPL1"`、名称、短名、`base_profile=1` 与 IEEE CRC32）+ 4 × 800 B EXPEED 7 MIPU 2A 硬件参数（`25% / 50% / 75% / 100%` 四档强度）。切换槽位时直接加载进共享 LUT 池（照片每槽 4 KiB），运行时零拟合。
 
 照片、视频和声音库文件由各纯候选编解码器在调用方提供的有界工作区内生成完整候选字节流后，统一经 [z52_asset_svc.c](../../runtime/services/z52_asset_svc.c) 锁定单一目标卷与 `(mount_gen, 128-bit SD CID)` 执行两阶段保留旧副本替换与 512 B 流式回读复核（含 `Sxx.JRN` 崩溃恢复证据，遵守 `P-FS-01` 且严禁跨卡写入/覆盖在用槽位），成功后由业务功能提交缓存与恢复记录；QSD2 仅用于虚拟只读浏览与目录/代次测试，不能证明物理 FAT 持久化。
@@ -81,10 +81,10 @@ CPXS 按 Cb/Cr 圆周顺序排列 32 个扇区。更新数据时同步设置脏�
 
 > **EXPEED 7 vs Z30 `CPXS`**：ROM 表 `0x0A029CBF20/C0A0/F0A0` 与 `0x410F57BC..F8` 证实 32 扇区按 `Cb/Cr` 圆周单调递增（中心角 `(s+0.5)*11.25°`），不再使用 Z30 象限位翻转。
 
-- **Stage 1/2 注入**：Stage 1 左乘原厂 `M_stock` 保留 AWB；Stage 2 脏标志变化时快照原厂表，仅在重写或 `grade_gen` 变化时上传，关闭或非照片模式（`FW_SHOOT_MODE_VA!=0`）时还原。
+- **Stage 1/2 注入**：Stage 1 左乘原厂 `M_stock` 保留 AWB；Stage 2 脏标志变化时快照原厂表，仅在重写或 `grade_gen` 变化时上传，关闭或非照片模式（`FW_SHOOT_MODE_VA!=0`）时还原。LV 与 Still 共用 `z52_isp_mipu_compose_cpxs_continuous()` 对 32 条边界射线做 `M_lut ∘ M_stock` C0 连续射线重投影复合，消除原厂旋转扇区导致的接缝跳变。
 
-1. 65 个灰阶节点采样目标 RGB 量化到 0–4095；6 个彩色探针相对中性轴色度偏移最大值 ≤5 时判作单色。
-2. 彩色经 7³ 格点与肤色锚点岭回归逆推 `M1`（Q10 行和 1024），用 9³ 格点与加权肤色拟合 32 扇区 6 自由度 `CPXS`，再按 OKLab 感知误差做 `M1` 收缩精修与 6 轮阻尼 `RGB65` 中性轴补偿；单色保持 `CPXS` 恒等，从 Q10 权重 `[306,601,117]` 优化三原色配比。
+1. 65 个灰阶节点直接由精确中性轴 PCHIP 采样量化到 0–4095；6 个彩色探针相对中性轴色度偏移最大值 ≤5 时判作单色。
+2. 彩色经 5³ 格点与肤色锚点岭回归逆推初始 `M1`（Q10 行和 1024），用 7³ + 8 肤色（351 点、肤色权重 4.5）拟合带一阶剪切阻尼与二阶周期平滑（32 轮 Gauss-Seidel）的 32 扇区连续 `CPXS`，再按含线性负裁切软惩罚（`+0.15 * neg_clip`）的 OKLab 感知误差做 `M1` 收缩精修、6 轮阻尼 `RGB65` 中性轴补偿及 O(65) PAV 单调投影消除高光反转；单色保持 `CPXS` 恒等，从 Q10 权重 `[306,601,117]` 优化三原色配比。
 
 ### C1.20 静照 S2 曲线与高光
 

@@ -106,6 +106,12 @@ static inline void z52_isp_mipu_abort_preview_for_still(volatile z52_isp_mipu_ra
 void z52_isp_mipu_init_if_needed(volatile z52_isp_mipu_ram_t *st);
 void z52_isp_mipu_compose_m1_cmat(
     const volatile z52_mipu_grade_t *grade, uint64_t out_s1, uint32_t col_off);
+void z52_isp_mipu_compose_cpxs_continuous(
+    const volatile int16_t lut[FW_MIPU_S2_CPXS_ROWS][FW_MIPU_S2_CPXS_SECTORS],
+    const volatile int16_t stk[FW_MIPU_S2_CPXS_ROWS][FW_MIPU_S2_CPXS_SECTORS],
+    int have_stk,
+    int is_mono,
+    volatile int16_t *dst[FW_MIPU_S2_CPXS_ROWS]);
 int  z52_isp_mipu_native_curve_s2_before(
     uint64_t *regs, int is_still, uint32_t path_bit, int force_bypass);
 void z52_isp_mipu_native_curve_s2_after(uint64_t *regs);

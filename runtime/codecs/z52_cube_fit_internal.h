@@ -143,15 +143,30 @@ static inline void cf_ycbcr_to_rgb(float y, float cb, float cr, float *r, float 
 }
 
 
+/* Shared 56 KiB parsed .cube working structure (placed at Z52_LUT_IMPORT_WORK_VA,
+ * always guarded by Z52_LUT_SCRATCH_LOCK_VA during import transactions). */
+typedef struct z52_cube_parsed {
+    uint16_t rgb17[Z52_CUBE_RGB17_ELEMS];      /* Q15: 0..32768 (29,478 B) */
+    uint16_t _pad0;                             /* 4-byte align slice_buf */
+    float    slice_buf[2u * 17u * 17u * 3u];    /* 2 active kb slices (6,936 B) */
+    float    neut_raw[65u][3u];                 /* exact float32 neutral axis (780 B) */
+    uint32_t neut_n;
+} z52_cube_parsed_t;
+
+_Static_assert(sizeof(z52_cube_parsed_t) <= Z52_LUT_IMPORT_WORK_SIZE,
+               "z52_cube_parsed_t exceeds 56 KiB Z52_LUT_IMPORT_WORK_SIZE");
+
 /* Shared compiled helpers in runtime/codecs/z52_cube_fit.c */
 void     z52_cf_copy_bytes(void *dst, const void *src, uint32_t len);
 int      z52_cf_solve3x3(const float A[3][3], const float b[3], float out[3]);
-void     z52_cf_eval_rgb17(const uint8_t *rgb17, float r, float g, float b,
-                           float *or_, float *og, float *ob);
+void     z52_cf_eval_rgb17_u16(const uint16_t *rgb17, float r, float g, float b,
+                               float *or_, float *og, float *ob);
+void     z52_cf_pchip_neutral(const float neut_raw[65][3], uint32_t neut_n, float t,
+                              float *or_, float *og, float *ob);
 int32_t  z52_cf_stream_parse_cube_ref(
     const z52_file_ref_t *ref,
     const z52_asset_io_t *io,
-    uint8_t              *rgb17_out,
+    z52_cube_parsed_t    *parsed,
     char                 *title_out,
     uint32_t              title_cap,
     uint16_t             *size_out);
