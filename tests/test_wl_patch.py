@@ -841,8 +841,11 @@ class TestH1AndV3ManifestPairingAndAtomicPublish(unittest.TestCase):
                 )
                 self.assertEqual(r4.returncode, 0, r4.stderr + r4.stdout)
                 self.assertEqual(r4.stdout.count("frees before write=0"), 2)
+            from z52patch.target import Z52_C120_PROFILE
             rp_ram = pm_a["ram_slots"]["raw_precapture"]
-            self.assertLessEqual(rp_ram["offset"] + rp_ram["size"], 0xD000)
+            self.assertEqual(rp_ram["arena"], "patch_ext")
+            self.assertEqual(rp_ram["size"], 25600)
+            self.assertLessEqual(rp_ram["va"] + rp_ram["size"], Z52_C120_PROFILE.budgets.patch_ext_ram_limit_va)
 
             # Failed rebuilds MUST preserve pre-existing valid WL.PATCH & patch_manifest.json byte-for-byte
             orig_patch = patch_a

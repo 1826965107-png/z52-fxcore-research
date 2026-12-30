@@ -508,7 +508,11 @@ class TestModuleIsolationAndPresets(unittest.TestCase):
                 f"Preset '{pname}' RAM {ram.cursor - STATE_RAM_VA:#x} intrudes into +0xD000 driver/loader area",
             )
             self.assertLessEqual(ram.ext_cursor, b.ext_ram_limit_va)
-            self.assertLessEqual(ram.patch_ext_cursor, b.patch_ext_ram_limit_va)
+            self.assertLessEqual(
+                ram.patch_ext_cursor,
+                b.patch_ext_ram_limit_va,
+                f"Preset '{pname}' patch_ext RAM {ram.patch_ext_cursor:#x} exceeds staging boundary",
+            )
 
     def test_zero_direct_firmware_target_imports_outside_target_py(self) -> None:
         import ast

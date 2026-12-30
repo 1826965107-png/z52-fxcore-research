@@ -9,15 +9,18 @@
 
 #define Z52_RAW_PRECAP_MAGIC          0x5A355250u  /* "Z5RP" */
 #define Z52_RAW_PRECAP_VERSION        2u
-#define Z52_RAW_PRECAP_MAX_SLOTS      48u
+#define Z52_RAW_PRECAP_MAX_SLOTS      256u
 #define Z52_RAW_PRECAP_LOG_CAP        32u
-#define Z52_RAW_PRECAP_RAM_BUDGET     5888u
+#define Z52_RAW_PRECAP_RAM_BUDGET     25600u
 
-/* Default pool backpressure headroom thresholds (R5 / D0) */
-#define Z52_RP_DEFAULT_MIN_FREE_35    2u
-#define Z52_RP_DEFAULT_MIN_FREE_3F    2u
-#define Z52_RP_DEFAULT_MIN_FREE_3E    2u
-#define Z52_RP_DEFAULT_MIN_FREE_29    1u
+/* Default pool backpressure headroom thresholds (0 = disabled by default:
+ * PID 0x29/0x3E/0x35 are stock DAG-retried staging pools and PID 0x3F is paced
+ * natively by HSFCPROC; gating at still_reserve silently downgraded mid-burst
+ * frames to JPEG. Fields remain runtime-tunable in Z5RP RAM for diagnostics). */
+#define Z52_RP_DEFAULT_MIN_FREE_35    0u
+#define Z52_RP_DEFAULT_MIN_FREE_3F    0u
+#define Z52_RP_DEFAULT_MIN_FREE_3E    0u
+#define Z52_RP_DEFAULT_MIN_FREE_29    0u
 
 /* Frame decision dimension */
 #define Z52_RP_DEC_STOCK              0u
@@ -204,7 +207,7 @@ typedef struct z52_raw_precap_state {
 } z52_raw_precap_state_t;
 
 _Static_assert(sizeof(z52_raw_precap_state_t) <= Z52_RAW_PRECAP_RAM_BUDGET,
-               "z52_raw_precap_state_t exceeds 5888 B State RAM budget");
+               "z52_raw_precap_state_t exceeds 25600 B State RAM budget");
 #ifdef Z52_RAM_RAW_PRECAPTURE_SIZE
 _Static_assert(sizeof(z52_raw_precap_state_t) <= Z52_RAM_RAW_PRECAPTURE_SIZE,
                "z52_raw_precap_state_t exceeds allocated RAM slot");

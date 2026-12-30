@@ -8,23 +8,10 @@
 
 | 项 | 值 |
 | --- | --- |
-| 日期 / 分支 | 2026-12-30 · `main` · **合并 `feat/shutter-sound-v2`（待合入 `fix/raw-precapture-buffer` 并精简）** |
-| 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：**双档常驻逐字节零漂移、免重刷 `.bi`**——`release` 维持 **`loader_id = 0x53f14b68`**；`debug` 维持 **`loader_id = 0x751f5a4a`** |
-| 动态补丁 (`debug full` / `release full`) | 待合并完成后按最终构建 manifest 更新 |
-| 验证 | 待合并完成后按最终 `selftest.py` / `check_docs.py` 更新 |
-
-### 槽 37 `flag_pred_eval` 按需动态挂载消除冷启对焦掉帧（双档常驻零漂移）
-
-- **框架层默认撤防与按需门控（[z52_ram.h](../runtime/core/z52_ram.h) / [z52_gate.h](../runtime/core/z52_gate.h) / [wl_patch.py](../z52patch/wl_patch.py) / [nraw_opengate.c](../features/video/nraw_opengate/nraw_opengate.c) / [raw_precapture.c](../features/photo/raw_precapture/raw_precapture.c) / [test_architecture_audit.py](../tests/test_architecture_audit.py) / [PITFALLS.md](PITFALLS.md#p-lv-10-槽-37-flag_pred_eval-常驻跳板高频保存恢复导致半按对焦掉帧)）**：
-  - 经 12 组离线 `WL.OBS` 对照定位：`hooks[37][0] != NULL` 时常驻跳板在 `flag_pred_eval` 高频循环导致冷启半按对焦掉帧；默认置空走 8 指令快路径并按需挂载（`z52_slot37_set_demand()`），实机验证恢复 0 丢帧。
-
-### 自定义快门音（`shutter_sound`）v2 升级：防炸定点 DSP、1.0 s、后帘防截断、3 档 SD 音量与机械快门开关（双档常驻零漂移）
-
-- 纯定点防炸 DSP v2（`Z52_ZSM_FLAG_DSP_V2`）、1.0 s（`192,000 B` PCM，`192 KiB` `patch_ext`）、慢门后帘 `table_F1F0[0]` 清零防截断、零 SNOR 双副本 SD 3 档音量（`0x0405`）与机械快门发声开关（`0x0404`）、3 组 0 正弦物理建模预置（`Leica M` / `Mech DSLR` / `Film Click`），宿主/QEMU/实机全通。
-
-### P0/P1 Cortex-A53 性能与缓存优化 + `photo_fx` 柔光方案 B（双档常驻零漂移）
-
-- 非驻留编译 `-mcpu=cortex-a53 -fno-unroll-loops`、`photo_fx` 方案 B 各向同性柔光与 `12 KiB` 滑窗零栈压、`false_color` 8 行条带 + `dc zva` + 自动融合 NEON、`z52_vg` 裁剪剔除与底左直调封装。
+| 日期 / 分支 | 2026-12-30 · `main` · **合并全部并行特性（待核对 RAM/代码基线并精简）** |
+| 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：**双档常驻逐字节零漂移、免重刷 `.bi`**——`release` `0x53f14b68` / `debug` `0x751f5a4a` |
+| 动态补丁 (`debug full` / `release full`) | 待最终构建复核 |
+| 验证 | 待最终 `selftest.py` / `check_docs.py` 复核 |
 
 ### 冷启首次 LiveView 半按对焦丢帧根因修复与公共层收口（双档常驻零漂移）
 
