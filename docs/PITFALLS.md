@@ -41,6 +41,7 @@
 | 插着 USB `push-patch` 后关开机仍为旧补丁或报 `0x2005` | [P-DBG-02](#p-dbg-02-插着-usb-关开机不重载新-wlpatch) |
 | 实况照片机内回放右/底花屏拉丝、报 1s 错、退播死锁重启或删片复用编号无实况 | [P-PB-01](#p-pb-01-实况照片-movieplay-几何裁剪trakmebx-与退播死锁) |
 | 实况照片机内回放播完定格在结尾永久卡死（须拔电池） | [P-PB-02](#p-pb-02-cfr-总帧数-vf--3--1-触发原厂-movieplay-eof-死锁) |
+| 同时开启实况照片与柔光/颗粒时实况回放出现水平撕裂 | [P-PB-03](#p-pb-03-实况照片槽-53-误抓来帧与-lv_mbox-两槽覆写导致水平撕裂) |
 | PTP 批量传输 8 字节拷贝崩溃或未走快路径 | [P-DBG-03](#p-dbg-03-原厂-fw_ptp_payload-返回-4-mod-8-与严格别名优化) |
 | 真机 `screenshot` V1 必报 `ERR_CHANGED`，或 EVF 下 `DISP0` 全零且 `disp` 显示菜单未激活 | [P-DBG-04](#p-dbg-04-真机-expeed-7-disp1-0x2684-稳态读-0x3-且-lcdevf-共用-disp1) |
 
@@ -280,3 +281,9 @@
 
 - **根因**：1）在 Z5 II C1.20 实机 22 份对照样本中（覆盖不同码率、时长、音频长度、末 GOP 帧数与 `mvhd.timescale=30000` 原生时基），**全部 12 份 EOF 卡死样本均为 `30000/1001` CFR 总帧数 `Vf % 3 == 1`**（`58 / 73 / 85 / 88 / 94 / 103` 帧），**全部 10 份正常退播样本均为 `Vf % 3 != 1`**（`41 / 53 / 57 / 74 / 83 / 84 / 87 / 90 / 93 / 96` 帧，包含 `Vlast=3, Alast=1` 的 `93` 帧剪辑；即使将 `mvhd`/`tkhd` 改为原厂 `timescale=30000, duration=Vf*1001`，`88/85/94` 帧仍卡死，说明是原厂 `MOVCS_D` 内部 `mod 3` 帧调度/收尾路径在 `Vf % 3 == 1` 时的边界死锁）；2）`MOVFS_P` 媒体直读同时使用虚表 `+0x10`（`read`）与 `+0x18`（`read_dma`，`0x4071DBF4` / `0x406C7530`）；3）回放批量清孤儿原先每次枚举固定取前 32 项且无游标推进，目录超过 32 项时会遗留后半目录孤儿；4）槽 46（`imb_layout_check`）2.0 s 冷却过长会令冷启半按快门后首张预录偏短。
 - **修法**：在 [z52_live_mux.c](../runtime/codecs/z52_live_mux.c)、[z52_live_mux_android.c](../runtime/codecs/z52_live_mux_android.c) 与 [z52_live_mux_apple.c](../runtime/codecs/z52_live_mux_apple.c) 中对齐原厂 `mvhd/tkhd/mdhd timescale = 30000, duration = count * 1001` 精确整数时基，并在 CFR 模式下遇 `count > 1 && (count % 3 == 1)` 时自动裁去 1 个尾帧（`33 ms`，使其对齐 `count % 3 == 0`，同时自动消除 1 帧尾 GOP；`soun.tkhd` 向下取整且 AAC/LPCM 截齐至 `<= floor(视频时长)`）；在 [live_photo_pb.c](../features/photo/live_photo/live_photo_pb.c)、[live_photo_pb_sync.c](../features/photo/live_photo/live_photo_pb_sync.c) 与 [z52_pb_bridge_addrs.h](../firmware/z52_c120/z52_pb_bridge_addrs.h) 补勾 `vtable+0x18`、在 `lp_pb_reconcile_live_dir()` 引入 `recon_skip` 游标与单次最多 16 轮（512 项）连续扫除、安卓模式优先探测 `LVP_####.JPG`；在 [live_photo.c](../features/photo/live_photo/live_photo.c) / [live_photo_hooks.c](../features/photo/live_photo/live_photo_hooks.c) 与 [z52_wave5.c](../runtime/drivers/z52_wave5.c) 用 `SEQ_CST` Dekker 屏障与二次 `z52_w5_close()` 根除冷启半按快门竞态花屏（已实机验证），将槽 46 冷却缩至 `500 ms` 并在预录不足（`< 75` 帧）时将后录弹性延长至最多 `2.2 s`。
+
+### P-PB-03 实况照片槽 53 误抓来帧与 `lv_mbox` 两槽覆写导致水平撕裂
+
+- **现象**：同时开启实况照片（`live_photo`）与柔光或颗粒（`photo_fx`）拍摄后，机内/外部回放实况视频出现清晰水平撕裂，且实况画面与静照/取景的柔光颗粒效果不一致。
+- **根因**：1）[live_photo_hooks.c](../features/photo/live_photo/live_photo_hooks.c) 在槽 53（`priority=70`，紧随 `photo_fx` `priority=60` 之后）原先直接拷贝当前来帧 `req`（`B_N`），而原厂 6 缓冲池进入槽 53 时 `B_N` 仍可能处于 ISP/RSZ DMA 回写中（[P-LV-06](#p-lv-06-照片效果有徽标但取景无变化)）；开启 `photo_fx` 后，6 帧前被原地施加柔光/颗粒的旧帧被环缓冲复用，ISP DMA 自上而下覆写无特效新帧时与 `lp_copy_fast_neon` 交叉，直接把“上新无特效 / 下旧带特效”的水平撕裂线编码进 HEVC 实况流；2）`lv_mbox` 2 槽乒乓缓冲按 `(busy_slot == 0) ? 1 : 0` 选槽，在 `cap_task` 空闲或休眠期会重复写入最新已发布槽 `slot 0`，与 `cap_task` 醒来读帧形成并发撕裂；3）只读源帧误用 `dc civac` 而非 `dc ivac`。
+- **修法**：[live_photo_hooks.c](../features/photo/live_photo/live_photo_hooks.c) 在 30 fps 节流前每帧记录上一来帧，抓帧时严格校验并读取原厂 `+0xA60` 保留的已完成上一帧（`z52_lv_retained`，保持 `priority=70` 位于 `photo_fx` 之后以同步继承柔光/颗粒且零撕裂），源缓冲改用只读 `z52_mem_dcache_inv_nodsb`（`dc ivac`）；`lv_mbox` 改为严格相对上次发布槽 `snap_slot` 取反选槽，若目标槽正被 `worker_reading_slot` 占用则跳过该次抓帧。

@@ -10,11 +10,14 @@
 | --- | --- |
 | 日期 / 分支 | 2026-12-30 · `main` · **并行功能合入收口（冷启对焦零掉帧 + 快门音 v2 + RAW 预拍 256 槽 + Cortex-A53 NEON/柔光方案 B，双档常驻零漂移）** |
 | 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：**双档常驻逐字节零漂移、免重刷 `.bi`**——`release` **`0x53f14b68`**（80 / 128 槽，167+9 点，cave `36,660 / 180,224 B`）；`debug` **`0x751f5a4a`**（86 / 128 槽，179+9 点，cave `37,252 / 180,224 B`）。未刷入本版 `loader_id` 时须先按 [P-LDR-05](PITFALLS.md#p-ldr-05-已加载-debug-补丁时直接机内刷机卡死在-2030) 进纯原厂态重刷匹配 `eg2270_loader.bi` 并同步替换 `WL.PATCH`（`WL.SKIP` 不可撤销常驻刷写）。 |
-| 动态补丁 (`debug full` / `release full`) | `debug full`（13 模块，含 `ptp_debug`, `observer`）：`738,920 B`（`code = 738,856 / 745,472 B, data = 0 B, bss = 0 B`，`crc32 = 0xba4d284a`，`primary = 51,920 B, ext = 103,424 / 114,688 B, patch_ext = 316,416 / 319,488 B` + 1,520 KiB 共享暂存池）；`release full`（11 动态模块）：`664,760 B`（`code = 664,696 / 745,472 B, data = 0 B, bss = 0 B`，`crc32 = 0xe5debb4f`，`ext = 0 B`）。 |
-| 验证 | **宿主**：`selftest.py` 全量通过（Pure-RO `data = 0 B, bss = 0 B`，双档常驻零漂移，`check_docs` 0 问题）。**QEMU**：各分支基线已验，合入后待按需复跑。**实机**：各并行分支已在 Nikon Z5 II C1.20 分别实机通过（槽 37 按需挂载 0 掉帧、快门音 v2 1.0 s 防炸与后帘防截断、RAW 预拍 187 张全 RAW+JPEG 压穿 `PID 0x3E/0x29 == 0`、柔光方案 B `0xda08200f`）；**合入版 `WL.PATCH`（`0xba4d284a` / `0xe5debb4f`）待实机联合复核**。 |
+| 动态补丁 (`debug full` / `release full`) | `debug full`（13 模块，含 `ptp_debug`, `observer`）：`738,920 B`（`code = 738,856 / 745,472 B, data = 0 B, bss = 0 B`，`crc32 = 0xfe7b1ccb`，`primary = 51,920 B, ext = 103,424 / 114,688 B, patch_ext = 316,416 / 319,488 B` + 1,520 KiB 共享暂存池）；`release full`（11 动态模块）：`665,624 B`（`code = 665,560 / 745,472 B, data = 0 B, bss = 0 B`，`crc32 = 0xe4bda4d9`，`ext = 0 B`）。 |
+| 验证 | **宿主**：`selftest.py` 全量通过（265 项，含实况 `+0xA60` 保留帧抓帧与两槽乒乓防覆写单测；Pure-RO `data = 0 B, bss = 0 B`，双档常驻零漂移，`check_docs` 0 问题）。**QEMU**：各分支基线已验，合入后待按需复跑。**实机**：各并行分支已在 Nikon Z5 II C1.20 分别实机通过（槽 37 按需挂载 0 掉帧、快门音 v2 1.0 s 防炸与后帘防截断、RAW 预拍 187 张全 RAW+JPEG 压穿 `PID 0x3E/0x29 == 0`、柔光方案 B `0xda08200f`）；**合入版 + 实况柔光/颗粒防撕裂 `WL.PATCH`（`0xfe7b1ccb` / `0xe4bda4d9`）待实机联合复核**。 |
 
 ### 2026-12-30 并行特性合入（双档常驻零漂移）
 
+- **实况照片与柔光/颗粒并发水平撕裂修复（[live_photo_hooks.c](../features/photo/live_photo/live_photo_hooks.c) / [live_photo.c](../features/photo/live_photo/live_photo.c) / [live_photo.h](../features/photo/live_photo/live_photo.h) / [P-PB-03](PITFALLS.md#p-pb-03-实况照片槽-53-误抓来帧与-lv_mbox-两槽覆写导致水平撕裂)）**：
+  - 槽 53 实况抓帧（保持 `priority=70` 位于 `photo_fx` 之后）改采经 `z52_lv_retained` 校验的原厂 `+0xA60` 已完成保留帧（节流前逐帧追踪上一来帧，源帧缓存改用只读 `dc ivac`），根除 ISP DMA 覆写柔光/颗粒旧环帧造成的水平撕裂并使实况视频同步继承柔光/颗粒效果；
+  - `lv_mbox` 2 槽乒乓缓冲改为相对 `snap_slot` 严格交替选槽并在目标槽被 `worker_reading_slot` 占用时跳过，消除生产/消费并发撕裂。
 - **冷启半按对焦掉帧根治（[z52_gate.h](../runtime/core/z52_gate.h) / [wl_patch.py](../z52patch/wl_patch.py) / [asset_mgr.c](../runtime/ui/widgets/asset_mgr.c) / [z52_png_service.c](../runtime/drivers/z52_png_service.c) / [z52_ptp_debug.c](../features/debug/ptp_debug/z52_ptp_debug.c)）**：
   - 消除 LiveView `0x41013668` 同步 SD 阻塞（[P-LV-09](PITFALLS.md#p-lv-09-liveview-tick-同步-sd-io-阻塞-0x41013668-导致半按丢帧)），HUD PNG 替换态穿透收口至 `z52_png_service`，`ptp_debug` 按 `(drive, mount_gen)` 缓存 `WL.DBG` 并降低空闲唤醒频率；
   - `wl_patch_init()` 默认撤防高频槽 37（`flag_pred_eval`，[P-LV-10](PITFALLS.md#p-lv-10-槽-37-flag_pred_eval-常驻跳板高频保存恢复导致半按对焦掉帧)），仅由 `nraw_opengate` / `raw_precapture` 通过 `z52_slot37_set_demand()` 按需短暂挂载，实机 5/5 次冷启半按 0 丢帧。

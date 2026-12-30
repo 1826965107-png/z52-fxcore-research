@@ -145,11 +145,25 @@ static int lp_uv_probe_valid(const uint8_t *uv, uint32_t crop_w, uint32_t uv_h, 
     return 1;
 }
 
+static inline void lp_lv_reset_prev(z52_live_photo_state_t *st) {
+    st->lv_prev_y       = 0ULL;
+    st->lv_prev_uv      = 0ULL;
+    st->lv_prev_dim     = 0u;
+    st->lv_prev_strides = 0u;
+    st->lv_prev_origin  = 0u;
+    st->lv_prev_end     = 0u;
+    st->lv_prev_fmt     = 0u;
+}
+
 void z52_live_photo_lv_submit_before(uint64_t *regs) {
     if (!regs || !regs[0]) return;
     z52_live_photo_state_t *st = z52_lp_init_if_needed();
-    if (!__atomic_load_n(&st->active, __ATOMIC_ACQUIRE) || st->mode == Z52_LIVE_MODE_OFF) return;
-    if (!z52_cam_is_photo_mode() || !z52_cam_is_lv_visible()) {
+    if (!__atomic_load_n(&st->active, __ATOMIC_ACQUIRE) || st->mode == Z52_LIVE_MODE_OFF) {
+        lp_lv_reset_prev(st);
+        return;
+    }
+    if (!z52_cam_is_photo_mode() || !z52_cam_is_lv_visible() || z52_cam_is_playback_active()) {
+        lp_lv_reset_prev(st);
         st->lv_warmup_skip = 2u;
         return;
     }
@@ -163,21 +177,85 @@ void z52_live_photo_lv_submit_before(uint64_t *regs) {
     z52_lv_read_drv_geom(req, &g);
     uint64_t desc = req + 0x08ULL;
     uint64_t raw_y = 0ULL, y_pa = 0ULL, y_va = 0ULL, y_bytes = 0ULL;
-    if (!z52_lv_validate_8bit_y(desc, &g, &raw_y, &y_pa, &y_va, &y_bytes)) return;
-    if (g.crop_w < 320u || g.crop_h < 200u || g.uvstride < g.crop_w) return;
+    if (!z52_lv_validate_8bit_y(desc, &g, &raw_y, &y_pa, &y_va, &y_bytes)) {
+        lp_lv_reset_prev(st);
+        return;
+    }
+    if (g.crop_w < 320u || g.crop_h < 200u ||
+        g.uvstride < g.crop_x1 || g.uvstride > 4096u) {
+        lp_lv_reset_prev(st);
+        return;
+    }
 
     uint64_t raw_uv = *(const volatile uint64_t *)(uintptr_t)(desc + FW_LV_DESC_UV_VA_OFF);
-    if (!raw_uv) return;
+    if (!raw_uv) {
+        lp_lv_reset_prev(st);
+        return;
+    }
     uint32_t is_nv12 = (g.fmt == FW_LV_FMT_NV12_8BIT) ? 1u : 0u;
-    uint32_t uv_y0 = is_nv12 ? ((uint32_t)g.crop_y0 >> 1) : (uint32_t)g.crop_y0;
+    uint32_t uy0 = (uint32_t)g.crop_y0;
+    uint32_t uv_y0 = is_nv12 ? (uy0 >> 1) : uy0;
     uint32_t uv_h = is_nv12 ? (g.crop_h >> 1) : g.crop_h;
-    uint64_t uv_addr = raw_uv + (uint64_t)g.uvstride * uv_y0 + (uint64_t)g.crop_x0;
-    uint64_t uv_va = z52_mem_to_cacheable(uv_addr, (uint64_t)g.uvstride * uv_h);
-    if (!uv_va) return;
+    uint64_t uv_bytes = (uint64_t)g.uvstride * uv_h;
+    uint64_t cur_uv_addr = raw_uv + (uint64_t)g.uvstride * uv_y0;
+    uint64_t cur_uv_pa = (cur_uv_addr >= raw_uv) ? z52_mem_to_pa(cur_uv_addr, uv_bytes) : 0ULL;
+    if (!cur_uv_pa) {
+        lp_lv_reset_prev(st);
+        return;
+    }
+
+    /* Track every incoming LV frame BEFORE the 30 fps throttle so old_y/old_uv always
+     * matches the exact producer-retained (+0xA60) immediately-preceding frame at 30/60 fps. */
+    uint32_t dim     = g.buf_w | (g.buf_h << 16);
+    uint32_t strides = g.ystride | (g.uvstride << 16);
+    uint32_t origin  = g.crop_x0 | (uy0 << 16);
+    uint32_t end     = g.crop_x1 | (g.crop_y1 << 16);
+    int same_prev = (st->lv_prev_y != 0ULL && st->lv_prev_uv != 0ULL &&
+                     st->lv_prev_dim == dim && st->lv_prev_strides == strides &&
+                     st->lv_prev_origin == origin && st->lv_prev_end == end &&
+                     st->lv_prev_fmt == g.fmt) ? 1 : 0;
+    uint64_t old_y  = st->lv_prev_y;
+    uint64_t old_uv = st->lv_prev_uv;
+
+    st->lv_prev_y       = raw_y;
+    st->lv_prev_uv      = raw_uv;
+    st->lv_prev_dim     = dim;
+    st->lv_prev_strides = strides;
+    st->lv_prev_origin  = origin;
+    st->lv_prev_end     = end;
+    st->lv_prev_fmt     = g.fmt;
 
     uint64_t now = z52_mem_now_us();
     /* Throttle snapshot copy to 30 fps so 60 fps AF LiveView stays smooth */
     if (st->lv_mbox.last_tap_us != 0ULL && (now - st->lv_mbox.last_tap_us) < 31000ULL) {
+        return;
+    }
+
+    /* Tap strictly from the producer-retained (+0xA60) DMA-complete previous frame rather
+     * than the incoming req buffer (which may still be under ISP/RSZ DMA). Runs at priority 70
+     * after photo_fx (priority 60), so Live clips stay tear-free and inherit Mist/Grain. */
+    if (!same_prev || !z52_lv_retained(old_y, old_uv, g.fmt)) {
+        st->lv_unretained_skips++;
+        return;
+    }
+
+    uint64_t prev_y_addr  = old_y + (uint64_t)g.ystride * uy0;
+    uint64_t prev_uv_addr = old_uv + (uint64_t)g.uvstride * uv_y0;
+    if (prev_y_addr < old_y || prev_uv_addr < old_uv) {
+        st->lv_unretained_skips++;
+        return;
+    }
+    uint64_t prev_y_pa  = z52_mem_to_pa(prev_y_addr, y_bytes);
+    uint64_t prev_y_va  = z52_mem_to_cacheable(prev_y_addr, y_bytes);
+    uint64_t prev_uv_pa = z52_mem_to_pa(prev_uv_addr, uv_bytes);
+    uint64_t prev_uv_va = z52_mem_to_cacheable(prev_uv_addr, uv_bytes);
+    if (!prev_y_pa || !prev_y_va || !prev_uv_pa || !prev_uv_va ||
+        !(prev_y_pa + y_bytes <= y_pa || y_pa + y_bytes <= prev_y_pa) ||
+        !(prev_uv_pa + uv_bytes <= cur_uv_pa || cur_uv_pa + uv_bytes <= prev_uv_pa) ||
+        !(prev_y_pa + y_bytes <= cur_uv_pa || cur_uv_pa + uv_bytes <= prev_y_pa) ||
+        !(prev_uv_pa + uv_bytes <= y_pa || y_pa + y_bytes <= prev_uv_pa) ||
+        !(prev_y_pa + y_bytes <= prev_uv_pa || prev_uv_pa + uv_bytes <= prev_y_pa)) {
+        st->lv_unretained_skips++;
         return;
     }
 
@@ -195,24 +273,29 @@ void z52_live_photo_lv_submit_before(uint64_t *regs) {
         return;
     }
 
-    /* Pick a ping-pong slot not currently read by worker */
-    uint32_t busy_slot = __atomic_load_n(&st->lv_mbox.worker_reading_slot, __ATOMIC_ACQUIRE);
-    uint32_t slot = (busy_slot == 0u) ? 1u : 0u;
+    /* Strictly alternate away from the last published slot so we never overwrite an
+     * unread snapshot; skip this tap if cap_task is still encoding the other slot. */
+    uint32_t last_pub = __atomic_load_n(&st->lv_mbox.snap_slot, __ATOMIC_ACQUIRE);
+    uint32_t slot = (last_pub == 0u) ? 1u : 0u;
+    if (__atomic_load_n(&st->lv_mbox.worker_reading_slot, __ATOMIC_SEQ_CST) == slot) {
+        __atomic_fetch_sub(&st->lv_tap_active, 1u, __ATOMIC_RELEASE);
+        return;
+    }
     uint8_t *dst_y = z52_lp_snap_slot_va(st, slot);
     uint8_t *dst_uv = dst_y + y_plane_sz;
 
-    /* Synchronously snapshot completed LV frame via WB cacheable alias.
-     * Invalidate & probe UV first: if any band is uninitialized all-zero UV (green warmup
-     * frame right after cold boot / menu exit) or within the 2-frame transition skip window,
-     * drop before copying Y so Wave5 never encodes a green reference IDR. */
-    const uint8_t *src_y = (const uint8_t *)(uintptr_t)(y_va + (uint64_t)g.crop_x0);
-    const uint8_t *src_uv = (const uint8_t *)(uintptr_t)uv_va;
+    /* Synchronously snapshot completed (+0xA60) LV frame via WB cacheable alias.
+     * Invalidate (read-only dc ivac) & probe UV first: if any band is uninitialized all-zero UV
+     * (green warmup frame right after cold boot / menu exit) or within the 2-frame transition
+     * skip window, drop before copying Y so Wave5 never encodes a green reference IDR. */
+    const uint8_t *src_y = (const uint8_t *)(uintptr_t)(prev_y_va + (uint64_t)g.crop_x0);
+    const uint8_t *src_uv = (const uint8_t *)(uintptr_t)(prev_uv_va + (uint64_t)g.crop_x0);
     if (g.uvstride == g.crop_w) {
-        z52_mem_dcache_clean_inv_nodsb(src_uv, uv_plane_sz);
+        z52_mem_dcache_inv_nodsb(src_uv, uv_plane_sz);
         z52_mem_dsb_sy();
     } else {
         for (uint32_t r = 0u; r < uv_h; r++) {
-            z52_mem_dcache_clean_inv_nodsb(src_uv + (size_t)r * g.uvstride, g.crop_w);
+            z52_mem_dcache_inv_nodsb(src_uv + (size_t)r * g.uvstride, g.crop_w);
         }
         z52_mem_dsb_sy();
     }
@@ -237,12 +320,12 @@ void z52_live_photo_lv_submit_before(uint64_t *regs) {
         }
     }
     if (g.ystride == g.crop_w) {
-        z52_mem_dcache_clean_inv_nodsb(src_y, y_plane_sz);
+        z52_mem_dcache_inv_nodsb(src_y, y_plane_sz);
         z52_mem_dsb_sy();
         lp_copy_fast_neon(dst_y, src_y, y_plane_sz);
     } else {
         for (uint32_t r = 0u; r < g.crop_h; r++) {
-            z52_mem_dcache_clean_inv_nodsb(src_y + (size_t)r * g.ystride, g.crop_w);
+            z52_mem_dcache_inv_nodsb(src_y + (size_t)r * g.ystride, g.crop_w);
         }
         z52_mem_dsb_sy();
         for (uint32_t r = 0u; r < g.crop_h; r++) {
@@ -260,7 +343,7 @@ void z52_live_photo_lv_submit_before(uint64_t *regs) {
     st->lv_mbox.is_nv12 = is_nv12;
     st->lv_mbox.ts_us = now;
     st->lv_mbox.last_tap_us = now;
-    st->lv_mbox.snap_slot = slot;
+    __atomic_store_n(&st->lv_mbox.snap_slot, slot, __ATOMIC_RELEASE);
     __atomic_store_n(&st->lv_mbox.seq, next_seq, __ATOMIC_SEQ_CST);
     __atomic_fetch_sub(&st->lv_tap_active, 1u, __ATOMIC_RELEASE);
 }

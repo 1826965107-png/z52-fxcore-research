@@ -74,6 +74,13 @@ static int lp_ring_acquire(z52_live_photo_state_t *st) {
     st->frozen_ready = 0u;
     st->lv_mbox.worker_reading_slot = 0xFFFFFFFFu;
     st->lv_mbox.last_tap_us = 0ULL;
+    st->lv_prev_y = 0ULL;
+    st->lv_prev_uv = 0ULL;
+    st->lv_prev_dim = 0u;
+    st->lv_prev_strides = 0u;
+    st->lv_prev_origin = 0u;
+    st->lv_prev_end = 0u;
+    st->lv_prev_fmt = 0u;
     st->lv_warmup_skip = 2u;
     return 0;
 }
@@ -101,7 +108,7 @@ static void lp_capture_preview_i420(z52_live_photo_state_t *st) {
     st->frozen_has_prev = 0u;
     uint32_t seq = __atomic_load_n(&st->lv_mbox.seq, __ATOMIC_ACQUIRE);
     if (seq == 0u || !st->lv_mbox.y_va || !st->lv_mbox.uv_va) return;
-    uint32_t slot = st->lv_mbox.snap_slot;
+    uint32_t slot = __atomic_load_n(&st->lv_mbox.snap_slot, __ATOMIC_ACQUIRE);
     __atomic_store_n(&st->lv_mbox.worker_reading_slot, slot, __ATOMIC_SEQ_CST);
     z52_lp_lv_mbox_t snap = st->lv_mbox;
     if (__atomic_load_n(&st->lv_mbox.seq, __ATOMIC_SEQ_CST) == seq && snap.snap_slot == slot &&
@@ -555,7 +562,7 @@ static void lp_worker_entry(uintptr_t exinf) {
         /* 1. Encode latest tear-free snapshot from ping-pong buffer if new */
         uint32_t seq = __atomic_load_n(&st->lv_mbox.seq, __ATOMIC_ACQUIRE);
         if (seq != last_seq && st->lv_mbox.y_va && st->lv_mbox.uv_va) {
-            uint32_t slot = st->lv_mbox.snap_slot;
+            uint32_t slot = __atomic_load_n(&st->lv_mbox.snap_slot, __ATOMIC_ACQUIRE);
             __atomic_store_n(&st->lv_mbox.worker_reading_slot, slot, __ATOMIC_SEQ_CST);
             z52_lp_lv_mbox_t snap = st->lv_mbox;
             if (__atomic_load_n(&st->lv_mbox.seq, __ATOMIC_SEQ_CST) == seq && snap.snap_slot == slot) {

@@ -217,6 +217,14 @@ typedef struct z52_live_photo_state {
     uint32_t dcf_filtered;
     uint32_t lv_warmup_skip;    /* Remaining transition LV frames to drop after cold start / menu exit */
     uint32_t lv_green_dropped;  /* Diagnostic count of uninitialized zero-UV warmup frames dropped */
+    uint32_t lv_unretained_skips; /* Diagnostic count of unretained/priming LV frames skipped */
+    uint64_t lv_prev_y;         /* Previous incoming LV Y VA (tracked every frame for +0xA60 match) */
+    uint64_t lv_prev_uv;        /* Previous incoming LV UV VA */
+    uint32_t lv_prev_dim;       /* Packed buf_w | (buf_h << 16) */
+    uint32_t lv_prev_strides;   /* Packed ystride | (uvstride << 16) */
+    uint32_t lv_prev_origin;    /* Packed crop_x0 | (crop_y0 << 16) */
+    uint32_t lv_prev_end;       /* Packed crop_x1 | (crop_y1 << 16) */
+    uint32_t lv_prev_fmt;       /* Format code (3=NV16, 4=NV12) */
 
     /* LiveView OSD LIVE badge state (Slot 1 via z52_osd_badge) */
     z52_osd_badge_state_t badge;

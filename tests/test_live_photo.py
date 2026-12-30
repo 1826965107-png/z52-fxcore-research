@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -75,6 +76,7 @@ class TestLivePhotoFeature(unittest.TestCase):
                 "#endif\n",
                 encoding="utf-8",
             )
+            obj_dir = gen_dir / "_objs"
             assert_aarch64_pure_ro(
                 self,
                 [MUX_C, MUX_NIKON_C, MUX_APPLE_C, MUX_ANDROID_C, AAC_C, AUD_C, W5_C, BADGE_C, *LP_SOURCES],
@@ -88,7 +90,13 @@ class TestLivePhotoFeature(unittest.TestCase):
                     ROOT / "runtime" / "ui",
                     ROOT / "features" / "photo" / "live_photo",
                 ],
+                out_dir=obj_dir,
             )
+            if shutil.which("llvm-objdump-21"):
+                hdis = subprocess.check_output(
+                    ["llvm-objdump-21", "-d", str(obj_dir / "live_photo_hooks.o")], text=True
+                )
+                self.assertIn("dc\tivac", hdis)
 
     @unittest.skipUnless(shutil.which("clang"), "clang required")
     def test_hevc_apple_and_android_mux_roundtrip_and_failure_cleanup(self) -> None:
@@ -805,6 +813,241 @@ int main(void) {
                 extra_flags=["-DZ52_LP_PB_HOST_PURE_ONLY=1"],
             )
         self.assertIn("LIVE_PHOTO_PB_HELPERS_OK", res.stdout)
+
+    @unittest.skipUnless(shutil.which("clang"), "clang required")
+    def test_slot53_retained_frame_tap_and_pingpong_safety(self) -> None:
+        harness = r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "fw_api.h"
+
+static uint32_t g_shoot_mode = 0u;
+static uint32_t g_disp_state = 0u;
+static uint32_t g_pb_active  = 0u;
+static uint64_t g_now_us     = 100000ULL;
+static uint32_t g_drv_dim    = (240u << 16) | 320u;
+static uint16_t g_drv_ystr   = 320u;
+static uint16_t g_drv_uvstr  = 320u;
+static uint16_t g_drv_cx0    = 0u;
+static int16_t  g_drv_cy0    = 0;
+static uint16_t g_drv_cx1    = 320u;
+static uint16_t g_drv_cy1    = 240u;
+static uint64_t g_queue[4 * FW_LV_QUEUE_STRIDE / 8];
+static uint8_t  g_gate_ram[4096] __attribute__((aligned(64)));
+static uint8_t  g_lp_ram[32768] __attribute__((aligned(64)));
+
+#undef Z52_STATE_RAM_VA
+#undef FW_SHOOT_MODE_VA
+#undef FW_DISP_VA_STATE_VA
+#undef FW_DISP_DRV_DIM_VA
+#undef FW_DISP_DRV_Y_STRIDE_VA
+#undef FW_DISP_DRV_UV_STRIDE_VA
+#undef FW_DISP_DRV_CROP_X0_VA
+#undef FW_DISP_DRV_CROP_Y0_VA
+#undef FW_DISP_DRV_CROP_X1_VA
+#undef FW_DISP_DRV_CROP_Y1_VA
+#undef FW_LV_QUEUE_VA
+
+#define Z52_STATE_RAM_VA          ((uint64_t)(uintptr_t)g_gate_ram)
+#define Z52_RAM_GATE_VA           ((uint64_t)(uintptr_t)(g_gate_ram + 0x100))
+#define Z52_RAM_GATE_SIZE         1600u
+#define Z52_RAM_LIVE_PHOTO_VA     ((uint64_t)(uintptr_t)g_lp_ram)
+#define Z52_RAM_LIVE_PHOTO_SIZE   sizeof(g_lp_ram)
+#define FW_SHOOT_MODE_VA          ((uint64_t)(uintptr_t)&g_shoot_mode)
+#define FW_DISP_VA_STATE_VA       ((uint64_t)(uintptr_t)&g_disp_state)
+#define Z52_CAM_STATE_TEST_PB_VA  ((uint64_t)(uintptr_t)&g_pb_active)
+#define FW_DISP_DRV_DIM_VA        ((uint64_t)(uintptr_t)&g_drv_dim)
+#define FW_DISP_DRV_Y_STRIDE_VA   ((uint64_t)(uintptr_t)&g_drv_ystr)
+#define FW_DISP_DRV_UV_STRIDE_VA  ((uint64_t)(uintptr_t)&g_drv_uvstr)
+#define FW_DISP_DRV_CROP_X0_VA    ((uint64_t)(uintptr_t)&g_drv_cx0)
+#define FW_DISP_DRV_CROP_Y0_VA    ((uint64_t)(uintptr_t)&g_drv_cy0)
+#define FW_DISP_DRV_CROP_X1_VA    ((uint64_t)(uintptr_t)&g_drv_cx1)
+#define FW_DISP_DRV_CROP_Y1_VA    ((uint64_t)(uintptr_t)&g_drv_cy1)
+#define FW_LV_QUEUE_VA            ((uint64_t)(uintptr_t)g_queue)
+
+static uint32_t g_inv_calls  = 0u;
+#define Z52_MEM_H
+static inline uint64_t z52_mem_to_pa(uintptr_t a, size_t l) { return (a && l) ? (uint64_t)a : 0ULL; }
+static inline uintptr_t z52_mem_to_cacheable(uintptr_t a, size_t l) { return (a && l) ? a : 0u; }
+static inline void z52_mem_dsb_sy(void) {}
+static inline void z52_mem_dcache_inv_nodsb(const void *a, size_t l) { (void)a; (void)l; g_inv_calls++; }
+static inline void z52_mem_wmb(void) { __atomic_thread_fence(__ATOMIC_RELEASE); }
+static inline uint64_t z52_mem_now_us(void) { return g_now_us; }
+static inline void z52_mem_copy64(void *dst, const void *src, size_t n) { memcpy(dst, src, n); }
+
+#include "live_photo_hooks.c"
+
+/* Stubs required by live_photo_hooks.c */
+static uint8_t g_snap_slots[Z52_LIVE_SNAP_SLOTS][320 * 240 * 3 / 2];
+
+z52_live_photo_state_t *z52_lp_init_if_needed(void) { return lp_state(); }
+uint8_t *z52_lp_snap_slot_va(const z52_live_photo_state_t *st, uint32_t slot) {
+    (void)st;
+    return g_snap_slots[slot % Z52_LIVE_SNAP_SLOTS];
+}
+int z52_audio_rec_should_preempt(const z52_audio_rec_t *r, const void *m) { (void)r; (void)m; return 0; }
+void z52_lp_preempt_all(z52_live_photo_state_t *st) { (void)st; }
+void z52_lp_preempt_with_cooldown(z52_live_photo_state_t *st, uint64_t c) { (void)st; (void)c; }
+int z52_lp_pb_is_in_playback_or_mp(void) { return 0; }
+int z52_feature_enabled(uint32_t f) { (void)f; return 1; }
+void z52_osd_badge_sync(volatile z52_osd_badge_state_t *st, const z52_osd_badge_spec_t *sp, const z52_osd_badge_draw_t *dr) {
+    (void)st; (void)sp; (void)dr;
+}
+
+static void set_retained_node(uint64_t y, uint64_t uv, uint32_t fmt, int busy_a58) {
+    memset(g_queue, 0, sizeof(g_queue));
+    uint8_t *base = (uint8_t *)g_queue;
+    uint8_t *node = base + FW_LV_QUEUE_FIRST;
+    node[0] = 1u;
+    *(uint64_t *)(node + 0x20) = y;
+    *(uint64_t *)(node + 0x28) = uv;
+    *(uint32_t *)(node + 0x30) = fmt;
+    *(uint64_t *)(node + 0xB0) = FW_LV_RELEASE_FN;
+    *(uint64_t *)(base + FW_LV_QUEUE_PREV - 8u) = busy_a58 ? (uint64_t)(uintptr_t)node : 0ULL;
+    *(uint64_t *)(base + FW_LV_QUEUE_PREV)      = (uint64_t)(uintptr_t)node;
+}
+
+static void fill_req(uint8_t req[0x140], uint64_t y, uint64_t uv, uint32_t fmt) {
+    memset(req, 0, 0x140);
+    *(uint32_t *)(req + 0x00) = 0u; /* cmd_type = 0 */
+    *(uint32_t *)(req + 0x0C) = 0u; /* disp_state = 0 */
+    uint8_t *desc = req + 0x08;
+    *(uint32_t *)(desc + FW_LV_DESC_FMT_OFF)   = fmt;
+    *(uint64_t *)(desc + FW_LV_DESC_Y_VA_OFF)  = y;
+    *(uint64_t *)(desc + FW_LV_DESC_UV_VA_OFF) = uv;
+}
+
+int main(void) {
+    static uint8_t ybuf[4][320 * 240] __attribute__((aligned(64)));
+    static uint8_t uvbuf[4][320 * 120] __attribute__((aligned(64)));
+    static uint8_t req[0x140] __attribute__((aligned(64)));
+    static uint8_t dummy_ring[64];
+
+    for (int i = 0; i < 4; i++) {
+        memset(ybuf[i], (uint8_t)(0x20 + i * 0x20), sizeof(ybuf[i])); /* 0x20, 0x40, 0x60, 0x80 */
+        memset(uvbuf[i], (uint8_t)(0x80 + i), sizeof(uvbuf[i]));
+    }
+
+    z52_live_photo_state_t *st = lp_state();
+    memset(st, 0, sizeof(*st));
+    st->magic = Z52_LIVE_PHOTO_MAGIC;
+    st->mode = Z52_LIVE_MODE_APPLE;
+    st->active = 1u;
+    st->ring_buf.va = dummy_ring;
+    st->lv_warmup_skip = 0u;
+    st->lv_mbox.worker_reading_slot = 0xFFFFFFFFu;
+    st->lv_mbox.snap_slot = 0u;
+
+    uint64_t regs[2] = { (uint64_t)(uintptr_t)req, 0ULL };
+
+    /* 1. Frame 0: no previous frame yet -> must NOT tap incoming mid-DMA req[0] */
+    memset(g_queue, 0, sizeof(g_queue));
+    fill_req(req, (uint64_t)(uintptr_t)ybuf[0], (uint64_t)(uintptr_t)uvbuf[0], FW_LV_FMT_NV12_8BIT);
+    z52_live_photo_lv_submit_before(regs);
+    assert(st->lv_mbox.seq == 0u);
+    assert(st->lv_unretained_skips == 1u);
+
+    /* 2. Frame 1: photo_fx already graded retained B0 (+0xA60) to 0x77 while incoming req is B1 (0x40).
+     *    live_photo must tap retained B0 (0x77), NOT incoming B1 (0x40), into slot 1 (alternating from 0). */
+    g_now_us += 16667ULL;
+    memset(ybuf[0], 0x77u, sizeof(ybuf[0]));
+    set_retained_node((uint64_t)(uintptr_t)ybuf[0], (uint64_t)(uintptr_t)uvbuf[0], FW_LV_FMT_NV12_8BIT, 0);
+    fill_req(req, (uint64_t)(uintptr_t)ybuf[1], (uint64_t)(uintptr_t)uvbuf[1], FW_LV_FMT_NV12_8BIT);
+    z52_live_photo_lv_submit_before(regs);
+    assert(st->lv_mbox.seq == 1u);
+    assert(st->lv_mbox.snap_slot == 1u);
+    assert(g_inv_calls >= 2u);
+    assert(((const uint8_t *)(uintptr_t)st->lv_mbox.y_va)[0] == 0x77u);
+    assert(((const uint8_t *)(uintptr_t)st->lv_mbox.uv_va)[0] == 0x80u);
+
+    /* 3. Frame 2 (+16.7ms < 31ms throttle): throttled, but MUST still advance lv_prev to B2! */
+    g_now_us += 16667ULL;
+    set_retained_node((uint64_t)(uintptr_t)ybuf[1], (uint64_t)(uintptr_t)uvbuf[1], FW_LV_FMT_NV12_8BIT, 0);
+    fill_req(req, (uint64_t)(uintptr_t)ybuf[2], (uint64_t)(uintptr_t)uvbuf[2], FW_LV_FMT_NV12_8BIT);
+    z52_live_photo_lv_submit_before(regs);
+    assert(st->lv_mbox.seq == 1u);
+
+    /* 4. Frame 3 (+33.3ms >= 31ms): +0xA60 holds B2 (0x60), incoming is B3 (0x80).
+     *    Even with worker_reading_slot==0xFFFFFFFF, must alternate to slot 0 (never overwrite slot 1!). */
+    g_now_us += 16667ULL;
+    set_retained_node((uint64_t)(uintptr_t)ybuf[2], (uint64_t)(uintptr_t)uvbuf[2], FW_LV_FMT_NV12_8BIT, 0);
+    fill_req(req, (uint64_t)(uintptr_t)ybuf[3], (uint64_t)(uintptr_t)uvbuf[3], FW_LV_FMT_NV12_8BIT);
+    z52_live_photo_lv_submit_before(regs);
+    assert(st->lv_mbox.seq == 2u);
+    assert(st->lv_mbox.snap_slot == 0u);
+    assert(((const uint8_t *)(uintptr_t)st->lv_mbox.y_va)[0] == 0x60u);
+    assert(g_snap_slots[1][0] == 0x77u); /* Previous published slot 1 untouched! */
+
+    /* 5. Frame 4: if cap_task is still reading target slot 1 (worker_reading_slot == 1), skip tap safely! */
+    g_now_us += 35000ULL;
+    st->lv_mbox.worker_reading_slot = 1u;
+    set_retained_node((uint64_t)(uintptr_t)ybuf[3], (uint64_t)(uintptr_t)uvbuf[3], FW_LV_FMT_NV12_8BIT, 0);
+    fill_req(req, (uint64_t)(uintptr_t)ybuf[0], (uint64_t)(uintptr_t)uvbuf[0], FW_LV_FMT_NV12_8BIT);
+    z52_live_photo_lv_submit_before(regs);
+    assert(st->lv_mbox.seq == 2u);
+    assert(g_snap_slots[1][0] == 0x77u);
+    assert(g_snap_slots[0][0] == 0x60u);
+
+    /* 6. Once worker finishes reading slot 1, next frame writes cleanly into slot 1 */
+    st->lv_mbox.worker_reading_slot = 0xFFFFFFFFu;
+    g_now_us += 35000ULL;
+    set_retained_node((uint64_t)(uintptr_t)ybuf[0], (uint64_t)(uintptr_t)uvbuf[0], FW_LV_FMT_NV12_8BIT, 0);
+    fill_req(req, (uint64_t)(uintptr_t)ybuf[1], (uint64_t)(uintptr_t)uvbuf[1], FW_LV_FMT_NV12_8BIT);
+    z52_live_photo_lv_submit_before(regs);
+    assert(st->lv_mbox.seq == 3u);
+    assert(st->lv_mbox.snap_slot == 1u);
+    assert(((const uint8_t *)(uintptr_t)st->lv_mbox.y_va)[0] == 0x77u);
+
+    /* 7. If +0xA58 is still non-zero (producer not in submission state), reject retained match */
+    g_now_us += 35000ULL;
+    uint32_t skips_before = st->lv_unretained_skips;
+    set_retained_node((uint64_t)(uintptr_t)ybuf[1], (uint64_t)(uintptr_t)uvbuf[1], FW_LV_FMT_NV12_8BIT, 1);
+    fill_req(req, (uint64_t)(uintptr_t)ybuf[2], (uint64_t)(uintptr_t)uvbuf[2], FW_LV_FMT_NV12_8BIT);
+    z52_live_photo_lv_submit_before(regs);
+    assert(st->lv_mbox.seq == 3u);
+    assert(st->lv_unretained_skips == skips_before + 1u);
+
+    /* 8. Playback active resets lv_prev_y and re-arms warmup skip */
+    g_pb_active = 1u;
+    z52_live_photo_lv_submit_before(regs);
+    assert(st->lv_prev_y == 0ULL);
+    assert(st->lv_warmup_skip == 2u);
+    g_pb_active = 0u;
+
+    /* 9. Leaving LiveView resets lv_prev_y and re-arms warmup skip */
+    st->lv_prev_y = (uint64_t)(uintptr_t)ybuf[0];
+    st->lv_warmup_skip = 0u;
+    g_disp_state = 2u;
+    z52_live_photo_lv_submit_before(regs);
+    assert(st->lv_prev_y == 0ULL);
+    assert(st->lv_warmup_skip == 2u);
+
+    printf("LIVE_PHOTO_RETAINED_TAP_OK\n");
+    return 0;
+}
+"""
+        with tempfile.TemporaryDirectory() as td:
+            gen_dir = prepare_target_gen_dir(Path(td))
+            hpath = Path(td) / "harness_tap.c"
+            hpath.write_text(harness, encoding="utf-8")
+            res = compile_and_run_host_c(
+                self,
+                [hpath],
+                include_dirs=[
+                    gen_dir,
+                    ROOT / "firmware" / "z52_c120",
+                    ROOT / "runtime" / "core",
+                    ROOT / "runtime" / "services",
+                    ROOT / "runtime" / "drivers",
+                    ROOT / "runtime" / "codecs",
+                    LP_DIR,
+                ],
+                ram_slots="#ifndef Z52_RAM_SLOTS_H\n#define Z52_RAM_SLOTS_H\n#endif\n",
+            )
+        self.assertIn("LIVE_PHOTO_RETAINED_TAP_OK", res.stdout)
 
 
 if __name__ == "__main__":
