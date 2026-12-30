@@ -34,6 +34,12 @@
   - 经 C1.20 ROM ELF64 反汇编核实原厂底左坐标系同步封装 `fw_vg_set_scissor_bl`（`0x402F1354`）、`fw_vg_fill_rect_bl`（`0x402F1524`）、`fw_vg_stroke_rect_bl`（`0x402F1820`），默认后端按批缓存一次 `sh` 消除逐图元冗余 `fw_vg_get_surface_info` IPC；
   - 在 `z52_vg_execute_batch` 入口前增加 CPU 侧有效裁剪框包围盒剔除（描边矩形按 `(stroke_w + 1) / 2` 外扩防误裁），保留原 `exec_arrow` 几何精度不降级。
 
+### 槽 37 `flag_pred_eval` 按需动态挂载消除冷启对焦掉帧（双档常驻零漂移）
+
+- **框架层默认撤防与按需门控（[z52_ram.h](../runtime/core/z52_ram.h) / [z52_gate.h](../runtime/core/z52_gate.h) / [wl_patch.py](../z52patch/wl_patch.py) / [nraw_opengate.c](../features/video/nraw_opengate/nraw_opengate.c) / [raw_precapture.c](../features/photo/raw_precapture/raw_precapture.c) / [test_architecture_audit.py](../tests/test_architecture_audit.py) / [PITFALLS.md](PITFALLS.md#p-lv-10-槽-37-flag_pred_eval-常驻跳板高频保存恢复导致半按对焦掉帧)）**：
+  - 经 12 组离线 `WL.OBS` 对照定位：只要 `hooks[37][0] != NULL`，常驻 `b_cond_skip` 跳板在 `flag_pred_eval`（`0x403A8D98`）高频循环中保存/恢复 `416 B` + `q0..q8` 导致冷启半按对焦掉 `50~100 ms`；取消注册槽 37 后全功能 13F 连续 5/5 次半按 0 丢帧。
+  - `wl_patch_init()` 现默认将 `hooks[37][0]` 置空走 8 指令快路径并缓存分发入口至 `z52_gate_state_t.slot37_entry_va`（免重刷 `.bi`）；`nraw_opengate`（仅视频模式 6K 首次恢复前）与 `raw_precapture`（仅 C15/C30 生效期）通过 `z52_slot37_set_demand()` 按需短暂挂载，`test_architecture_audit.py` 新增 `test_slot37_flag_pred_eval_uses_on_demand_gate` 强制防呆；`debug full` 实机（`crc32 = 0xdb52ea73`）验证冷启对焦恢复正常。
+
 ### 冷启首次 LiveView 半按对焦丢帧根因修复与公共层收口（双档常驻零漂移）
 
 - **消除 LiveView `0x41013668` 同步 SD 阻塞与架构硬门禁（[asset_mgr.c](../runtime/ui/widgets/asset_mgr.c) / [z52_asset_svc.h](../runtime/services/z52_asset_svc.h) / [z52_asset_svc.c](../runtime/services/z52_asset_svc.c) / [test_architecture_audit.py](../tests/test_architecture_audit.py) / [PITFALLS.md](PITFALLS.md#p-lv-09-liveview-tick-同步-sd-io-阻塞-0x41013668-导致半按丢帧)）**：

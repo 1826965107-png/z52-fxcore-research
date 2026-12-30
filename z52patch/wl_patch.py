@@ -88,6 +88,7 @@ def emit_wl_entry_source(
     entry_lines: list[str] = [
         "/* Auto-generated Loader v3 WL.PATCH entry point (single-entry hooks, ticks, and runtime .data tables). */",
         '#include "z52_loader_api.h"',
+        '#include "z52_gate.h"',
         '#include "z52_menu_kit.h"',
         "",
     ]
@@ -156,6 +157,14 @@ def emit_wl_entry_source(
         st_id = 0 if rec["stage"] == "before" else 1
         efn = str(rec["entry_fn"])
         entry_lines.append(f"    if (api->register_hook({sid}u, {st_id}u, {efn}) != 0) return -3;")
+        if sid == 37 and st_id == 0:
+            entry_lines.extend([
+                "    /* Disarm hot Slot 37 (flag_pred_eval) by default; owners arm it on demand via z52_slot37_set_demand(). */",
+                f"    z52_gate_state()->slot37_entry_va = (uint64_t)(uintptr_t){efn};",
+                "    z52_gate_state()->slot37_demand_mask = 0u;",
+                "    *(volatile uint64_t *)(uintptr_t)(Z52_RAM_LOADER_VA + 0x0C0u + 37u * 16u) = 0ULL;",
+                '    __asm__ volatile("dmb ishst" ::: "memory");',
+            ])
     entry_lines.extend(f"    {fn}();" for fn in inits)
     if recorder is not None:
         entry_lines.extend(recorder.emit_c_apply_stmts())

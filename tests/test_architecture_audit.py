@@ -1275,6 +1275,28 @@ int main(void) {{
             "Blocking SD asset I/O found in features/:\n  " + "\n  ".join(violations),
         )
 
+    def test_slot37_flag_pred_eval_uses_on_demand_gate(self) -> None:
+        """Hard LiveView gate: Slot 37 (flag_pred_eval, 0x403A8D98) is ultra-hot during AF/HUD updates.
+
+        wl_patch_init() disarms hooks[37][0] = NULL by default so the resident b_cond_skip trampoline
+        takes its 8-instruction zero-FP fast path; every feature registering 'flag_pred_eval' MUST
+        manage its demand via z52_slot37_set_demand().
+        """
+        violations: list[str] = []
+        for fpy in sorted((ROOT / "features").rglob("feature.py")):
+            if '"flag_pred_eval"' not in fpy.read_text(encoding="utf-8"):
+                continue
+            feat_dir = fpy.parent
+            c_srcs = "\n".join(c.read_text(encoding="utf-8") for c in sorted(feat_dir.glob("*.c")))
+            if "z52_slot37_set_demand(" not in c_srcs:
+                violations.append(f"{feat_dir.relative_to(ROOT)}: registers flag_pred_eval without z52_slot37_set_demand()")
+        self.assertEqual(
+            violations,
+            [],
+            "Slot 37 (flag_pred_eval) subscribers must gate demand via z52_slot37_set_demand():\n  "
+            + "\n  ".join(violations),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

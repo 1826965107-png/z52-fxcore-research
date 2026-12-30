@@ -162,7 +162,9 @@ static int rp_ui_hsfc_active(void);
 
 void z52_raw_precap_tick(void) {
     z52_raw_precap_state_t *st = rp_init_if_needed();
-    if (rp_ui_hsfc_active()) {
+    int hsfc = rp_ui_hsfc_active();
+    z52_slot37_set_demand(Z52_SLOT37_OWNER_RAW_PRECAP, hsfc);
+    if (hsfc) {
         uint32_t desired = z52_hud_map_normal_qual_prop(z52_still_read_normal_quality_pref());
         (void)z52_hud_sync_prop_u32(FW_PROP_ID_LV_HUD_QUAL, desired);
         st->hud_qual_overridden = 1u;

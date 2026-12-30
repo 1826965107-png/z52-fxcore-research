@@ -38,8 +38,10 @@ typedef struct z52_gate_state {
     uint32_t arm_source;     /* +0x14: Z52_ARM_SRC_* */
     uint32_t ever_armed;     /* +0x18: latched 1 once armed; blocks FW update */
     uint32_t poll_count;     /* +0x1C: heartbeat incremented by z52_gate_poll */
-    uint32_t last_probe_rc;  /* +0x20: last SD .arm probe status */
-    uint32_t reserved[7];    /* +0x24..+0x3F: padded to 64 bytes */
+    uint32_t last_probe_rc;      /* +0x20: last SD .arm probe status */
+    uint32_t slot37_demand_mask; /* +0x24: active owners requiring Slot 37 (flag_pred_eval) */
+    uint64_t slot37_entry_va;    /* +0x28: Pure-RO Slot 37 dispatcher VA (armed on demand only) */
+    uint32_t reserved[4];        /* +0x30..+0x3F: padded to 64 bytes */
 } z52_gate_state_t;
 
 typedef struct z52_persist_state {

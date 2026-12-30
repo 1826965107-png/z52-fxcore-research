@@ -24,7 +24,7 @@
 | JPEG 预编码连拍漏处理 / QEMU 读不回 JPEG 寄存器 | [P-LV-04](#p-lv-04-jpeg-同地址去重与-qemu-只写寄存器) |
 | 照片柔光/颗粒有徽标但取景无变化或叠加闪烁 | [P-LV-06](#p-lv-06-照片效果有徽标但取景无变化)、[P-LV-07](#p-lv-07-柔光叠加-hp5-高时偶发闪烁) |
 | 视频 3D LUT 待机/N-RAW 像叠两层 LUT，录制后恢复 | [P-LV-08](#p-lv-08-槽-53-与槽-17-双重处理与-mode-1-直通) |
-| 冷启动首次 LiveView 半按对焦精确丢 4 帧（`83.4 ms`），进一次菜单恢复 | [P-LV-09](#p-lv-09-liveview-tick-同步-sd-io-阻塞-0x41013668-导致半按丢帧) |
+| 冷启动首次 LiveView 半按对焦精确丢 4 帧（`83.4 ms`），进一次菜单恢复 | [P-LV-09](#p-lv-09-liveview-tick-同步-sd-io-阻塞-0x41013668-导致半按丢帧)、[P-LV-10](#p-lv-10-槽-37-flag_pred_eval-常驻跳板高频保存恢复导致半按对焦掉帧) |
 | View Assist 或监看 LUT 不生效、互相覆盖 | [P-CLR-01](#p-clr-01-view-assist-双槽位与-g14) |
 | S-Log3 / Log3G10 的纯蓝变死黑 | [P-CLR-02](#p-clr-02-宽色域蓝原色的负亮度截断) |
 | Loader 模式下 LUT 槽全显示 Empty | [P-CLR-03](#p-clr-03-lut-槽全显示-empty) |
@@ -165,6 +165,12 @@
 - **现象**：冷启动首次进入 LiveView 后（即使关闭所有 LUT/FX/实况），在暗光 `30 → 60 fps` 半按对焦瞬间显示提交（槽 17）精确卡顿 `83.4 ms`（丢 4 帧），而上游 ISP（槽 12）无丢帧；进一次菜单重建 LiveView 后恢复。
 - **根因**：业务 `*_tick()` 运行在原厂 LiveView 管线线程 `0x41013668` 上，若在 tick 内调用 `z52_asset_ensure_dirs()` 或无条件 `z52_asset_cfg_sync()`，同步 SD VFS 建目录/读盘会阻塞 `0x41013668` 约 `230 ms`，破坏首次 LiveView 会话的显示节拍；此外关闭态无条件 `res->bypass_cache = 1` 与 `ptp_debug` 20 Hz `WL.DBG` 轮询也会在 LiveView 期间增加无谓开销。
 - **修法**：[asset_mgr.c](../runtime/ui/widgets/asset_mgr.c) 在菜单打开/换卡时按 `z52_asset_mgr_desc_t.import_dir` 统一调用 `z52_asset_ensure_dirs()`（`lib_dir` 已由 [z52_asset_svc.c](../runtime/services/z52_asset_svc.c) 导入时按需创建，不重复声明）；tick 内仅调用零 I/O 快路径 `z52_asset_cfg_flush_if_dirty()`；[test_architecture_audit.py](../tests/test_architecture_audit.py) 硬禁在 `z52_*_tick()` 中调用 `z52_asset_ensure_dirs(` / `z52_asset_cfg_sync(`。
+
+### P-LV-10 槽 37 `flag_pred_eval` 常驻跳板高频保存恢复导致半按对焦掉帧
+
+- **现象**：冷启动首次进入 LiveView 后（即使关闭所有业务功能开关），半按快门从 `30 fps` 切 `60 fps` 瞬间显示提交（槽 17）连掉 3～6 帧（`50~100 ms`），且只要 `nraw_opengate` 或 `raw_precapture` 任一功能注册了槽 37 均会复现。
+- **根因**：`flag_pred_eval`（槽 37，`0x403A8D98`）是原厂 UI/HUD/对焦框超高频谓词求值循环；一旦常驻 `hooks[37][0] != NULL`，[z52_loader.h](../runtime/core/z52_loader.h) 的 `b_cond_skip` 跳板在每次求值时都要开 `416 B` 栈帧并保存/恢复全部 31 个 GPR、`NZCV` 与 9 个 128-bit NEON/FP 寄存器 `q0..q8`，在高频循环中挤占显示提交。
+- **修法**：[wl_patch.py](../z52patch/wl_patch.py) 在 `wl_patch_init()` 中默认将 `hooks[37][0]` 置空（让常驻跳板走 8 指令零栈帧快路径，免重刷 `.bi`），将分发入口存入 [z52_ram.h](../runtime/core/z52_ram.h) `z52_gate_state_t.slot37_entry_va`；各订阅方仅在确需生效时通过 [z52_gate.h](../runtime/core/z52_gate.h) `z52_slot37_set_demand()` 按需短暂挂载（`nraw_opengate` 仅视频模式首次 6K 恢复前、`raw_precapture` 仅 C15/C30 生效期），[test_architecture_audit.py](../tests/test_architecture_audit.py) 强制校验所有槽 37 订阅方接入该门控。
 
 ## 色彩
 

@@ -507,6 +507,9 @@ void z52_og_ui_restore_before(uint64_t *regs) {
         rd32(FW_OG_POWER_STATE_VA) >= FW_OG_POWER_SHUTDOWN) return;
     z52_nraw_og_sync_from_persist(st);
     og_restore_once(st);
+    if (__atomic_load_n(&st->restore_checked, __ATOMIC_ACQUIRE) != 0u) {
+        z52_slot37_set_demand(Z52_SLOT37_OWNER_NRAW, 0);
+    }
 }
 
 static void nraw_sync_hud_vid_fmt(volatile z52_nraw_opengate_state_t *st) {
@@ -599,6 +602,11 @@ void z52_nraw_opengate_tick(void) {
         update_bitrate_estimate(st, w, h, factor);
     }
     nraw_sync_hud_vid_fmt(st);
+    int need_s37 = z52_cam_is_video_mode() &&
+                   z52_feature_enabled(Z52_FEAT_OPENGATE_NRAW) &&
+                   !__atomic_load_n(&st->restore_checked, __ATOMIC_ACQUIRE) &&
+                   (st->format_mode >= Z52_NRAW_FMT_6K_16_9 || rd32(FW_OG_NRAW_SIZE_VA) == 6u);
+    z52_slot37_set_demand(Z52_SLOT37_OWNER_NRAW, need_s37);
 }
 
 /* Only the second comparison decides the rebuild. Capture the decision
