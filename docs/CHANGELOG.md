@@ -8,10 +8,16 @@
 
 | 项 | 值 |
 | --- | --- |
-| 日期 / 分支 | 2026-12-30 · `main` · **并行功能合入收口（冷启对焦零掉帧 + 快门音 v2 + RAW 预拍 256 槽 + Cortex-A53 NEON/柔光方案 B，双档常驻零漂移）** |
+| 日期 / 分支 | 2026-12-30 · `feat/mp-32-fullscreen` · **3:2 机内满屏 MoviePlay 与单图封面预览（LCD，双档常驻零漂移）** |
 | 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：**双档常驻逐字节零漂移、免重刷 `.bi`**——`release` **`0x53f14b68`**（80 / 128 槽，167+9 点，cave `36,660 / 180,224 B`）；`debug` **`0x751f5a4a`**（86 / 128 槽，179+9 点，cave `37,252 / 180,224 B`）。未刷入本版 `loader_id` 时须先按 [P-LDR-05](PITFALLS.md#p-ldr-05-已加载-debug-补丁时直接机内刷机卡死在-2030) 进纯原厂态重刷匹配 `eg2270_loader.bi` 并同步替换 `WL.PATCH`（`WL.SKIP` 不可撤销常驻刷写）。 |
-| 动态补丁 (`debug full` / `release full`) | `debug full`（13 模块，含 `ptp_debug`, `observer`）：`738,920 B`（`code = 738,856 / 745,472 B, data = 0 B, bss = 0 B`，`crc32 = 0xba4d284a`，`primary = 51,920 B, ext = 103,424 / 114,688 B, patch_ext = 316,416 / 319,488 B` + 1,520 KiB 共享暂存池）；`release full`（11 动态模块）：`664,760 B`（`code = 664,696 / 745,472 B, data = 0 B, bss = 0 B`，`crc32 = 0xe5debb4f`，`ext = 0 B`）。 |
-| 验证 | **宿主**：`selftest.py` 全量通过（Pure-RO `data = 0 B, bss = 0 B`，双档常驻零漂移，`check_docs` 0 问题）。**QEMU**：各分支基线已验，合入后待按需复跑。**实机**：各并行分支已在 Nikon Z5 II C1.20 分别实机通过（槽 37 按需挂载 0 掉帧、快门音 v2 1.0 s 防炸与后帘防截断、RAW 预拍 187 张全 RAW+JPEG 压穿 `PID 0x3E/0x29 == 0`、柔光方案 B `0xda08200f`）；**合入版 `WL.PATCH`（`0xba4d284a` / `0xe5debb4f`）待实机联合复核**。 |
+| 动态补丁 (`debug full` / `release full`) | `debug full`（13 模块，含 `ptp_debug`, `observer`）：`743,016 B`（`code = 742,952 / 745,472 B, data = 0 B, bss = 0 B`，`crc32 = 0xed84cbd1`，`primary = 52,032 B, ext = 103,424 / 114,688 B, patch_ext = 316,416 / 319,488 B` + 1,520 KiB 共享暂存池）；`release full`（11 动态模块）：`669,288 B`（`code = 669,224 / 745,472 B, data = 0 B, bss = 0 B`，`crc32 = 0xd753f637`，`ext = 0 B`）。 |
+| 验证 | **宿主**：`selftest.py` 267 项全量通过（Pure-RO `data = 0 B, bss = 0 B`，双档常驻零漂移，`check_docs` 0 问题）。**QEMU**：各基线模块已验。**实机**：Nikon Z5 II C1.20 实机验证 `debug` `0xed84cbd1`（`t1_open_hits=13, lcd_patches=12, t2_hits=2407`, `pb_cover_hits=36, pb_cover_patches=32`），`live_photo` / H.265 3:2 OpenGate / N-RAW 3:2 OpenGate LCD 满屏 MoviePlay（`1024×680`）与单图封面预览（`1024×682`）及 16:9 / EVF 透传均通过。 |
+
+### 2026-12-30 LCD 3:2 满屏 MoviePlay 与单图封面预览（0 新增常驻槽位）
+
+- **统一回放显示仲裁器（[z52_mp_disp.c](../runtime/drivers/z52_mp_disp.c) / [z52_pb_bridge_addrs.h](../firmware/z52_c120/z52_pb_bridge_addrs.h) / [SENSOR_VIDEO.md](reference/SENSOR_VIDEO.md#32-机内满屏回放与封面预览lcd)）**：
+  - 以 0 新增常驻槽位、64 B 主状态 RAM（`mp_disp`）按 `live_photo` > `h265_opengate` > `nraw_opengate` 优先级仲裁；双回调 CAS 包装 MoviePlay Task 1/2（`0x0A047C4358`/`0x0A047C9EA0`）将 LCD `entry[0]` 重写为 `1024×680` 满屏并封堵显示切换竞态，EVF/HDMI 保持原厂；
+  - 同步 CAS 包装单图解码/缩放邮箱回调（`0x0A049AE978 → 0x407E9468`），将 H.265 3:2 `.MOV` 与 N-RAW 3:2 `.NEV`/`.MP4` 代理（`NCM2 1920×1080` / `NCM1 640×360`）的 LCD 封面及概览/直方图子视口扩展至 `1024×682` 3:2（快翻 NCTG 未命中经 `0x406C6254(kind=2)` NCTH 安全填充，不改 `[img_info+0x39A/0x39C]`），实机全通。
 
 ### 2026-12-30 并行特性合入（双档常驻零漂移）
 

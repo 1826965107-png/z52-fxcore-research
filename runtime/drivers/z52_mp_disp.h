@@ -13,10 +13,11 @@
  *   1. MoviePlay Task 1 (FW_MP_TASK1_CB_SLOT_VA) & Task 2 (FW_MP_TASK2_CB_SLOT_VA):
  *      rewrites LCD entry[0] (1024x576 @ y=52..628 -> 1024x680 @ y=0..680).
  *   2. Single-image Playback Decode/Resize Worker (FW_PB_DEC_CB_SLOT_VA):
- *      rewrites LCD 16:9 cover rect (1024x576 @ y=52/53 -> 1024x682 @ y=0, plus
+ *      rewrites LCD 16:9 cover rect (y=52..54, h=574/576 -> 1024x682 @ y=0, plus
  *      Overview/Histogram 16:9 sub-viewports -> 3:2 centered) for verified 3:2
- *      H.265 OpenGate (.MOV) and N-RAW OpenGate (.NEV / .MP4 proxy) clips,
- *      keeping [img_info+0x39A/0x39C] (1920x1080) untouched for JPEG SOF checks.
+ *      H.265 OpenGate (.MOV) and N-RAW OpenGate (.NEV / .MP4 proxy) clips with
+ *      NCM2 (1920x1080) or NCM1 (640x360) preview JPEGs, keeping
+ *      [img_info+0x39A/0x39C] untouched for JPEG SOF checks.
  *
  * Zero writable .data/.bss, zero libc, zero runtime/ui dependency.
  */
@@ -47,8 +48,8 @@ typedef struct z52_mp_disp_nctg {
 int z52_mp_disp_patch_lcd_rect(uint8_t rect[28]);
 
 /* Pure helper (Single-image Playback cover): validate LCD buffer (1024x682)
- * and 16:9 letterboxed destination rect (full-screen 1024x576 @ y=52/53 or
- * Overview/Histogram sub-viewport), expanding vertically centered to 3:2
+ * and 16:9 letterboxed destination rect (full-screen 1024x574/576 @ y=52..54
+ * or Overview/Histogram sub-viewport), expanding vertically centered to 3:2
  * (even-aligned for IMPRSZ). Returns 1 if patched, 0 otherwise. */
 int z52_mp_disp_patch_pb_cover_rect(
     uint16_t buf_w, uint16_t buf_h,

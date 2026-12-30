@@ -1,14 +1,10 @@
 #include "z52_mp_disp.h"
+#include "z52_mem.h"
 #include "z52_pb_bridge_addrs.h"
+#include "z52_ram.h"
 
-#ifdef Z52_MP_DISP_HOST_PURE_ONLY
-#  include <stddef.h>
-#else
-#  include "z52_mem.h"
-#  include "z52_ram.h"
-#  ifndef Z52_RAM_MP_DISP_VA
-#    error "Z52_RAM_MP_DISP_VA must be provided by generated z52_ram_slots.h"
-#  endif
+#ifndef Z52_RAM_MP_DISP_VA
+#  error "Z52_RAM_MP_DISP_VA must be provided by generated z52_ram_slots.h"
 #endif
 
 static inline uint16_t mp_disp_rd16(const uint8_t *p) {
@@ -107,8 +103,6 @@ int z52_mp_disp_patch_pb_cover_rect(
 
     return 0;
 }
-
-#ifndef Z52_MP_DISP_HOST_PURE_ONLY
 
 #define Z52_MP_DISP_MAGIC 0x4D504453u /* "MPDS" */
 
@@ -540,5 +534,3 @@ int z52_mp_disp_read_nctg_snapshot(uint32_t cur_fid, z52_mp_disp_nctg_t *out) {
     MP_DISP_NCTG_UNLOCK(mtx);
     return hit;
 }
-
-#endif /* !Z52_MP_DISP_HOST_PURE_ONLY */

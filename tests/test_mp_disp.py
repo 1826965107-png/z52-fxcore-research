@@ -93,17 +93,10 @@ class TestMpDispDriver(unittest.TestCase):
 #include "z52_mem.h"
 
 /* Host hooks for ROM Task 1 / Task 2 / PB Decode Worker originals and NCTG mutex/loader */
-static uint32_t g_t1_orig_calls = 0u;
-static uint32_t g_t1_last_flags = 0u;
 static uint16_t g_t1_seen_lcd_h = 0u;
-
-static uint32_t g_t2_orig_calls = 0u;
-static uint32_t g_t2_last_flags = 0u;
 static uint16_t g_t2_seen_lcd_h = 0u;
 static uint16_t g_t2_seen_lcd_y0 = 0u;
 static uint16_t g_t2_seen_lcd_y1 = 0u;
-
-static uint32_t g_pb_orig_calls = 0u;
 static uint16_t g_pb_seen_x = 0u, g_pb_seen_y = 0u, g_pb_seen_w = 0u, g_pb_seen_h = 0u;
 
 static int      g_nctg_lock_depth = 0;
@@ -124,21 +117,18 @@ static uint16_t rd16(uint64_t va) { return *(const volatile uint16_t *)(uintptr_
 static uint64_t rd64(uint64_t va) { return *(const volatile uint64_t *)(uintptr_t)va; }
 
 void z52_mp_disp_host_task1_orig(uint32_t flags) {
-    g_t1_orig_calls++;
-    g_t1_last_flags = flags;
+    (void)flags;
     g_t1_seen_lcd_h = rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H);
 }
 
 void z52_mp_disp_host_task2_orig(uint32_t flags) {
-    g_t2_orig_calls++;
-    g_t2_last_flags = flags;
+    (void)flags;
     g_t2_seen_lcd_h  = rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H);
     g_t2_seen_lcd_y0 = rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y0);
     g_t2_seen_lcd_y1 = rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y1);
 }
 
 void z52_mp_disp_host_pb_dec_orig(void *msg) {
-    g_pb_orig_calls++;
     uint64_t req = rd64((uint64_t)(uintptr_t)msg + FW_PB_DEC_MSG_REQ_OFF);
     g_pb_seen_x = rd16(req + FW_PB_DEC_REQ_DSTX_OFF);
     g_pb_seen_y = rd16(req + FW_PB_DEC_REQ_DSTY_OFF);
@@ -567,6 +557,7 @@ int main(void) {
     assert(rd64(FW_MP_TASK1_CB_SLOT_VA) == FW_MP_TASK1_CB_ORIG_VA);
     assert(rd64(FW_MP_TASK2_CB_SLOT_VA) == FW_MP_TASK2_CB_ORIG_VA);
     assert(rd64(FW_PB_DEC_CB_SLOT_VA)   == FW_PB_DEC_CB_ORIG_VA);
+    assert(g_nctg_lock_calls > 0u && g_nctg_lock_depth == 0);
 
     printf("MP_DISP_HOST_ALL_OK\n");
     return 0;
