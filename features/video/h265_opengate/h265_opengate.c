@@ -540,17 +540,14 @@ static int hv_mp_disp_is_3_2(uint32_t cur_fid, uint16_t info_w, uint16_t info_h)
     if ((cur_fid & 0xFu) != FW_DCF_EXT_MOV) {
         return 0;
     }
-    if (info_w != 3840u || info_h != 2160u) {
+    if (info_w != 3840u || (info_h != 2160u && info_h != 2560u)) {
         return 0;
     }
-    uint32_t tag101_wh = 0u;
-    uint16_t proxy_flag = 1u;
-    if (!z52_mp_disp_read_nctg_snapshot(
-            cur_fid, &tag101_wh, &proxy_flag,
-            (uint16_t *)0, (uint16_t *)0, (uint8_t *)0)) {
+    z52_mp_disp_nctg_t nctg;
+    if (!z52_mp_disp_read_nctg_snapshot(cur_fid, &nctg)) {
         return 0;
     }
-    return (tag101_wh == 0x0A000F00u && proxy_flag == 0u) ? 1 : 0;
+    return (nctg.tag101_wh == 0x0A000F00u && nctg.proxy_flag == 0u) ? 1 : 0;
 }
 
 static void hv_sync_mp_disp(void) {

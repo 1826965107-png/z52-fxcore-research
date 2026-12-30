@@ -20,8 +20,8 @@ uint32_t fw_prop_get(uint32_t prop_id) { (void)prop_id; return 0u; }
 void fw_prop_set(uint32_t prop_id, uint32_t val) { (void)prop_id; (void)val; }
 int z52_mp_disp_set(uint32_t owner, z52_mp_disp_query_fn_t fn) { (void)owner; (void)fn; return 1; }
 void z52_mp_disp_clear(uint32_t owner) { (void)owner; }
-int z52_mp_disp_read_nctg_snapshot(uint32_t fid, uint32_t *t, uint16_t *p, uint16_t *w, uint16_t *h, uint8_t *v) {
-    (void)fid; (void)t; (void)p; (void)w; (void)h; (void)v; return 0;
+int z52_mp_disp_read_nctg_snapshot(uint32_t fid, z52_mp_disp_nctg_t *out) {
+    (void)fid; (void)out; return 0;
 }
 uint32_t fw_prop_set_batch(const uint32_t *keys, const uint32_t *vals, uint32_t n) {
     assert(n == 2 && keys[0] == FW_PROP_NRAW_SIZE && keys[1] == FW_PROP_NRAW_RATE);

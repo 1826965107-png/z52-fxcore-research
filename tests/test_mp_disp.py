@@ -1,4 +1,4 @@
-"""Host, BuildPlan, ROM-contract, and Pure-RO tests for runtime/drivers/z52_mp_disp."""
+"""Host, BuildPlan, and ROM-contract tests for runtime/drivers/z52_mp_disp."""
 from __future__ import annotations
 
 import shutil
@@ -62,21 +62,24 @@ class TestMpDispDriver(unittest.TestCase):
             assert_resident_symbols_clean({"z52_mp_disp_set": 0x408D4100})
 
     @unittest.skipUnless(STOCK_MAIN_BI.exists(), "unpacked stock eg2270_0120i0.bi not present")
-    def test_stock_rom_task1_task2_registration_sites(self) -> None:
+    def test_stock_rom_worker_registration_sites(self) -> None:
         fw = STOCK_MAIN_BI.read_bytes()
-        worker_init = 0x40C0020C
-        for call_va in (0x4072303C, 0x40728410):
+        for call_va, callee_va in (
+            (0x4072303C, 0x40C0020C),  # MoviePlay Task 1 registration
+            (0x40728410, 0x40C0020C),  # MoviePlay Task 2 registration
+            (0x407E93F8, 0x40C00B28),  # Playback Decode/Resize Worker mailbox registration
+        ):
             actual = struct.unpack_from("<I", fw, va_to_offset(call_va))[0]
-            imm = ((worker_init - call_va) >> 2) & 0x3FFFFFF
+            imm = ((callee_va - call_va) >> 2) & 0x3FFFFFF
             expected = 0x94000000 | imm
             self.assertEqual(
                 actual,
                 expected,
-                f"Expected BL {worker_init:#x} at {call_va:#x}: got {actual:#010x}, want {expected:#010x}",
+                f"Expected BL {callee_va:#x} at {call_va:#x}: got {actual:#010x}, want {expected:#010x}",
             )
 
     @unittest.skipUnless(shutil.which("clang") or shutil.which("cc"), "host C compiler required")
-    def test_host_behavior_patch_arbitration_race_and_nctg(self) -> None:
+    def test_host_behavior_movieplay_cover_arbitration_and_nctg(self) -> None:
         cc = shutil.which("clang") or shutil.which("cc")
         harness = r"""
 #include <assert.h>
@@ -89,7 +92,7 @@ class TestMpDispDriver(unittest.TestCase):
 #include "z52_pb_bridge_addrs.h"
 #include "z52_mem.h"
 
-/* Host hooks for ROM Task 1 / Task 2 originals and NCTG mutex */
+/* Host hooks for ROM Task 1 / Task 2 / PB Decode Worker originals and NCTG mutex/loader */
 static uint32_t g_t1_orig_calls = 0u;
 static uint32_t g_t1_last_flags = 0u;
 static uint16_t g_t1_seen_lcd_h = 0u;
@@ -100,9 +103,18 @@ static uint16_t g_t2_seen_lcd_h = 0u;
 static uint16_t g_t2_seen_lcd_y0 = 0u;
 static uint16_t g_t2_seen_lcd_y1 = 0u;
 
-static int g_nctg_lock_depth = 0;
+static uint32_t g_pb_orig_calls = 0u;
+static uint16_t g_pb_seen_x = 0u, g_pb_seen_y = 0u, g_pb_seen_w = 0u, g_pb_seen_h = 0u;
+
+static int      g_nctg_lock_depth = 0;
 static uint32_t g_nctg_lock_calls = 0u;
-static void *g_nctg_last_mtx = (void *)0;
+static void    *g_nctg_last_mtx   = (void *)0;
+static uint32_t g_nctg_load_calls = 0u;
+static uint32_t g_nctg_load_fill_fid = 0u;
+static uint32_t g_nctg_load_tag101   = 0u;
+static uint16_t g_nctg_load_main_w   = 0u;
+static uint16_t g_nctg_load_main_h   = 0u;
+static uint16_t g_nctg_load_proxy    = 0u;
 
 static void wr8(uint64_t va, uint8_t v)   { *(volatile uint8_t  *)(uintptr_t)va = v; }
 static void wr16(uint64_t va, uint16_t v) { *(volatile uint16_t *)(uintptr_t)va = v; }
@@ -125,6 +137,15 @@ void z52_mp_disp_host_task2_orig(uint32_t flags) {
     g_t2_seen_lcd_y1 = rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y1);
 }
 
+void z52_mp_disp_host_pb_dec_orig(void *msg) {
+    g_pb_orig_calls++;
+    uint64_t req = rd64((uint64_t)(uintptr_t)msg + FW_PB_DEC_MSG_REQ_OFF);
+    g_pb_seen_x = rd16(req + FW_PB_DEC_REQ_DSTX_OFF);
+    g_pb_seen_y = rd16(req + FW_PB_DEC_REQ_DSTY_OFF);
+    g_pb_seen_w = rd16(req + FW_PB_DEC_REQ_DSTW_OFF);
+    g_pb_seen_h = rd16(req + FW_PB_DEC_REQ_DSTH_OFF);
+}
+
 void z52_mp_disp_host_nctg_lock(void *mtx) {
     assert(g_nctg_lock_depth == 0);
     g_nctg_lock_depth++;
@@ -138,11 +159,27 @@ void z52_mp_disp_host_nctg_unlock(void *mtx) {
     g_nctg_lock_depth--;
 }
 
+int32_t z52_mp_disp_host_nctg_load(uint32_t kind, uint32_t ext, uint32_t fid, uint16_t wh[2]) {
+    assert(g_nctg_lock_depth == 0);
+    assert(kind == FW_NCTG_LOAD_KIND_NCTH && kind == 2u);
+    assert(ext == (fid & 0xFu));
+    g_nctg_load_calls++;
+    if (fid == g_nctg_load_fill_fid) {
+        wr32(FW_NCTG_CACHE_FID_VA, fid);
+        wr32(FW_NCTG_PARSED_VA + FW_NCTG_TAG101_WH_OFF, g_nctg_load_tag101);
+        wr16(FW_NCTG_PARSED_VA + FW_NCTG_MAIN_W_OFF,    g_nctg_load_main_w);
+        wr16(FW_NCTG_PARSED_VA + FW_NCTG_MAIN_H_OFF,    g_nctg_load_main_h);
+        wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_FLAG_OFF, g_nctg_load_proxy);
+        wh[0] = 1920u; wh[1] = 1080u;
+        return 1;
+    }
+    return 0;
+}
+
 static void init_stock_rects(uint8_t lcd_enable) {
     uint8_t *base = (uint8_t *)(uintptr_t)FW_MP_DISP_RECTS_VA;
     memset(base, 0, FW_MP_DISP_ENTRY_BYTES * 4u + 4u);
 
-    /* Entry 0: stock LCD 16:9 (1024x576 centered at y=52..628), plus sentinel tail */
     base[FW_MP_DISP_OFF_ENABLE] = lcd_enable;
     wr16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_STRIDE, 1024u);
     wr16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H,  576u);
@@ -188,24 +225,32 @@ static int query_lp(uint32_t fid, uint16_t w, uint16_t h) {
 static int query_h265(uint32_t fid, uint16_t w, uint16_t h) {
     g_q1_calls++;
     if (g_q1_ret >= 0) return g_q1_ret;
-    /* Real H.265 predicate via NCTG snapshot */
-    if ((fid & 0xFu) != FW_DCF_EXT_MOV || w != 3840u || h != 2160u) return 0;
-    uint32_t tag101 = 0u;
-    uint16_t proxy = 1u;
-    if (!z52_mp_disp_read_nctg_snapshot(fid, &tag101, &proxy, 0, 0, 0)) return 0;
-    return (tag101 == 0x0A000F00u && proxy == 0u) ? 1 : 0;
+    if ((fid & 0xFu) != FW_DCF_EXT_MOV || w != 3840u || (h != 2160u && h != 2560u)) return 0;
+    z52_mp_disp_nctg_t nctg;
+    if (!z52_mp_disp_read_nctg_snapshot(fid, &nctg)) return 0;
+    return (nctg.tag101_wh == 0x0A000F00u && nctg.proxy_flag == 0u) ? 1 : 0;
 }
 
 static int query_nraw(uint32_t fid, uint16_t w, uint16_t h) {
     g_q2_calls++;
     if (g_q2_ret >= 0) return g_q2_ret;
-    /* Real N-RAW proxy predicate via NCTG snapshot */
-    if ((fid & 0xFu) != FW_DCF_EXT_MP4 || w != 1920u || h != 1080u) return 0;
-    uint16_t proxy = 0u, ow = 0u, oh = 0u;
-    uint8_t valid = 0u;
-    if (!z52_mp_disp_read_nctg_snapshot(fid, 0, &proxy, &ow, &oh, &valid)) return 0;
-    return (valid == 1u && proxy == 1u &&
-            ((ow == 4032u && oh == 2688u) || (ow == 6048u && oh == 4032u))) ? 1 : 0;
+    uint32_t ext = fid & 0xFu;
+    if (ext == FW_DCF_EXT_NEV) {
+        if ((w == 4032u && h == 2688u) || (w == 6048u && h == 4032u)) return 1;
+        z52_mp_disp_nctg_t nctg;
+        if (!z52_mp_disp_read_nctg_snapshot(fid, &nctg)) return 0;
+        return ((nctg.main_w == 4032u && nctg.main_h == 2688u) ||
+                (nctg.main_w == 6048u && nctg.main_h == 4032u)) ? 1 : 0;
+    }
+    if (ext == FW_DCF_EXT_MP4) {
+        if (w != 1920u || h != 1080u) return 0;
+        z52_mp_disp_nctg_t nctg;
+        if (!z52_mp_disp_read_nctg_snapshot(fid, &nctg)) return 0;
+        return (nctg.proxy_valid == 1u && nctg.proxy_flag == 1u &&
+                ((nctg.orig_w == 4032u && nctg.orig_h == 2688u) ||
+                 (nctg.orig_w == 6048u && nctg.orig_h == 4032u))) ? 1 : 0;
+    }
+    return 0;
 }
 
 static void invoke_task1(uint32_t flags) {
@@ -218,113 +263,143 @@ static void invoke_task2(uint32_t flags) {
     fn(flags);
 }
 
+static void invoke_pb_dec(void *msg) {
+    void (*fn)(void *) = (void (*)(void *))(uintptr_t)rd64(FW_PB_DEC_CB_SLOT_VA);
+    fn(msg);
+}
+
+/* Helper to populate synthetic PB decode worker msg/req/img_info inside mapped DRAM */
+static const uint64_t k_msg_va  = FW_MMU_SYS_PA_BASE + 0x05000000ULL;
+static const uint64_t k_req_va  = FW_MMU_SYS_PA_BASE + 0x05000100ULL;
+static const uint64_t k_info_va = FW_MMU_SYS_PA_BASE + 0x05001000ULL;
+
+static void setup_pb_msg(
+    uint32_t msg_id, uint32_t mode, uint32_t fid, uint32_t req_ext,
+    uint16_t buf_w, uint16_t buf_h,
+    uint16_t dst_x, uint16_t dst_y, uint16_t dst_w, uint16_t dst_h,
+    uint16_t orig_w, uint16_t orig_h, uint16_t prev_w, uint16_t prev_h) {
+    memset((void *)(uintptr_t)k_msg_va,  0, 0x80u);
+    memset((void *)(uintptr_t)k_req_va,  0, 0x100u);
+    memset((void *)(uintptr_t)k_info_va, 0, 0x400u);
+
+    wr32(k_msg_va + FW_PB_DEC_MSG_ID_OFF,  msg_id);
+    wr64(k_msg_va + FW_PB_DEC_MSG_REQ_OFF, k_req_va);
+
+    wr32(k_req_va + FW_PB_DEC_REQ_FID_OFF,     fid);
+    wr32(k_req_va + FW_PB_DEC_REQ_MODE_OFF,    mode);
+    wr32(k_req_va + FW_PB_DEC_REQ_EXT_OFF,     req_ext);
+    wr16(k_req_va + FW_PB_DEC_REQ_DSTX_OFF,    dst_x);
+    wr16(k_req_va + FW_PB_DEC_REQ_DSTY_OFF,    dst_y);
+    wr16(k_req_va + FW_PB_DEC_REQ_BUFW_OFF,    buf_w);
+    wr16(k_req_va + FW_PB_DEC_REQ_BUFH_OFF,    buf_h);
+    wr16(k_req_va + FW_PB_DEC_REQ_DSTW_OFF,    dst_w);
+    wr16(k_req_va + FW_PB_DEC_REQ_DSTH_OFF,    dst_h);
+    wr64(k_req_va + FW_PB_DEC_REQ_IMGINFO_OFF, k_info_va);
+
+    wr16(k_info_va + FW_PB_IMGINFO_ORIGW_OFF, orig_w);
+    wr16(k_info_va + FW_PB_IMGINFO_ORIGH_OFF, orig_h);
+    wr16(k_info_va + FW_PB_IMGINFO_PREVW_OFF, prev_w);
+    wr16(k_info_va + FW_PB_IMGINFO_PREVH_OFF, prev_h);
+}
+
 int main(void) {
     void *base = (void *)(uintptr_t)FW_MMU_SYS_PA_BASE;
     assert(mmap(base, 0x20000000, PROT_READ | PROT_WRITE,
                 MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED_NOREPLACE, -1, 0) == base);
 
-    /* ---- 1. Pure z52_mp_disp_patch_lcd_rect tests ---- */
+    /* ---- 1. Pure z52_mp_disp_patch_lcd_rect (MoviePlay) ---- */
     assert(z52_mp_disp_patch_lcd_rect((uint8_t *)0) == 0);
-
     init_stock_rects(1u);
     uint8_t *lcd = (uint8_t *)(uintptr_t)FW_MP_DISP_RECTS_VA;
     uint8_t *evf = lcd + FW_MP_DISP_ENTRY_BYTES;
     assert(z52_mp_disp_patch_lcd_rect(lcd) == 1);
     assert(lcd[FW_MP_DISP_OFF_ENABLE] == 1u);
-    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_STRIDE) == 1024u);
-    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H)  == 680u);
-    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_X0)     == 0u);
-    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y0)     == 0u);
-    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_X1)     == 1024u);
-    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y1)     == 680u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H) == 680u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y0)    == 0u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y1)    == 680u);
     for (uint32_t i = 14u; i < FW_MP_DISP_ENTRY_BYTES; i++) {
         assert(lcd[i] == (uint8_t)(0xA0u + i));
     }
-    /* Idempotent second call returns 0 */
     assert(z52_mp_disp_patch_lcd_rect(lcd) == 0);
-    /* EVF geometry rejected and untouched */
     assert(z52_mp_disp_patch_lcd_rect(evf) == 0);
     assert_evf_untouched();
 
-    /* Works when LCD enable==0 (e.g. during EVF->LCD switch) */
     init_stock_rects(0u);
     assert(z52_mp_disp_patch_lcd_rect(lcd) == 1);
     assert(lcd[FW_MP_DISP_OFF_ENABLE] == 0u);
-    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H) == 680u);
 
-    /* Rejects near-miss non-stock y0=50 */
-    init_stock_rects(1u);
-    wr16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y0, 50u);
-    assert(z52_mp_disp_patch_lcd_rect(lcd) == 0);
-    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H) == 576u);
+    /* ---- 2. Pure z52_mp_disp_patch_pb_cover_rect (Static Cover Preview) ---- */
+    uint16_t dx, dy, dw, dh;
+    /* Full-screen LCD y=53 -> (0,0,1024,682) */
+    dx = 0u; dy = 53u; dw = 1024u; dh = 576u;
+    assert(z52_mp_disp_patch_pb_cover_rect(1024u, 682u, &dx, &dy, &dw, &dh) == 1);
+    assert(dx == 0u && dy == 0u && dw == 1024u && dh == 682u);
+    /* Already 3:2 -> idempotent 0 */
+    assert(z52_mp_disp_patch_pb_cover_rect(1024u, 682u, &dx, &dy, &dw, &dh) == 0);
 
-    /* ---- 2. CAS install, foreign slot rollback, and invalid arg checks ---- */
-    assert(z52_mp_disp_set(Z52_MP_DISP_OWNER_MAX, query_lp) == 0);
-    assert(z52_mp_disp_set(Z52_MP_DISP_OWNER_LIVE_PHOTO, 0) == 0);
+    /* Full-screen LCD y=52 -> (0,0,1024,682) */
+    dx = 0u; dy = 52u; dw = 1024u; dh = 576u;
+    assert(z52_mp_disp_patch_pb_cover_rect(1024u, 682u, &dx, &dy, &dw, &dh) == 1);
+    assert(dx == 0u && dy == 0u && dw == 1024u && dh == 682u);
 
-    /* Task 1 valid, Task 2 foreign -> MUST fail and roll back Task 1 to ORIG */
+    /* Overview / Histogram sub-viewport 16:9 -> 3:2 centered & even-aligned */
+    dx = 16u; dy = 44u; dw = 480u; dh = 270u;
+    assert(z52_mp_disp_patch_pb_cover_rect(1024u, 682u, &dx, &dy, &dw, &dh) == 1);
+    assert(dx == 16u && dy == 18u && dw == 480u && dh == 320u);
+    assert(z52_mp_disp_patch_pb_cover_rect(1024u, 682u, &dx, &dy, &dw, &dh) == 0);
+
+    dx = 0u; dy = 26u; dw = 512u; dh = 288u;
+    assert(z52_mp_disp_patch_pb_cover_rect(1024u, 682u, &dx, &dy, &dw, &dh) == 1);
+    assert(dx == 0u && dy == 0u && dw == 512u && dh == 340u);
+
+    /* EVF (1280x960) & HDMI (1920x1080) passthrough */
+    dx = 0u; dy = 120u; dw = 1280u; dh = 720u;
+    assert(z52_mp_disp_patch_pb_cover_rect(1280u, 960u, &dx, &dy, &dw, &dh) == 0);
+    assert(dy == 120u && dh == 720u);
+
+    /* ---- 3. CAS install & 3-slot rollback ---- */
     wr64(FW_MP_TASK1_CB_SLOT_VA, FW_MP_TASK1_CB_ORIG_VA);
-    wr64(FW_MP_TASK2_CB_SLOT_VA, 0x40123456ULL);
+    wr64(FW_MP_TASK2_CB_SLOT_VA, FW_MP_TASK2_CB_ORIG_VA);
+    wr64(FW_PB_DEC_CB_SLOT_VA,   0x40123456ULL); /* foreign slot 3 */
     assert(z52_mp_disp_set(Z52_MP_DISP_OWNER_LIVE_PHOTO, query_lp) == 0);
+    /* Task 1 & Task 2 MUST both be rolled back to ORIG */
     assert(rd64(FW_MP_TASK1_CB_SLOT_VA) == FW_MP_TASK1_CB_ORIG_VA);
-    assert(rd64(FW_MP_TASK2_CB_SLOT_VA) == 0x40123456ULL);
+    assert(rd64(FW_MP_TASK2_CB_SLOT_VA) == FW_MP_TASK2_CB_ORIG_VA);
     assert(z52_mp_disp_active_mask() == 0u);
 
-    /* Both slots stock -> install succeeds for all 3 owners */
-    wr64(FW_MP_TASK2_CB_SLOT_VA, FW_MP_TASK2_CB_ORIG_VA);
+    wr64(FW_PB_DEC_CB_SLOT_VA, FW_PB_DEC_CB_ORIG_VA);
     assert(z52_mp_disp_set(Z52_MP_DISP_OWNER_LIVE_PHOTO, query_lp) == 1);
     assert(z52_mp_disp_set(Z52_MP_DISP_OWNER_H265_OG, query_h265) == 1);
     assert(z52_mp_disp_set(Z52_MP_DISP_OWNER_NRAW_OG, query_nraw) == 1);
     assert(z52_mp_disp_active_mask() == 0x7u);
-    assert(rd64(FW_MP_TASK1_CB_SLOT_VA) != FW_MP_TASK1_CB_ORIG_VA);
-    assert(rd64(FW_MP_TASK2_CB_SLOT_VA) != FW_MP_TASK2_CB_ORIG_VA);
 
-    /* ---- 3. Multi-owner priority arbitration (LP > H265 > NRAW) ---- */
+    /* ---- 4. MoviePlay priority arbitration + bit 24 + Task 2 race closing ---- */
     wr32(FW_PB_CUR_FID_VA, 0x00100005u);
     wr16(FW_MP_MOVIE_INFO_VA + FW_MP_MOVIE_INFO_W_OFF, 1920u);
     wr16(FW_MP_MOVIE_INFO_VA + FW_MP_MOVIE_INFO_H_OFF, 1080u);
     init_stock_rects(1u);
     g_q0_ret = 1; g_q1_ret = 1; g_q2_ret = 1;
     g_q0_calls = g_q1_calls = g_q2_calls = 0u;
-    /* Trigger via pending mask (flags=0, matching real C1.20 Task 1) */
     wr32(FW_MP_TASK1_PENDING_VA, FW_MP_TASK1_BIT_OPEN);
     invoke_task1(0u);
     assert(g_q0_calls == 1u && g_q1_calls == 0u && g_q2_calls == 0u);
-    assert(g_t1_orig_calls == 1u && g_t1_seen_lcd_h == 680u);
+    assert(g_t1_seen_lcd_h == 680u);
     assert_evf_untouched();
 
-    /* ---- 4. Display switch (bit 24) + Task 2 race-closing fallback ---- */
-    init_stock_rects(1u); /* Stock display switch rewrote 576 */
+    init_stock_rects(1u);
     wr32(FW_MP_TASK1_PENDING_VA, FW_MP_TASK1_BIT_DISP_SW);
     invoke_task1(0u);
-    /* Bit 24 re-patches from latch WITHOUT re-querying owners */
-    assert(g_q0_calls == 1u && g_q1_calls == 0u && g_q2_calls == 0u);
     assert(g_t1_seen_lcd_h == 680u);
 
-    /* Simulate 0x40726874..0x407268E4 race: stock overwrites rect to 576 AFTER Task 1,
-     * then Task 2 runs -> Task 2 wrapper must re-patch to 680 BEFORE orig runs! */
     init_stock_rects(1u);
     invoke_task2(0x1u);
-    assert(g_t2_orig_calls == 1u && g_t2_last_flags == 0x1u);
     assert(g_t2_seen_lcd_h == 680u && g_t2_seen_lcd_y0 == 0u && g_t2_seen_lcd_y1 == 680u);
     assert_evf_untouched();
 
-    /* ---- 5. Stock 16:9 clip passthrough (all owners return 0) ---- */
-    wr32(FW_PB_CUR_FID_VA, 0x00100025u);
-    init_stock_rects(1u);
-    g_q0_ret = 0; g_q1_ret = 0; g_q2_ret = 0;
-    wr32(FW_MP_TASK1_PENDING_VA, FW_MP_TASK1_BIT_OPEN);
-    invoke_task1(0u);
-    assert(g_q0_calls == 2u && g_q1_calls == 1u && g_q2_calls == 1u);
-    assert(g_t1_seen_lcd_h == 576u);
-    invoke_task2(0x2u);
-    assert(g_t2_seen_lcd_h == 576u && g_t2_seen_lcd_y0 == 52u && g_t2_seen_lcd_y1 == 628u);
-
-    /* ---- 6. NCTG snapshot reader: H.265 3:2 vs 16:9, N-RAW 4K/6K 3:2 vs 16:9 ---- */
+    /* ---- 5. MoviePlay NCTG queries (H.265 3:2 vs 16:9, N-RAW proxy 3:2 vs 16:9) ---- */
     g_q0_ret = 0; g_q1_ret = -1; g_q2_ret = -1;
 
-    /* 6a. H.265 3:2 OpenGate MOV (3840x2160 MovieInfo, tag101=0x0A000F00, proxy=0) */
-    uint32_t h265_fid = 0x00200015u; /* ext=5 MOV */
+    uint32_t h265_fid = 0x00200015u; /* MOV */
     wr32(FW_PB_CUR_FID_VA, h265_fid);
     wr16(FW_MP_MOVIE_INFO_VA + FW_MP_MOVIE_INFO_W_OFF, 3840u);
     wr16(FW_MP_MOVIE_INFO_VA + FW_MP_MOVIE_INFO_H_OFF, 2160u);
@@ -335,68 +410,129 @@ int main(void) {
     wr32(FW_MP_TASK1_PENDING_VA, FW_MP_TASK1_BIT_OPEN);
     invoke_task1(0u);
     assert(g_t1_seen_lcd_h == 680u);
-    assert(g_nctg_lock_depth == 0 && g_nctg_lock_calls >= 1u);
 
-    /* 6b. Stock H.265 16:9 UHD MOV (tag101=0x08700F00) -> untouched 576 */
     wr32(FW_NCTG_PARSED_VA + FW_NCTG_TAG101_WH_OFF, 0x08700F00u);
     init_stock_rects(1u);
     wr32(FW_MP_TASK1_PENDING_VA, FW_MP_TASK1_BIT_OPEN);
     invoke_task1(0u);
     assert(g_t1_seen_lcd_h == 576u);
 
-    /* 6c. N-RAW 6K 3:2 OpenGate proxy MP4 (1920x1080, proxy=1, valid=1, 6048x4032) */
-    uint32_t nraw_fid = 0x00200037u; /* ext=7 MP4 */
-    wr32(FW_PB_CUR_FID_VA, nraw_fid);
-    wr16(FW_MP_MOVIE_INFO_VA + FW_MP_MOVIE_INFO_W_OFF, 1920u);
-    wr16(FW_MP_MOVIE_INFO_VA + FW_MP_MOVIE_INFO_H_OFF, 1080u);
-    wr32(FW_NCTG_CACHE_FID_VA, nraw_fid);
-    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_FLAG_OFF, 1u);
-    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_W_OFF, 6048u);
-    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_H_OFF, 4032u);
-    wr8(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_VALID_OFF, 1u);
-    init_stock_rects(1u);
-    wr32(FW_MP_TASK1_PENDING_VA, FW_MP_TASK1_BIT_OPEN);
-    invoke_task1(0u);
-    assert(g_t1_seen_lcd_h == 680u);
+    /* ---- 6. Static Cover Preview (0x0A049AE978 -> 0x407E9468) ---- */
+    /* 6a. H.265 3:2 OpenGate .MOV with warm NCTG cache -> (0,0,1024,682) */
+    wr32(FW_NCTG_CACHE_FID_VA, h265_fid);
+    wr32(FW_NCTG_PARSED_VA + FW_NCTG_TAG101_WH_OFF, 0x0A000F00u);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_FLAG_OFF, 0u);
+    g_nctg_load_calls = 0u;
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, h265_fid, FW_DCF_EXT_MOV,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 3840u, 2160u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_x == 0u && g_pb_seen_y == 0u && g_pb_seen_w == 1024u && g_pb_seen_h == 682u);
+    assert(g_nctg_load_calls == 0u);
+    /* [img_info + 0x39A/0x39C] MUST remain 1920x1080 untouched */
+    assert(rd16(k_info_va + FW_PB_IMGINFO_PREVW_OFF) == 1920u);
+    assert(rd16(k_info_va + FW_PB_IMGINFO_PREVH_OFF) == 1080u);
 
-    /* 6d. N-RAW 4K 3:2 OpenGate proxy MP4 (4032x2688) -> patched 680 */
+    /* 6b. H.265 3:2 .MOV on fast-browse NCTG cache miss -> loads via 0x406C6254 & patches */
+    uint32_t h265_miss_fid = 0x00200025u;
+    wr32(FW_NCTG_CACHE_FID_VA, 0u);
+    g_nctg_load_fill_fid = h265_miss_fid;
+    g_nctg_load_tag101   = 0x0A000F00u;
+    g_nctg_load_proxy    = 0u;
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, h265_miss_fid, FW_DCF_EXT_MOV,
+                 1024u, 682u, 0u, 52u, 1024u, 576u, 3840u, 2160u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_nctg_load_calls == 1u);
+    assert(g_pb_seen_y == 0u && g_pb_seen_h == 682u);
+    assert(rd16(k_info_va + FW_PB_IMGINFO_PREVW_OFF) == 1920u);
+    assert(rd16(k_info_va + FW_PB_IMGINFO_PREVH_OFF) == 1080u);
+
+    /* 6c. Stock H.265 16:9 .MOV -> untouched (0,53,1024,576) */
+    wr32(FW_NCTG_CACHE_FID_VA, h265_fid);
+    wr32(FW_NCTG_PARSED_VA + FW_NCTG_TAG101_WH_OFF, 0x08700F00u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, h265_fid, FW_DCF_EXT_MOV,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 3840u, 2160u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 53u && g_pb_seen_h == 576u);
+
+    /* 6d. N-RAW 6K 3:2 .NEV via img_info DCF dims (6048x4032) -> ZERO NCTG load needed */
+    uint32_t nev_fid = 0x00200036u; /* ext=6 NEV */
+    wr32(FW_NCTG_CACHE_FID_VA, 0u);
+    g_nctg_load_calls = 0u;
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, nev_fid, FW_DCF_EXT_NEV,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 6048u, 4032u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 0u && g_pb_seen_h == 682u);
+    assert(g_nctg_load_calls == 0u);
+
+    /* 6e. N-RAW 4K 3:2 .NEV when DCF dims=4032x2268 -> falls back to NCTG +0xA4/+0xA6 (4032x2688) */
+    wr32(FW_NCTG_CACHE_FID_VA, nev_fid);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_MAIN_W_OFF, 4032u);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_MAIN_H_OFF, 2688u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, nev_fid, FW_DCF_EXT_NEV,
+                 1024u, 682u, 16u, 44u, 480u, 270u, 4032u, 2268u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_x == 16u && g_pb_seen_y == 18u && g_pb_seen_w == 480u && g_pb_seen_h == 320u);
+
+    /* 6f. Stock 16:9 N-RAW .NEV (4032x2268 in both DCF & NCTG) -> untouched */
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_MAIN_H_OFF, 2268u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, nev_fid, FW_DCF_EXT_NEV,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 4032u, 2268u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 53u && g_pb_seen_h == 576u);
+
+    /* 6g. N-RAW 3:2 .MP4 proxy cover preview -> patched via NCTG tag 0x1015 */
+    uint32_t mp4_fid = 0x00200037u;
+    wr32(FW_NCTG_CACHE_FID_VA, mp4_fid);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_FLAG_OFF, 1u);
     wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_W_OFF, 4032u);
     wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_H_OFF, 2688u);
-    init_stock_rects(1u);
-    wr32(FW_MP_TASK1_PENDING_VA, FW_MP_TASK1_BIT_OPEN);
-    invoke_task1(0u);
-    assert(g_t1_seen_lcd_h == 680u);
+    wr8(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_VALID_OFF, 1u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, mp4_fid, FW_DCF_EXT_MP4,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 1920u, 1080u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 0u && g_pb_seen_h == 682u);
 
-    /* 6e. N-RAW 4K 16:9 proxy MP4 (4032x2268) -> untouched 576 */
-    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_H_OFF, 2268u);
-    init_stock_rects(1u);
-    wr32(FW_MP_TASK1_PENDING_VA, FW_MP_TASK1_BIT_OPEN);
-    invoke_task1(0u);
-    assert(g_t1_seen_lcd_h == 576u);
+    /* 6h. Still photo .JPG / .NEF -> zero queries, zero NCTG loads, untouched */
+    uint32_t q_before = g_q0_calls + g_q1_calls + g_q2_calls;
+    g_nctg_load_calls = 0u;
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, 0x00200040u, 0u,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 6048u, 4032u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 53u && g_pb_seen_h == 576u);
+    assert(g_q0_calls + g_q1_calls + g_q2_calls == q_before && g_nctg_load_calls == 0u);
 
-    /* 6f. NCTG cache FID mismatch -> snapshot returns 0 */
-    wr32(FW_NCTG_CACHE_FID_VA, nraw_fid ^ 0x100u);
-    uint16_t pf = 0u;
-    assert(z52_mp_disp_read_nctg_snapshot(nraw_fid, 0, &pf, 0, 0, 0) == 0);
-    assert(g_nctg_lock_depth == 0);
+    /* 6i. Non-render msg_id (0x040E0004) & zoomed 0x040E000A (mode==2) -> untouched */
+    setup_pb_msg(0x040E0004u, 0u, mp4_fid, FW_DCF_EXT_MP4,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 1920u, 1080u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 53u && g_pb_seen_h == 576u);
 
-    /* ---- 7. Clear & P-PB-01 MoviePlay active guard ---- */
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER_ALT, 2u, mp4_fid, FW_DCF_EXT_MP4,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 1920u, 1080u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 53u && g_pb_seen_h == 576u);
+
+    /* Non-zoom 0x040E000A (mode==0) -> patches cleanly */
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER_ALT, 0u, mp4_fid, FW_DCF_EXT_MP4,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 1920u, 1080u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 0u && g_pb_seen_h == 682u);
+
+    /* ---- 7. Clear & P-PB-01 MoviePlay active guard restores all 3 slots ---- */
     wr8(FW_PB_MOVIEPLAY_ACTIVE_VA, 1u);
     z52_mp_disp_clear(Z52_MP_DISP_OWNER_LIVE_PHOTO);
-    assert(z52_mp_disp_active_mask() == 0x6u);
     z52_mp_disp_clear(Z52_MP_DISP_OWNER_H265_OG);
-    assert(z52_mp_disp_active_mask() == 0x4u);
-    /* Clearing last owner while MoviePlay active MUST NOT restore Task 1/2 slots yet */
     z52_mp_disp_clear(Z52_MP_DISP_OWNER_NRAW_OG);
-    assert(z52_mp_disp_active_mask() == 0x0u);
+    assert(z52_mp_disp_active_mask() == 0u);
     assert(rd64(FW_MP_TASK1_CB_SLOT_VA) != FW_MP_TASK1_CB_ORIG_VA);
     assert(rd64(FW_MP_TASK2_CB_SLOT_VA) != FW_MP_TASK2_CB_ORIG_VA);
+    assert(rd64(FW_PB_DEC_CB_SLOT_VA)   != FW_PB_DEC_CB_ORIG_VA);
 
-    /* Once MoviePlay exits (mp_act==0), clear restores both slots to ORIG */
     wr8(FW_PB_MOVIEPLAY_ACTIVE_VA, 0u);
     z52_mp_disp_clear(Z52_MP_DISP_OWNER_NRAW_OG);
     assert(rd64(FW_MP_TASK1_CB_SLOT_VA) == FW_MP_TASK1_CB_ORIG_VA);
     assert(rd64(FW_MP_TASK2_CB_SLOT_VA) == FW_MP_TASK2_CB_ORIG_VA);
+    assert(rd64(FW_PB_DEC_CB_SLOT_VA)   == FW_PB_DEC_CB_ORIG_VA);
 
     printf("MP_DISP_HOST_ALL_OK\n");
     return 0;

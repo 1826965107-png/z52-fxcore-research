@@ -62,28 +62,40 @@ void z52_nraw_og_init_if_needed(volatile z52_nraw_opengate_state_t *st) {
     st->magic = Z52_NRAW_OG_MAGIC;
 }
 
+static inline int og_is_3_2_raw_dims(uint16_t w, uint16_t h) {
+    return ((w == 4032u && h == 2688u) || (w == 6048u && h == 4032u)) ? 1 : 0;
+}
+
 static int og_mp_disp_is_3_2(uint32_t cur_fid, uint16_t info_w, uint16_t info_h) {
     if (!z52_feature_enabled(Z52_FEAT_OPENGATE_NRAW)) {
         return 0;
     }
-    if ((cur_fid & 0xFu) != FW_DCF_EXT_MP4) {
-        return 0;
+    uint32_t ext = cur_fid & 0xFu;
+    if (ext == FW_DCF_EXT_NEV) {
+        /* Single-image cover preview of .NEV: check DCF/img_info first, then NCTG +0xA4/+0xA6. */
+        if (og_is_3_2_raw_dims(info_w, info_h)) {
+            return 1;
+        }
+        z52_mp_disp_nctg_t nctg;
+        if (!z52_mp_disp_read_nctg_snapshot(cur_fid, &nctg)) {
+            return 0;
+        }
+        return og_is_3_2_raw_dims(nctg.main_w, nctg.main_h);
     }
-    if (info_w != 1920u || info_h != 1080u) {
-        return 0;
+    if (ext == FW_DCF_EXT_MP4) {
+        if (info_w != 1920u || info_h != 1080u) {
+            return 0;
+        }
+        z52_mp_disp_nctg_t nctg;
+        if (!z52_mp_disp_read_nctg_snapshot(cur_fid, &nctg)) {
+            return 0;
+        }
+        if (nctg.proxy_valid != 1u || nctg.proxy_flag != 1u) {
+            return 0;
+        }
+        return og_is_3_2_raw_dims(nctg.orig_w, nctg.orig_h);
     }
-    uint16_t proxy_flag = 0u, orig_w = 0u, orig_h = 0u;
-    uint8_t proxy_valid = 0u;
-    if (!z52_mp_disp_read_nctg_snapshot(
-            cur_fid, (uint32_t *)0, &proxy_flag,
-            &orig_w, &orig_h, &proxy_valid)) {
-        return 0;
-    }
-    if (proxy_valid != 1u || proxy_flag != 1u) {
-        return 0;
-    }
-    return ((orig_w == 4032u && orig_h == 2688u) ||
-            (orig_w == 6048u && orig_h == 4032u)) ? 1 : 0;
+    return 0;
 }
 
 static void og_sync_mp_disp(void) {
