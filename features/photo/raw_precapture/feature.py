@@ -32,8 +32,9 @@ class RawPrecaptureFeature(Feature):
     )
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_raw_precap_tick"
-    ram_bytes = 5888
+    ram_bytes = 25600
     ram_align = 64
+    ram_arena = "patch_ext"
 
     def hooks(self, target: TargetProfile | None = None) -> list[HookSpec]:
         t = target or load_target()

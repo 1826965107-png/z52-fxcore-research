@@ -662,19 +662,33 @@ static void test_same_addr_reuse_and_double_free_guard(void) {
     assert(rd64(f.R, FW_R_OFF_HE_STRIP_E) == 0ULL && g_state.diag.active_count == 0u);
 }
 
-/* ---- Scenario 11: Backpressure & 48-slot table exhaustion ---- */
+/* ---- Scenario 11: Saturated staging pools pass + manual backpressure & 256-slot table exhaustion ---- */
 static void test_backpressure_and_table_exhaustion(void) {
-    /* Low PID 0x35 headroom blocks reservation without mutating Q */
+    /* Default thresholds (0): saturated PID 0x35/0x29/0x3E must NOT silently downgrade to JPEG */
     reset_env();
-    g_pool_free_35 = 1u; /* < default min_free_35 (2) */
+    g_pool_free_35 = 0u;
+    g_pool_free_29 = 0u;
+    g_pool_free_3e = 0u;
     sim_frame_t f;
+    init_frame(&f, FW_HSFC_SPEED_C30, 1u, 1u);
+    call_handoff(&f);
+    call_submit(&f);
+    assert(call_reserve(&f, 800u, 0) == FW_STILL_MODE_RAW_JPG);
+    assert(g_state.diag.rej_pool == 0u && g_state.diag.reserved_ok == 1u && g_state.diag.active_count == 1u);
+    assert(g_state.diag.last_free_35 == 0u && g_state.diag.last_free_29 == 0u && g_state.diag.last_free_3e == 0u);
+
+    /* Explicit runtime-tuned min_free_35 still blocks reservation without mutating Q */
+    reset_env();
+    z52_raw_precap_tick();
+    g_state.min_free_35 = 2u;
+    g_pool_free_35 = 1u; /* < tuned min_free_35 (2) */
     init_frame(&f, FW_HSFC_SPEED_C30, 1u, 1u);
     call_handoff(&f);
     call_submit(&f);
     assert(call_reserve(&f, 801u, 0) == FW_STILL_MODE_JPG);
     assert(g_state.diag.rej_pool == 1u && g_state.diag.reserved_ok == 0u && g_state.diag.active_count == 0u);
 
-    /* 48-slot table exhaustion: 49th frame rejected cleanly without overwriting slots 0..47 */
+    /* 256-slot table exhaustion: 257th frame rejected cleanly without overwriting slots 0..255 */
     reset_env();
     static sim_frame_t pool[Z52_RAW_PRECAP_MAX_SLOTS + 1u];
     for (uint32_t i = 0u; i < Z52_RAW_PRECAP_MAX_SLOTS; i++) {
@@ -687,7 +701,7 @@ static void test_backpressure_and_table_exhaustion(void) {
     assert(g_state.diag.peak_active == Z52_RAW_PRECAP_MAX_SLOTS);
     uint64_t slot0_m = g_state.frames[0].m_ptr;
 
-    init_frame(&pool[Z52_RAW_PRECAP_MAX_SLOTS], FW_HSFC_SPEED_C30, 49u, 0u);
+    init_frame(&pool[Z52_RAW_PRECAP_MAX_SLOTS], FW_HSFC_SPEED_C30, Z52_RAW_PRECAP_MAX_SLOTS + 1u, 0u);
     call_handoff(&pool[Z52_RAW_PRECAP_MAX_SLOTS]);
     assert(g_state.diag.rej_table_full == 1u);
     assert(g_state.diag.active_count == Z52_RAW_PRECAP_MAX_SLOTS);
@@ -945,17 +959,19 @@ class TestRawPrecaptureHostAndBuild(unittest.TestCase):
         self.assertEqual(feat.domain, "photo")
         self.assertEqual(feat.requires, ("gate",))
         self.assertEqual(feat.menu_items(), [])
-        self.assertEqual(feat.ram_bytes, 5888)
+        self.assertEqual(feat.ram_bytes, 25600)
         self.assertEqual(feat.ram_align, 64)
+        self.assertEqual(feat.ram_arena, "patch_ext")
         self.assertEqual(len(feat.hooks()), 26)
 
-        # Verify RamAllocator total for full + raw_precapture stays strictly <= +0xD000 primary (overflows to ext RAM)
+        # Verify RamAllocator total for full + raw_precapture stays strictly <= +0xD000 primary (patch_ext enabled)
         combo = resolve_features([*PRESETS["full"], "raw_precapture"])
-        ram = RamAllocator(allow_ext=True)
+        ram = RamAllocator(allow_ext=True, allow_patch_ext=True)
         for f in combo:
             if f.ram_bytes > 0:
-                ram.reserve(f.name, f.ram_bytes, align=f.ram_align)
+                ram.reserve(f.name, f.ram_bytes, align=f.ram_align, arena=getattr(f, "ram_arena", "auto"))
         self.assertLessEqual(ram.cursor - STATE_RAM_VA, 0xD000)
+        self.assertEqual(ram.slots["raw_precapture"]["arena"], "patch_ext")
 
         # Verify dynamic logical slot resolution: 7 still + 6 UI/HUD slots (18 regs) + 64 other registrations
         used_only, regs_only = resolve_dynamic_hook_registrations([feat], slots=LOADER_HOOK_SLOTS)
@@ -1019,7 +1035,7 @@ class TestRawPrecaptureHostAndBuild(unittest.TestCase):
                 include_dirs=[FEAT_DIR],
                 extra_flags=("-Wall", "-Wextra", "-Werror", "-DZ52_STILL_HOST_TEST"),
                 work_dir=Path(td),
-                ram_slots={"raw_precapture": (0x0A165FB900, 5888)},
+                ram_slots={"raw_precapture": (0x0A163BC000, 25600)},
                 compiler=cc,
                 exe_name="harness",
             )
@@ -1036,7 +1052,7 @@ class TestRawPrecaptureHostAndBuild(unittest.TestCase):
             self,
             [src for src, _ in specs],
             include_dirs=[FW_DIR, RUNTIME_DIR / "core", RUNTIME_DIR / "services", RUNTIME_DIR / "drivers", FEAT_DIR],
-            ram_slots={"raw_precapture": (0x0A165FB900, 5888)},
+            ram_slots={"raw_precapture": (0x0A163BC000, 25600)},
         )
         for src, allowed_prefixes in specs:
             with self.subTest(src=src.name):

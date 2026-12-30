@@ -8,10 +8,18 @@
 
 | 项 | 值 |
 | --- | --- |
-| 日期 / 分支 | 2026-12-30 · `main` · **冷启首次 LiveView 半按对焦丢帧根因修复与公共层收口（双档常驻零漂移）** |
+| 日期 / 分支 | 2026-12-30 · `fix/raw-precapture-buffer` · **`raw_precapture` 解除级间池误降级并扩充至 256 槽（双档常驻零漂移）** |
 | 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：**双档常驻逐字节零漂移、免重刷 `.bi`**——`release` 维持 **`loader_id = 0x53f14b68`**（80 / 128 逻辑槽，167+9 点，cave `36,660 / 180,224 B`，`pre_backfill_sha256 = 4557f26d76fb...`，`eg_sha256 = e608d216d828...`）；`debug` 维持 **`loader_id = 0x751f5a4a`**（86 / 128 槽，179+9 点，cave `37,252 / 180,224 B`，`pre_backfill_sha256 = ace3f6c5e3ee...`，`eg_sha256 = c48375de2dae...`）。机身若尚未刷入本版 `loader_id`，须先按 [P-LDR-05](PITFALLS.md#p-ldr-05-已加载-debug-补丁时直接机内刷机卡死在-2030) 进入纯原厂态重刷匹配 `eg2270_loader.bi` 并同步替换 `WL.PATCH`（`WL.SKIP` 不可撤销常驻刷写，回退须重刷旧版或原厂包） |
-| 动态补丁 (`debug full`) | `debug full`（13 动态模块，含 `ptp_debug`, `observer`）：`761,256 B`（`code = 761,192 B, data = 0 B, bss = 0 B`，`crc32 = 0xbc1d68d3`，`primary = 52,992 B, ext = 114,688 B, patch_ext = 173,824 / 294,912 B` + 1,520 KiB 共享暂存池），11 周期任务、11 菜单、153 挂点（`release full` 同样零常驻漂移） |
-| 验证 | **宿主**：`selftest.py` 全 34 模块 259 用例全绿（新增 `test_no_blocking_asset_sd_io_in_liveview_ticks` 硬禁 LiveView `z52_*_tick()` 阻塞 SD I/O，Pure-RO `data=0 B, bss=0 B`，`check_docs` 25 文件 0 问题）。**QEMU**：本轮未重跑。**实机**：Nikon Z5 II C1.20（`debug` `0x751f5a4a`）经离线 `WL.OBS` 抓帧实证消除 `0x41013668` `233.9 ms` 卡死及冷启半按 `30→60 fps` 精确 `83.4 ms`（丢 4 帧）掉帧；最终版（`0xbc1d68d3`）拔 USB 冷启半按对焦、HUD 图标切换、资产管理菜单与 USB PTP 调试均实机核验通过。 |
+| 动态补丁 (`debug full`) | `debug full`（13 动态模块，含 `ptp_debug`, `observer`）：`761,256 B`（`code = 761,192 B, data = 0 B, bss = 0 B`，`crc32 = 0x980e85fe`，`primary = 51,920 B, ext = 114,688 B, patch_ext = 194,560 / 294,912 B` + 1,520 KiB 共享暂存池），11 周期任务、11 菜单、153 挂点（`release full` 同样零常驻漂移） |
+| 验证 | **宿主**：`selftest.py` 全 34 模块 259 用例全绿（含 `raw_precapture` 级间池满载不降级、手动调阈与 256 槽耗尽、Unicorn `r4_nef_desc.py` `frees before write=0` × 2，Pure-RO `data=0 B, bss=0 B`，`check_docs` 25 文件 0 问题）。**QEMU**：本轮未重跑。**实机**：Nikon Z5 II C1.20（`debug` `0x751f5a4a`，`WL.PATCH` `0x980e85fe`）实测 C30 + RAW+JPEG 连续 187 张（~3.8 GB，`DSC_6277`–`DSC_6463` 187 JPG + 187 NEF 100% 逐号成对），实机压穿 `PID 0x3E == 0`、`PID 0x29 == 0`（`peak_active = 147 / 256`，`last_free_3f = 77 / 225`），排空后 `rej_pool = 0`、`rej_table_full = 0`、`write_fail = 0`、`active_count = 0`、`Crash Blackbox` 为空。 |
+
+### `raw_precapture` 解除级间池误降级并扩充至 256 槽（双档常驻零漂移）
+
+- **解除 `PID 0x35`/`0x29`/`0x3E`/`0x3F` 预约期静默降级门控（[raw_precapture.h](../features/photo/raw_precapture/raw_precapture.h) / [STILL_CAPTURE.md](reference/STILL_CAPTURE.md#内存池与带宽)）**：
+  - 实机 `Z5RP` 取证证实，C30 RAW+JPEG 连拍至第 19 帧变为纯 JPG 并非 SD 卡速基线限制，而是 8 块级间写队列 `PID 0x35` 在正常写卡稳态下触底（`free_35 = 1 < 2`）被 `z52_raw_precap_reserve_before` 提前拦截并回退原厂 `Q+0x28 = 3`（当时 `PID 0x3F` 仍空闲 `195 / 225` 帧）。
+  - 将 `Z52_RP_DEFAULT_MIN_FREE_{35,3F,3E,29}` 默认值全部置 `0`（保留字段供 `Z5RP` 运行时诊断调参），让 `PID 0x29`/`0x3E`/`0x35` 交由原厂无环 DAG 事件等待原地重试、`PID 0x3F` 交由原厂 `HSFCPROC` 水位门控自然限速，彻底消除连拍中途静默降级为 JPG。
+- **在途帧表扩充至 256 槽并迁入 `patch_ext`（[feature.py](../features/photo/raw_precapture/feature.py) / [raw_precapture.h](../features/photo/raw_precapture/raw_precapture.h) / [test_raw_precapture.py](../tests/test_raw_precapture.py) / [test_architecture_audit.py](../tests/test_architecture_audit.py) / [test_wl_patch.py](../tests/test_wl_patch.py)）**：
+  - `Z52_RAW_PRECAP_MAX_SLOTS` 由 `48` 扩至 `256`（`ram_bytes = 25,600`，显式配置 `ram_arena = "patch_ext"`），完整覆盖 Mode 1 `PID 0x3F` 225 帧物理上限及预拍环余量，同时释放 `primary` 主区 5,888 B。
 
 ### 冷启首次 LiveView 半按对焦丢帧根因修复与公共层收口（双档常驻零漂移）
 
