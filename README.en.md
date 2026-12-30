@@ -41,7 +41,7 @@ This project draws inspiration from the following open-source projects in its ar
 
 ## Features
 
-The `full` preset includes all thirteen modules below. See [feature status](docs/FEATURE_STATUS.md) for verification results and hardware limits.
+The `full` preset includes all fourteen modules below. See [feature status](docs/FEATURE_STATUS.md) for verification results and hardware limits.
 
 | Area | Feature | What it does |
 | --- | --- | --- |
@@ -51,6 +51,7 @@ The `full` preset includes all thirteen modules below. See [feature status](docs
 | Monitoring | **16 video LUT slots (`log_lut`)** | Built-in `01: Rec.709` uses zero-CPU hardware rendering; slots `02–16` import `.cube` files directly on-camera from `SD:/IMPORT/VIDEO/` with overwrite and delete. Active in Log tone only. |
 | Video | **N-RAW OpenGate (`nraw_opengate`)** | Enables FX `6K`/`4K` `3:2` OpenGate and `16:9` N-RAW (`24p`/`25p`/`30p`) with 4 quality levels and corrected MP4 proxy aspect ratio. |
 | Video | **H.265 3:2 OpenGate (`h265_opengate`)** | Enables FX `3840×2560` `3:2` OpenGate H.265 (8/10-bit `24p`/`25p`/`30p`) with clean 3:2 Live View framing. |
+| Video | **Video quality (H.265) (`h265_bitrate`)** | Reuses frozen Slot 77 for 5-step H.265 bitrate scaling (5-segment native OpenVG stepper: `Min 20%`/`Low 30%`/`Basic 45%`/`Med 60%`/`Norm 100%`) across 8/10-bit 4K (16:9 & 3:2 OpenGate) and FHD, exempting H.264/8K/playback, with zero-SNOR dual-copy `Z52/CFG0/1.BIN` persistence. |
 | AI AF | **AI Subject AF (`pcnnp_af`)** | Provides CEVA-XM6 Animal/Vehicle sensitivity tuning (`Low`/`Med`/`High`), a `Custom Models` master toggle (immediately switches between custom NPU slots and stock ROM while preserving saved slots, and governs boot auto-restore), and IPU-gated NPU model hot-loading from `SD:/IMPORT/PCNNP/` (`.pcn`/`.bin`, PCNNP v2.01 / Z8M1 v1 incl. Z8 Bird 744 across all 10 slots; compatible models can be obtained from [YCX81/expeed7-models](https://github.com/YCX81/expeed7-models) or [FurryKON](https://github.com/ye602a/FurryKON)). Uses zero SNOR bits (all settings and 10-slot CID+CRC metadata persist in dual-copy `Z52/LIB/PCNNP{0,1}.BIN`), with a dedicated 10-slot status/restore subpage, overwrite confirmation dialog, validation error detail popup, and per-slot card-removal ROM rollback. |
 | Photo color | **16 photo 3D LUT slots (`photo_lut`)** | Unified `Photo LUT` panel for slot selection (`OFF` + `01–16`), live 4-step strength adjustment (`25%`/`50%`/`75%`/`100%`; `OK` to save, `BACK`/`MENU` to cancel), and on-camera `.cube` import/delete from `SD:/IMPORT/PHOTO/`. Uses hardware color grading for both Live View and stills, isolates Picture Controls, and displays `[PC] LUT`. |
 | Photo effects | **Mist and film grain (`photo_fx`)** | White/Black Mist (`1/4`, `1/2`, `1`) and Film Grain (Fuji 400 / HP5, `Low`/`Med`/`High`) with live preview, single-shot JPEG output, and `(MIST)`/`(GRN)`/`(M+G)` badges. Automatically pauses in `C15`/`C30` high-speed bursts. |
@@ -84,7 +85,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/selftest.py
 | `base` | `gate` | Startup controls, persistence, version page and Live View frame handling |
 | `log` | `base` + `log` | Multi-Log recording with N-Log, S-Log3 and Log3G10 |
 | `default` | `log` + `ui_zh` | Adds Simplified Chinese and font fixes in static builds only |
-| `full` | All thirteen modules | `gate`, `log`, `false_color`, `log_lut`, `ui_zh`, `shutter_sound`, `photo_lut`, `photo_fx`, `nraw_opengate`, `h265_opengate`, `raw_precapture`, `live_photo`, `pcnnp_af` |
+| `full` | All fourteen modules | `gate`, `log`, `false_color`, `log_lut`, `ui_zh`, `shutter_sound`, `photo_lut`, `photo_fx`, `nraw_opengate`, `h265_opengate`, `h265_bitrate`, `raw_precapture`, `live_photo`, `pcnnp_af` |
 
 To check one module, run `python3 patch.py --features log_lut --dry-run`. The resolver adds `gate` and `log` and checks RAM allocations and image edit ranges.
 
@@ -173,6 +174,7 @@ Z52/
 | Photo shooting → Image quality, release mode `C15`/`C30` and `d3` | Uses existing menus. Select `RAW+NORMAL`, `RAW`, or `NORMAL` in C15/C30 and set pre-release duration via `d3`. |
 | Photo shooting → `AI Subject AF` | 5-row panel (zero SNOR bits; parent summary appends `/NS` when custom models are active, e.g. `HI/5S`): `Sensitivity` (`Low`/`Med`/`High` 3-step bar), `Custom Models` (master switch: `OFF` immediately restores stock ROM while keeping saved slots; `ON` immediately restores saved slots via CID+CRC and enables boot auto-load), `Load SD Model` (browse `SD:/IMPORT/PCNNP/` for `.pcn`/`.bin` with overwrite confirmation & validation error detail popup), `Model Slots` (inspect all 10 slots & confirm single-slot ROM restore), and `Restore All ROM` (shown when live or saved slots exist; clears saved slots; per-slot hot-eject auto-restores ROM). |
 | Video recording → `H.265 3:2 OpenGate` | `OFF (16:9 UHD)` / `ON (3840x2560 3:2)` |
+| Video recording → `Video quality (H.265)` | 5-segment bitrate stepper: `Min 20%`, `Low 30%`, `Basic 45%`, `Med 60%`, `Norm 100%` (zero-SNOR dual-copy `Z52/CFG0/1.BIN`; applies to 8/10-bit 4K/FHD & 3:2 OpenGate, exempts H.264/8K/playback). |
 | Video recording → `Log settings` | `N-Log`, `S-Log3`, `Log3G10` |
 | Video recording → `Video Log LUT` | `Current LUT` selects `OFF`, built-in `01: Rec.709`, or imported slots `02–16` (Log tone only, paused by False color); `Manage LUT` imports `.cube` files from `SD:/IMPORT/VIDEO/` or deletes slots. |
 | Video recording → `False color` | `OFF`, `ARRI IRE`, `SmallHD IRE` |
@@ -231,7 +233,7 @@ Z52_CUSTOM_FIRMWARE/
 ├── features/                       Layer 3. Feature & debug modules (zero raw addresses, cross-feature includes or driver bypasses)
 │   ├── __init__.py                 ALL_FEATURES, PRESETS, conflict and dependency resolution
 │   ├── core/                       gate, ui_zh
-│   ├── video/                      log, log_lut, nraw_opengate (core / nraw_menu / nraw_hooks), h265_opengate
+│   ├── video/                      log, log_lut, nraw_opengate (core / nraw_menu / nraw_hooks), h265_opengate, h265_bitrate
 │   ├── photo/                      photo_lut, photo_fx (core / photo_fx_kernel), raw_precapture, live_photo, pcnnp_af
 │   ├── display/                    false_color
 │   ├── audio/                      shutter_sound

@@ -218,7 +218,9 @@ N-RAW 码率复制 `0x40D2167C`（调用点 `0x40D20214/0x40D215E0/0x40D2444C`�
 对照 `BLOCK_OPEN` / FX 分类器与池 `0x49`（`0xFC0000`）/ `0x50`，追踪缩放器、压缩步长、HEVC 描述符与 NCTG；参考 [open_gate_hevc.c](https://github.com/RdWing/z63patch/blob/bf6874f/native/arm_time/groups/open_gate_hevc.c)。
 
 ### H.265 自定义码率
-追踪 `0x428D03C8` 表（4K 29.97p：8-bit `0x428D074C`=180 Mbps、10-bit `0x428D0AAC`=225 Mbps），核对预算、剩余时间、分段与回放标记；参考 [h265.c](https://github.com/RdWing/z63patch/blob/bf6874f/native/arm_time/groups/h265.c)。
+已通过 [features/video/h265_bitrate/](../../features/video/h265_bitrate/feature.py) 实现（0 新增常驻槽位；宿主/QEMU 已验，10-bit 4K30p 16:9/3:2 OpenGate 与 DX 4K60p 45% 及双副本 `CFG0/1.BIN` 冷启恢复已实机确认；5 格指示条统一话术 UI 与 DX 4K60p 60% 保护计时待实机复核）：
+- **原厂查表结构**：`fw_hv_rate`（`0x402FCEAC(key[4], dst[36])`）从 `0x428D03C8`（61×36 B）复制 36 B 码率行：`+0x00` `codec`（`0`=H.264、`1`=H.265）、`+0x04` `u16 depth`（`8`/`10`）、`+0x06` `u16 width`、`+0x08` `u32 height`、`+0x1C` `u32 nominal_bps`（`dst[7]`，下游 `fw_w5_params @ 0x40300AAC` 按 `target_kbps = (nominal_bps / 1.2) / 1000` 换算后交给 Wave5 VBV-RC）；`key` 字段 `k0=codec`、`k1=0/1`（8/10-bit）、`k2=0/2/3`（FHD/4K UHD，跳过 `k2=1` 8K）。
+- **槽 77 共存与安全边界**：复用冻结槽 77（`hv_rate_0..3`，`priority=40`，与 `h265_opengate` `priority=50` 在两序下完全正交），视频菜单入口统一为 `视频品质 (H.265)` / `Video quality (H.265)`，提供 `正常 100% / 中 60% / 基本 45% / 低 30% / 最低 20%` 5 档（`tier=0` 严格透传不改写 `dst`），仅在 `LV_MODE != 11`（跳过 MoviePlay 解码器）、`codec == 1`、`depth ∈ {8, 10}`、尺寸为 `3840×{2160, 2560}` 或 `1920×1080` 且缩放结果满足 `12,000..576,000,000 bps`（Wave5 `target_kbps ∈ [10, 480000]`）时改写 `dst[7]`；设置经单属主 `z52_asset_svc` / `z52_card_cfg` 落盘至双副本 `Z52/CFG0/1.BIN`（`key_id=0x0B01`，零 SNOR）。**待实机确认**：原厂 `0x402FFF94` 在 `target_kbps < 240,000` 时将保护计时除数由 `800` 切至 `400`，DX 4K50/60p 10-bit 60%（目标 `200 Mbps`）是否会触发 `0x0A02FC6348` 保护计时退化全帧内编码须实机核验（如需修正再评估是否新增常驻槽 `0x402FFF7C`）。参考 [h265.c](https://github.com/RdWing/z63patch/blob/bf6874f/native/arm_time/groups/h265.c)。
 
 ### ProRes 422 HQ、422、LT、Proxy 与 RAW HQ
 追踪 VFT 4/5、`0x113`（0–11、104–126 行）、5.4K 码率表与 `BProResCodecService`；硬件编码器是否响应尚未证实。参考 [prores.c](https://github.com/RdWing/z63patch/blob/bf6874f/native/arm_time/groups/prores.c)。

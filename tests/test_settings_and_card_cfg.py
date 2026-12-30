@@ -71,7 +71,7 @@ class TestTypedSettingsPlanningAndValidation(unittest.TestCase):
         plan_full = plan_build(list(PRESETS["full"]), mode="dynamic", target=Z52_C120_PROFILE)
         plan_shuf = plan_build(list(reversed(PRESETS["full"])) + ["log", "false_color"], mode="dynamic", target=Z52_C120_PROFILE)
         self.assertEqual(plan_full.settings, plan_shuf.settings)
-        self.assertEqual(len(plan_full.settings), 22)
+        self.assertEqual(len(plan_full.settings), 23)
         snor_full = [s for s in plan_full.settings if s.spec.storage == "snor"]
         card_full = [s for s in plan_full.settings if s.spec.storage == "card"]
         self.assertEqual(len(snor_full), 17)
@@ -83,6 +83,7 @@ class TestTypedSettingsPlanningAndValidation(unittest.TestCase):
                 "shutter_sound.mech_sound",
                 "shutter_sound.volume",
                 "photo_lut.recovery",
+                "h265_bitrate.tier",
             ],
         )
         self.assertEqual([s.spec.key_id for s in plan_full.settings], sorted(s.spec.key_id for s in plan_full.settings))

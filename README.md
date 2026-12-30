@@ -51,6 +51,7 @@
 | **视频监看** | **16 槽视频监看 LUT (`log_lut`)** | 内置 `01: Rec.709`（零 CPU 占用硬件还原）；槽 `02–16` 支持直接在机内从 `SD:/IMPORT/VIDEO/` 导入 `.cube` 文件并覆盖或删除，仅在 Log 模式下生效 |
 | **视频拍摄** | **N-RAW OpenGate (`nraw_opengate`)** | 解锁 FX 全画幅 `6K`/`4K` 的 `3:2` 片门全开（OpenGate）与 `16:9` N-RAW（`24p`/`25p`/`30p`），提供 4 档画质码率并修正 MP4 代理显示比例 |
 | **视频拍摄** | **H.265 3:2 OpenGate (`h265_opengate`)** | 解锁 FX 全画幅 `3840×2560` 3:2 OpenGate H.265（8/10-bit `24p`/`25p`/`30p`），含无闪屏 3:2 待机预览 |
+| **视频拍摄** | **视频品质 (H.265) (`h265_bitrate`)** | 复用冻结槽 77 提供 5 档 H.265 码率缩放（5 格原生 OpenVG 指示条：`最低 20%`/`低 30%`/`基本 45%`/`中 60%`/`正常 100%`），覆盖 8/10-bit 4K（含 16:9 与 3:2 OpenGate）及 FHD，严格豁免 H.264/8K/回放，零 SNOR 存双副本 `Z52/CFG0/1.BIN` |
 | **AI 对焦** | **AI 识别增强 (`pcnnp_af`)** | 提供动物/车辆 XM6 检测灵敏度调节（低/中/高）、`启用自定义模型` 总开关与 IPU 门控 NPU 模型热加载：支持从 `SD:/IMPORT/PCNNP/` 校验并热切全 10 槽 `.pcn`/`.bin`（原厂 PCNNP v2.01 / Z8M1 v1，含 Z8 Bird 744；兼容模型可前往 [YCX81/expeed7-models](https://github.com/YCX81/expeed7-models) 或 [FurryKON](https://github.com/ye602a/FurryKON) 获取）模型，零 SNOR 占用（全部配置与 10 槽索引落盘至双副本 `Z52/LIB/PCNNP{0,1}.BIN`，含 128-bit SD CID 与预期 CRC32 校验，总开关一键控制即刻启用/回退原厂与开机自启）、独立 10 槽查看与单槽/全部还原内置、同槽覆盖确认弹窗、校验失败详情页及按槽热拔卡自动回滚 |
 | **照片调色** | **16 槽照片 3D LUT (`photo_lut`)** | 在单一「照片 LUT」面板内完成选槽（`关闭` + `01–16`）、4 档强度实时预览与调节（`25%`/`50%`/`75%`/`100%`，`OK` 保存、`BACK`/`MENU` 取消不写入）以及机内子目录导入/删除 `.cube`；取景与成片均走硬件调色，自动隔离原厂优化校准并显示 `[PC] LUT` 图标 |
 | **照片效果** | **柔光与胶片颗粒 (`photo_fx`)** | 提供白柔/黑柔（`1/4`、`1/2`、`1`）与胶片颗粒（Fuji 400 / HP5，弱/中/强），支持取景实时预览、单拍 JPEG 直出与屏幕 `(MIST)`/`(GRN)`/`(M+G)` 提示；高速连拍 `C15`/`C30` 下自动暂停，切回常规模式恢复 |
@@ -84,7 +85,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/selftest.py
 | `base` | `gate` | 核心门控、持久化、版本页与取景帧基础设施 |
 | `log` | `base` + `log` | Multi-Log 录制曲线（N-Log / S-Log3 / Log3G10） |
 | `default` | `log` + `ui_zh` | 加简体中文界面与字库修正（仅静态构建生效） |
-| `full` | 全部 13 个已实现模块 | 含 `gate`、`log`、`false_color`、`log_lut`、`ui_zh`、`shutter_sound`、`photo_lut`、`photo_fx`、`nraw_opengate`、`h265_opengate`、`raw_precapture`、`live_photo`、`pcnnp_af` |
+| `full` | 全部 14 个已实现模块 | 含 `gate`、`log`、`false_color`、`log_lut`、`ui_zh`、`shutter_sound`、`photo_lut`、`photo_fx`、`nraw_opengate`、`h265_opengate`、`h265_bitrate`、`raw_precapture`、`live_photo`、`pcnnp_af` |
 
 单模块验证可用 `python3 patch.py --features log_lut --dry-run`，依赖解析器会自动补齐 `gate`、`log` 并校验 RAM 与镜像编辑范围。
 
@@ -176,6 +177,7 @@ Z52/
 | 照片拍摄 → 图像品质 + 释放模式 `C15`/`C30` + `d3` | 沿用原厂菜单。C15/C30 下图像品质可选 `RAW+NORMAL` / `RAW` / `NORMAL`，`d3` 设置预拍时长 |
 | 照片拍摄 → `AI识别增强` | 5 行面板（零 SNOR 占用，外层自定义生效时附 `/N槽`，如 `高敏/5槽`）：`灵敏度`（`低`/`中`/`高` 3 格选择条）、`启用自定义模型`（总开关：切 `关` 立刻回退原厂但保留槽位记忆，切 `开` 立即按 CID+CRC 恢复并开启开机自启）、`加载SD模型`（从 `SD:/IMPORT/PCNNP/` 选 `.pcn`/`.bin` 热加载进 NPU，覆盖已有槽弹 `0x021` 确认、校验失败弹错误详情页）、`模型槽位`（查看全 10 槽内置/自定义/记忆/跳过状态并单槽确认还原）与 `全部还原内置`（仅自定义或已记忆槽存在时显示，彻底还原并清空记忆；按槽热拔卡自动回退） |
 | 视频拍摄 → `H.265 3:2 片门全开` | `关闭 (16:9 UHD)` / `开启 (3840×2560 3:2)` |
+| 视频拍摄 → `视频品质 (H.265)` | 5 格码率指示条：`最低 20%`、`低 30%`、`基本 45%`、`中 60%`、`正常 100%`（零 SNOR，存双副本 `Z52/CFG0/1.BIN`；覆盖 8/10-bit 4K/FHD 与 3:2 OpenGate，自动豁免 H.264/8K/回放） |
 | 视频拍摄 → `Log 设置` | `N-Log`、`S-Log3`、`Log3G10` |
 | 视频拍摄 → `视频 Log LUT` | `当前 LUT` 选择 `关闭`、内置 `01: Rec.709` 或已导入槽 `02–16`（仅 Log 生效，开伪色时暂停）；`管理 LUT` 从 `SD:/IMPORT/VIDEO/` 导入 `.cube` 或删除槽位 |
 | 视频拍摄 → `曝光色彩` | `关闭`、`ARRI IRE`、`SmallHD IRE` |
@@ -234,7 +236,7 @@ Z52_CUSTOM_FIRMWARE/
 ├── features/                      第三层：业务与调试功能策略（禁止裸地址、跨功能包含与绕过驱动直访状态）
 │   ├── __init__.py                ALL_FEATURES、PRESETS 与冲突/依赖解析
 │   ├── core/                      gate、ui_zh
-│   ├── video/                     log、log_lut、nraw_opengate（核心 / nraw_menu / nraw_hooks）、h265_opengate
+│   ├── video/                     log、log_lut、nraw_opengate（核心 / nraw_menu / nraw_hooks）、h265_opengate、h265_bitrate
 │   ├── photo/                     photo_lut、photo_fx（主体 / photo_fx_kernel）、raw_precapture、live_photo、pcnnp_af
 │   ├── display/                   false_color
 │   ├── audio/                     shutter_sound

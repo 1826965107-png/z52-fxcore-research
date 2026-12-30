@@ -17,6 +17,7 @@ from .photo.raw_precapture.feature import RawPrecaptureFeature
 from .video.log.feature import LogFeature
 from .video.log_lut.feature import VideoLogLutFeature
 from .video.h265_opengate.feature import H265OpengateFeature
+from .video.h265_bitrate.feature import H265BitrateFeature
 from .video.nraw_opengate.feature import NrawOpengateFeature
 
 # Canonical build order (inspired by wonder-lantern-z30 FEATURE_ORDER):
@@ -33,6 +34,7 @@ ALL_FEATURES: tuple[type[Feature], ...] = (
     PhotoFxFeature,
     NrawOpengateFeature,
     H265OpengateFeature,
+    H265BitrateFeature,
     RawPrecaptureFeature,
     LivePhotoFeature,
     PcnnpAfFeature,
@@ -47,7 +49,7 @@ PRESETS: dict[str, tuple[str, ...]] = {
     "base":    ("gate",),
     "log":     ("gate", "log"),
     "default": ("gate", "log", "ui_zh"),
-    "full":    ("gate", "log", "false_color", "log_lut", "ui_zh", "shutter_sound", "photo_lut", "photo_fx", "live_photo", "nraw_opengate", "h265_opengate", "raw_precapture", "pcnnp_af"),
+    "full":    ("gate", "log", "false_color", "log_lut", "ui_zh", "shutter_sound", "photo_lut", "photo_fx", "live_photo", "nraw_opengate", "h265_opengate", "h265_bitrate", "raw_precapture", "pcnnp_af"),
 }
 
 

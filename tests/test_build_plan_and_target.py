@@ -236,6 +236,7 @@ class TestBuildPlanDeterminismAndParity(unittest.TestCase):
             "photo_fx",
             "live_photo",
             "gate",
+            "h265_bitrate",
             "h265_opengate",
             "pcnnp_af",
             "raw_precapture",
