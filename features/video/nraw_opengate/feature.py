@@ -212,6 +212,7 @@ class NrawOpengateFeature(Feature):
     tick_fn = "z52_nraw_opengate_tick"
     uses_mp_disp = True
     ram_bytes = 32592  # state plus four save buffers, checked by _Static_assert
+    ram_arena = "patch_ext"
 
     def menu_items(self) -> list[PageSpec]:
         return [

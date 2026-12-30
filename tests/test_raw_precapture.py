@@ -1040,7 +1040,7 @@ class TestRawPrecaptureHostAndBuild(unittest.TestCase):
                 include_dirs=[FEAT_DIR],
                 extra_flags=("-Wall", "-Wextra", "-Werror", "-DZ52_STILL_HOST_TEST"),
                 work_dir=Path(td),
-                ram_slots={"raw_precapture": (0x0A163BC000, 25600)},
+                ram_slots={"raw_precapture": (0x0A16CCAF80, 25600)},
                 compiler=cc,
                 exe_name="harness",
             )
@@ -1057,7 +1057,7 @@ class TestRawPrecaptureHostAndBuild(unittest.TestCase):
             self,
             [src for src, _ in specs],
             include_dirs=[FW_DIR, RUNTIME_DIR / "core", RUNTIME_DIR / "services", RUNTIME_DIR / "drivers", FEAT_DIR],
-            ram_slots={"raw_precapture": (0x0A163BC000, 25600)},
+            ram_slots={"raw_precapture": (0x0A16CCAF80, 25600)},
         )
         for src, allowed_prefixes in specs:
             with self.subTest(src=src.name):

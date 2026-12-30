@@ -20,9 +20,9 @@
 
 ### 内存布局（单一事实源：[layout.toml](../firmware/z52_c120/layout.toml)）
 
-- `ram.patch_ext`（`0x0A163B6000..0x0A1657FFFF`，**1,832 KiB**，从 `WL.PATCH` 2.5 MiB 代码洞尾部静态借出，有效代码上限 `728 KiB` `745,472 B`，零常驻 Loader 修改）：
-  - 低 **312 KiB**（`0x0A163B6000..0x0A16403FFF`）：`RamAllocator` 显式 `patch_ext` 预留与三级溢出（`ui_pool 64 KiB`、`shutter_sound 192 KiB`、`photo_fx_scratch 12 KiB`、`raw_precapture 25 KiB`、`live_photo 16 KiB`，共 `309 KiB`）；`ptp_debug`（37 KiB）与 `observer`（64 KiB）位于 `ext`（`101 / 112 KiB`）。
-  - 顶 **1,520 KiB**（`0x0A16404000..0x0A1657FFFF`，`staging_pool_size`）：共享暂存池（`Z52_SD_STAGING_VA`），经 [z52_staging_pool.h](../runtime/services/z52_staging_pool.h) 与 BuildPlan 单源生成的 `staging_owners` 原子互斥仲裁，供 `ptp_debug` 2×256 KiB SD 乒乓/截图 V1、`pcnnp_af` NPU 模型暂存与 `shutter_sound` WAV/`.ZSM` 导入共享复用。
+- `ram.patch_ext`（`0x0A16C80000..0x0A16FFFFFF`，**3,584 KiB = 3.5 MiB**，位于实机验证未用 LPDDR4 的 `cave_secondary`，与 `WL.PATCH` `2,560 KiB` 满额代码窗完全解耦，零常驻 Loader 修改）：
+  - 低 **1,536 KiB**（`0x0A16C80000..0x0A16DFFFFF`）：`RamAllocator` 显式 `patch_ext` 预留与三级溢出（`ui_pool 64 KiB`、`shutter_sound 192 KiB`、`photo_fx_scratch 12 KiB`、`nraw_opengate 32 KiB`、`raw_precapture 25 KiB`、`live_photo 16 KiB`，共 `341 KiB`）；`ptp_debug`（37 KiB）与 `observer`（64 KiB）显式归位 `ext`（`101 / 112 KiB`）。
+  - 顶 **2,048 KiB**（`0x0A16E00000..0x0A16FFFFFF`，`staging_pool_size`）：共享暂存池（`Z52_SD_STAGING_VA`），经 [z52_staging_pool.h](../runtime/services/z52_staging_pool.h) 与 BuildPlan 单源生成的 `staging_owners` 原子互斥仲裁，供 `ptp_debug` 2×256 KiB SD 乒乓/截图 V1、`pcnnp_af` NPU 模型暂存与 `shutter_sound` WAV/`.ZSM` 导入共享复用。
 - `ptp_debug` 核心区 **37 KiB**（含 8 KiB 任务栈 + 5 KiB 黑匣子/快照区 + 16 KiB 日志环）。
 
 ### 宿主机侧（[tools/ptp/](../tools/ptp/__init__.py) + [tools/z52_ptp.py](../tools/z52_ptp.py)）

@@ -8,10 +8,17 @@
 
 | 项 | 值 |
 | --- | --- |
-| 日期 / 分支 | 2026-12-30 · `main` · **LCD 3:2 满屏回放/封面预览 + Log 回放自定义 3D LUT（合入 `feat/mp-32-fullscreen`，双档常驻零漂移）** |
+| 日期 / 分支 | 2026-12-30 · `main` · **`cave_secondary` 内存扩容（`WL.PATCH` 恢复 2.5 MiB、`patch_ext` 扩至 3.5 MiB，`primary` 释出 33.6 KiB，双档常驻零漂移）** |
 | 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：**双档常驻逐字节零漂移、免重刷 `.bi`**——`release` **`0x53f14b68`**（80 / 128 槽，167+9 点，cave `36,660 / 180,224 B`）；`debug` **`0x751f5a4a`**（86 / 128 槽，179+9 点，cave `37,252 / 180,224 B`）。未刷入本版 `loader_id` 时须先按 [P-LDR-05](PITFALLS.md#p-ldr-05-已加载-debug-补丁时直接机内刷机卡死在-2030) 进纯原厂态重刷匹配 `eg2270_loader.bi` 并同步替换 `WL.PATCH`（`WL.SKIP` 不可撤销常驻刷写）。 |
-| 动态补丁 (`debug full` / `release full`) | `debug full`（13 模块，含 `ptp_debug`, `observer`）：`745,064 B`（`code = 745,000 / 745,472 B, data = 0 B, bss = 0 B`，`crc32 = 0x744ed70f`，`primary = 52,032 B, ext = 103,424 / 114,688 B, patch_ext = 316,416 / 319,488 B` + 1,520 KiB 共享暂存池）；`release full`（11 动态模块）：`672,152 B`（`code = 672,088 / 745,472 B, data = 0 B, bss = 0 B`，`crc32 = 0x5d50ee3c`，`ext = 0 B`）。 |
-| 验证 | **宿主**：`selftest.py` 268 项全量通过（含 `z52_mp_disp`、Log 回放 3D LUT、实况 `+0xA60` 保留帧防撕裂；Pure-RO `data = 0 B, bss = 0 B`，双档常驻零漂移，`check_docs` 0 问题）。**QEMU**：各基线模块已验。**实机**：Nikon Z5 II C1.20 已实机通过 LCD 3:2 满屏 MoviePlay（`1024×680`）与单图封面预览（`1024×682`，`pb_cover_hits=36, pb_cover_patches=32`）、视频档 Log 回放/封面自定义 3D LUT 及实况照片/SDR/静照/EVF 豁免（`0xa2ac1249`）；合入 `8178c61` 后的联合产物（`0x744ed70f` / `0x5d50ee3c`）待实机联合复核。 |
+| 动态补丁 (`debug full` / `release full`) | `debug full`（13 模块，含 `ptp_debug`, `observer`）：`745,064 B`（`code = 745,000 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0xdbf7f62e`，`primary = 19,392 / 52,992 B, ext = 103,424 / 114,688 B, patch_ext = 349,056 / 1,572,864 B` + 2,048 KiB 共享暂存池）；`release full`（11 动态模块）：`671,912 B`（`code = 671,848 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0x9baabcdb`，`primary = 19,392 B, ext = 0 B`）。 |
+| 验证 | **宿主**：`selftest.py` 268 项全量通过（Pure-RO `data = 0 B, bss = 0 B`，双档常驻零漂移，`check_docs` 0 问题）。**QEMU**：`qemu_ptp_e2e.py`（Stage 2 + `DISP_SNAP` EN/ZH 像素级 100% 匹配 + 2 MiB `cave_secondary` 暂存互斥）与 `qemu_observer_e2e.py`（Stage 3 EventTrace/FrameSample/Hot-Probe/WP/BP/GDB Stub）全通。**实机**：Nikon Z5 II C1.20 已实机验证通过（`0xdbf7f62e`）：`0x0A16C77000..0x0A16FFFFFF` 全片未写底噪确认；新版 `cave_secondary` 补丁冷启/暖唤醒/菜单/N-RAW/快门音/实况与 2 MiB `staging_pool`（`crc32` 15.24 MiB/s、`acquire_count=12`、`busy=0`）全链正常，`shutter_sound`/`nraw_opengate`/`live_photo` 新槽位魔数就绪，36 KiB 护栏与未用高区零越界，`err_cnt=0`、`Blackbox=0`。 |
+
+### 2026-12-30 `cave_secondary` 内存扩容与历史布局解耦（免重刷 `.bi`）
+
+- **`ram.patch_ext` 迁入 `cave_secondary` 并与代码窗彻底解耦（[layout.toml](../firmware/z52_c120/layout.toml) / [layout.py](../firmware/z52_c120/layout.py) / [target.py](../z52patch/target.py) / [builder.py](../z52patch/builder.py)）**：
+  - 真机只读 PTP 扫描 `0x0A16C76000..0x0A17001000` 证实原厂代码段止于 `0x0A16C76F2B`、下一段起于 `0x0A17000000`，中间整块 `3,620 KiB`（905 页）为完全未写 LPDDR4 上电底噪（最低 1-bit 比例 `96.78%`、`<80%` 64 B 窗口 0 个）；
+  - 将 `ram.patch_ext` 迁至 `0x0A16C80000..0x0A16FFFFFF`（留 36 KiB 安全护栏，总容 **`3,584 KiB = 3.5 MiB`** = 低 `1,536 KiB` 功能区 + 顶 `2,048 KiB` 共享 `Z52_SD_STAGING_VA` 暂存池），`WL.PATCH` 有效代码窗恢复满额 **`2,560 KiB`（`2.5 MiB`）**、`debug` 代码余量由 `472 B` 升至 `1,832 KiB`；移除 `patch_ext <= EXT_RAM_VA` 历史单侧限制与 `layout.py` 双轨回退，升级为全分区两两无重叠校验；
+  - 将 `nraw_opengate`（`32,592 B`）显式迁入 `patch_ext`，并将 `ptp_debug`（`37 KiB`）与 `observer`（`64 KiB`）显式归位 `ram.ext`，使 `release`/`debug` `ram.primary` 一致降至 `19,392 / 52,992 B`（余 `33,600 B`），双档常驻 Loader 逐字节零漂移。
 
 ### 2026-12-30 LCD 3:2 满屏回放/封面预览与 Log 回放自定义 3D LUT（0 新增常驻槽位）
 

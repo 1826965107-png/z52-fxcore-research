@@ -31,6 +31,7 @@ class ObserverFeature(Feature):
     tick_fn = None  # Driven by ptp_debug independent RTOS task & passive hooks
     ram_bytes = 0x10000  # Exact 64 KiB budget (48 KiB EventTrace ring + <=16 KiB FrameSample & control)
     ram_align = 64
+    ram_arena = "ext"
 
     def hooks(self, target: TargetProfile | None = None) -> list[HookSpec]:
         t = target or load_target()

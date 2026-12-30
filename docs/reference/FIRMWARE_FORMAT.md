@@ -27,11 +27,11 @@
 | 镜像基址 | `0x0` | `0x40160000` | — | 启动入口 `RVBAR = 0x40160000` |
 | `.text` | `0x8000` | `0x40168000` | `0x14DEFCC` | 主程序代码段 |
 | `cave_primary` | `0x774000` | `0x408D4000..0x40C00000` | `3,325,952` B | 首选全零代码洞 |
-| `cave_secondary` | `0x1117000` | `0x41277000..0x41601000` | `3,710,976` B | 备用全零代码洞 |
+| `cave_secondary` | `0x1117000` | `0x41277000..0x41600000` | `3,706,880` B | 备用全零代码洞（DRAM 镜像 `0x0A16C77000..0x0A16FFFFFF`，`0x41280000..0x415FFFFF` 用于 `ram.patch_ext`） |
 | `.rodata` | `0x14E7000` | `0x41647000` | `0x33432E0` | 常量、LUT、29 语言 UTF-16LE 字符串表 |
 | `.data` | `0x482B000` | `0x0A02808000` | `0x40B975` | 初始化全局数据段 |
 
-原厂 0x41158498 处设置拷贝终点 0x408D3458，未覆盖首选代码洞。静态构建代码上限收紧至 `0x40A80000`（`PATCH_EXT_RAM_CODE_VA`，保护 1 MiB `ram.patch_ext`），冷启动拷贝至 0x40BF0000，保留末尾 64 KiB 状态区，并由 `z52_static_early_reset_trampoline` 在冷启动与暖唤醒清零已分配的 `patch_ext` 槽；动态 Loader 拷贝至 0x40900000，后方 2.5 MiB 留给 `WL.PATCH`（尾部 1 MiB 静态划作 `ram.patch_ext`，有效代码上限 `1.5 MiB` `0x40A80000`，详见 [layout.toml](../../firmware/z52_c120/layout.toml)）。两个终点均不包含在拷贝范围内。
+原厂 0x41158498 处设置拷贝终点 0x408D3458，未覆盖首选代码洞。`ram.patch_ext`（`3,584 KiB = 3.5 MiB`，含 `2,048 KiB` 共享暂存池）已迁至实机验证全片未写的 `cave_secondary` RW 别名 `0x0A16C80000..0x0A16FFFFFF`（下留 36 KiB 护栏避开原厂代码尾 `0x41276F2B`），从而与 `cave_primary` 完全解耦：静态构建代码上限恢复满额 `0x40B80000`（冷启动拷贝至 `0x40BF0000` 保留末尾 64 KiB 状态区，并由 `z52_static_early_reset_trampoline` 在冷启/暖唤醒清零已分配 `patch_ext` 槽）；动态 Loader 拷贝至 `0x40900000`，后方完整 **`2.5 MiB`**（`0x40900000..0x40B7FFFF`）全部留给 `WL.PATCH` 代码（由 `wl_patch_init()` 在冷启/暖唤醒清零已分配 `patch_ext` 槽，详见 [layout.toml](../../firmware/z52_c120/layout.toml)）。两个终点均不包含在拷贝范围内。
 
 ### 冷启动检查
 

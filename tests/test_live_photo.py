@@ -64,7 +64,7 @@ class TestLivePhotoFeature(unittest.TestCase):
             gen_dir = prepare_target_gen_dir(Path(td))
             write_mock_ram_slots(
                 gen_dir,
-                {"gate": (0x0A165F0100, 0x640), "live_photo": (0x0A164C0000, LivePhotoFeature.ram_bytes)},
+                {"gate": (0x0A165F0100, 0x640), "live_photo": (0x0A16CD1380, LivePhotoFeature.ram_bytes)},
             )
             (gen_dir / "z52_settings_gen.h").write_text(
                 "#ifndef Z52_SETTINGS_GEN_H\n#define Z52_SETTINGS_GEN_H\n"

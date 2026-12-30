@@ -9,7 +9,7 @@
 
 /*
  * Layer-2 exclusive ownership arbitration for the shared large staging RAM
- * window (Z52_SD_STAGING_VA, 1,520 KiB in patch_ext).
+ * window (Z52_SD_STAGING_VA, 2,048 KiB in cave_secondary patch_ext).
  *
  * Feature-specific non-zero owner IDs (Z52_STAGE_OWNER_<NAME>) are allocated
  * deterministically by BuildPlan from Feature.staging_owners and emitted into

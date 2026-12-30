@@ -43,7 +43,15 @@ from tools.ptp import (
 from tools.ptp.sd import _temp_sibling_path
 from tools.ptp.wpd_bridge import WslWpdTransport
 from z52patch.target import TargetProfile, Z52_C120_PROFILE, load_target, make_mock_target_profile
-from z52patch.wl_patch import WL_DATA_VA, WL_EFFECTIVE_CODE_MAX, WL_LOAD_VA, pack_wl_patch
+from z52patch.wl_patch import (
+    WL_DATA_VA,
+    WL_EFFECTIVE_CODE_MAX,
+    WL_FLAG_AUTO_ARM,
+    WL_HEADER_STRUCT,
+    WL_LOAD_VA,
+    WL_MAGIC,
+    pack_wl_patch,
+)
 
 
 class _MockTransport(PtpTransport):
@@ -495,7 +503,7 @@ class TestSdCardToolchain(unittest.TestCase):
         with self.assertRaisesRegex(SdCardError, "FXP2_CAP_FS_STREAM"):
             sd.crc32("Z52/WL.DBG")
 
-    def test_push_patch_validates_wl_patch_header_loader_id_and_2mib_cap(self) -> None:
+    def test_push_patch_validates_wl_patch_header_loader_id_and_code_cap(self) -> None:
         fake = _FakeSdFxp2Client(loader_id=0x71C6FE73, max_chunk=4096)
         sd = SdCardFs(fake)  # type: ignore[arg-type]
         good_patch = pack_wl_patch(
@@ -518,15 +526,24 @@ class TestSdCardToolchain(unittest.TestCase):
             loader_id=0x45D3EC03,
             build_tag="release",
         )
-        oversized_patch = pack_wl_patch(
-            b"\xc0\x03\x5f\xd6" * ((WL_EFFECTIVE_CODE_MAX // 4) + 16),
-            data_bytes=b"",
-            bss_size=0,
-            entry_va=WL_LOAD_VA,
-            load_va=WL_LOAD_VA,
-            data_va=WL_DATA_VA,
-            loader_id=0x71C6FE73,
-            build_tag="oversized",
+        oversized_code = b"\xc0\x03\x5f\xd6" * ((WL_EFFECTIVE_CODE_MAX // 4) + 16)
+        oversized_patch = (
+            WL_HEADER_STRUCT.pack(
+                WL_MAGIC,
+                3,
+                0x71C6FE73,
+                WL_FLAG_AUTO_ARM,
+                WL_LOAD_VA,
+                WL_LOAD_VA,
+                WL_DATA_VA,
+                len(oversized_code),
+                0,
+                0,
+                zlib.crc32(oversized_code) & 0xFFFFFFFF,
+                0xFFFFFFFF,
+                b"oversized\x00\x00\x00",
+            )
+            + oversized_code
         )
         with tempfile.TemporaryDirectory() as td:
             p_good = Path(td) / "WL_GOOD.PATCH"

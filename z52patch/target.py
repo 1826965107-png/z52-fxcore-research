@@ -166,14 +166,28 @@ class TargetBudgets:
                 raise ValueError(
                     f"Invalid patch_ext RAM budget: limit {self.patch_ext_ram_limit_va:#x} < start {self.patch_ext_ram_va:#x}"
                 )
-            if self.patch_ext_ram_limit_va > self.ext_ram_va:
+            pext_end = self.patch_ext_ram_va + self.patch_ext_ram_size
+            if self.patch_ext_ram_limit_va > pext_end:
                 raise ValueError(
-                    f"patch_ext RAM limit {self.patch_ext_ram_limit_va:#x} encroaches on EXT_RAM_VA {self.ext_ram_va:#x}"
+                    f"patch_ext RAM limit {self.patch_ext_ram_limit_va:#x} exceeds patch_ext end {pext_end:#x}"
                 )
             if self.patch_ext_ram_code_va < self.wl_load_va:
                 raise ValueError(
                     f"patch_ext_ram_code_va {self.patch_ext_ram_code_va:#x} < wl_load_va {self.wl_load_va:#x}"
                 )
+            fixed_regions = [
+                ("ext_ram", self.ext_ram_va, self.ext_ram_va + self.ext_ram_size),
+                ("lut_pool", self.lut_pool_va, self.lut_pool_va + self.lut_pool_size),
+                ("state_ram", self.state_ram_va, self.state_ram_va + self.state_ram_size),
+            ]
+            if self.qsd_mailbox_size > 0:
+                fixed_regions.append(("qsd_mailbox", self.qsd_mailbox_va, self.qsd_mailbox_va + self.qsd_mailbox_size))
+            for rname, rstart, rend in fixed_regions:
+                if self.patch_ext_ram_va < rend and pext_end > rstart:
+                    raise ValueError(
+                        f"patch_ext RAM ({self.patch_ext_ram_va:#x}..{pext_end:#x}) overlaps "
+                        f"{rname} ({rstart:#x}..{rend:#x})"
+                    )
         if self.view_stack_max_depth <= 0:
             raise ValueError(f"view_stack_max_depth must be positive: {self.view_stack_max_depth}")
         if self.ui_pool_size <= 0 or (self.ui_pool_size & 63) != 0:
@@ -205,13 +219,19 @@ class TargetBudgets:
 
     @property
     def effective_wl_code_max(self) -> int:
-        if self.patch_ext_ram_size > 0 and self.patch_ext_ram_code_va > self.wl_load_va:
+        if (
+            self.patch_ext_ram_size > 0
+            and self.wl_load_va <= self.patch_ext_ram_code_va < self.wl_load_va + self.wl_code_max
+        ):
             return min(self.wl_code_max, self.patch_ext_ram_code_va - self.wl_load_va)
         return self.wl_code_max
 
     @property
     def static_code_limit_va(self) -> int:
-        if self.patch_ext_ram_size > 0 and self.patch_ext_ram_code_va > self.cave_code_start:
+        if (
+            self.patch_ext_ram_size > 0
+            and self.cave_code_start < self.patch_ext_ram_code_va < self.cave_code_limit
+        ):
             return min(self.cave_code_limit, self.patch_ext_ram_code_va)
         return self.cave_code_limit
 
@@ -467,17 +487,18 @@ class TargetProfile:
         """Format a human-readable summary of this target's memory map."""
         b = self.budgets
         wl_code_sz = b.effective_wl_code_max
+        wl_code_lbl = "WL.PATCH Code (capped)" if wl_code_sz < b.wl_code_max else "WL.PATCH Code"
         rows = [
             ("Resident Loader Cave", b.cave_code_start, b.wl_load_va, b.wl_load_va - b.cave_code_start, "RX code"),
-            ("WL.PATCH Code (capped)", b.wl_load_va, b.wl_load_va + wl_code_sz, wl_code_sz, "RX code (Pure-RO)"),
-            ("Patch-Ext Feature RAM", b.patch_ext_ram_va, b.patch_ext_ram_limit_va, b.patch_ext_feature_ram_bytes, "RW DRAM (wl_patch_init/static early_reset zeroed)"),
-            ("PTP SD Staging RAM", b.sd_staging_ram_va, b.sd_staging_ram_va + b.sd_staging_ram_size, b.sd_staging_ram_size, "RW DRAM (debug SD I/O buffer)"),
+            (wl_code_lbl, b.wl_load_va, b.wl_load_va + wl_code_sz, wl_code_sz, "RX code (Pure-RO)"),
             ("Ext Feature RAM", b.ext_ram_va, b.ext_ram_limit_va, b.ext_feature_ram_bytes, "RW DRAM (early_reset zeroed)"),
             ("UI Shared Session RAM", b.ui_shared_ram_va, b.ui_shared_ram_va + b.ui_shared_ram_size, b.ui_shared_ram_size, "RW DRAM (Layer-2 UI)"),
             ("LUT DRAM Pool", b.lut_pool_va, b.lut_pool_va + b.lut_pool_size, b.lut_pool_size, "RW DRAM (zero-heap LUTs)"),
             ("QSD1/QSD2 Mailbox", b.qsd_mailbox_va, b.qsd_mailbox_va + b.qsd_mailbox_size, b.qsd_mailbox_size, "RW DRAM (QEMU SD staging)"),
             ("Primary Core + Feature", b.state_ram_va, b.feature_ram_limit_va, b.feature_ram_limit_va - b.state_ram_va, "RW DRAM (early_reset zeroed)"),
             ("Drivers + Loader RAM", b.isp_mipu_ram_va, b.state_ram_va + b.state_ram_size, b.state_ram_va + b.state_ram_size - b.isp_mipu_ram_va, "RW DRAM (MIPU/DISP/Loader)"),
+            ("Patch-Ext Feature RAM", b.patch_ext_ram_va, b.patch_ext_ram_limit_va, b.patch_ext_feature_ram_bytes, "RW DRAM (cave_secondary, wl_patch_init/static early_reset zeroed)"),
+            ("Shared Staging Pool", b.sd_staging_ram_va, b.sd_staging_ram_va + b.sd_staging_ram_size, b.sd_staging_ram_size, "RW DRAM (cave_secondary, atomic staging_arb)"),
         ]
         lines = [
             f"Memory Map SSOT: {self.id} ({self.name})",

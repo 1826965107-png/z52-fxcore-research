@@ -142,8 +142,14 @@ class RamAllocator:
         )
         if allow_patch_ext and patch_ext_limit_va > patch_ext_start_va:
             require(
-                patch_ext_limit_va <= ext_start_va,
-                f"RamAllocator patch_ext_limit {patch_ext_limit_va:#x} encroaches on EXT_RAM_VA ({ext_start_va:#x})",
+                not (patch_ext_start_va < ext_hard_limit_va and patch_ext_limit_va > ext_start_va),
+                f"RamAllocator patch_ext ({patch_ext_start_va:#x}..{patch_ext_limit_va:#x}) overlaps "
+                f"EXT_RAM ({ext_start_va:#x}..{ext_hard_limit_va:#x})",
+            )
+            require(
+                not (patch_ext_start_va < driver_limit_va and patch_ext_limit_va > state_ram_va),
+                f"RamAllocator patch_ext ({patch_ext_start_va:#x}..{patch_ext_limit_va:#x}) overlaps "
+                f"PRIMARY_RAM ({state_ram_va:#x}..{driver_limit_va:#x})",
             )
         self.state_ram_va = state_ram_va
         self.driver_limit_va = driver_limit_va

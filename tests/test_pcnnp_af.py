@@ -410,7 +410,7 @@ int main(void) {
             include_dirs=[FEAT_DIR, FW_DIR, *RUNTIME_INCLUDE_DIRS],
             ram_slots={
                 "pcnnp_af": (0x0A165FB700, 6400),
-                "staging_arb": (0x0A163FE6C0, 64),
+                "staging_arb": (0x0A165F4AC0, 64),
             },
             staging_owners=((1, "PCNNP"),),
             exe_name="test_pcnnp_v5_parity",

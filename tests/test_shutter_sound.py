@@ -293,7 +293,7 @@ class TestShutterSoundFeature(unittest.TestCase):
                 gen_dir / "z52_settings_gen.h",
             )
             ram_slots = {
-                "shutter_sound": (0x0A163CC000, 0x30000),
+                "shutter_sound": (0x0A16C90000, 0x30000),
                 "staging_arb": (0x0A165F3100, 64),
                 "card_cfg": (0x0A165F2000, 2048),
                 "file_browse": (0x0A165F2800, 256),

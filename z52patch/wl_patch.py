@@ -142,7 +142,7 @@ def emit_wl_entry_source(
         if (zva & 7) != 0 or (zsz & 7) != 0:
             raise ValueError(f"zero_ram_ranges entry must be 8-byte aligned: va={zva:#x}, size={zsz:#x}")
     if zranges:
-        entry_lines.append("    /* Zero patch-extended RAM (Scheme A: zero-reflash cold-boot & warm-resume clean state). */")
+        entry_lines.append("    /* Zero patch-extended RAM (cave_secondary: zero-reflash cold-boot & warm-resume clean state). */")
         for idx, (zva, zsz) in enumerate(zranges):
             words = zsz // 8
             entry_lines.append("    {")

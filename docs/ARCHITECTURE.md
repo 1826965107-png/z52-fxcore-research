@@ -148,7 +148,7 @@ flowchart LR
 
 **为什么需要 `b_cond_skip`**　RAW 预拍需在 P1（`0x40E765DC`）与 P5（`0x40E719F0`）按条件跳过原指令以阻止提前释放，普通 `call` 跳板必定调原目标且看不到 `x19`/`x23`；`b_cond_skip` 保持零策略，细节见[静照专题](reference/STILL_CAPTURE.md)。
 
-**双视图 W^X 内存布局**　全目标 13 个内存分区由 [layout.toml](../firmware/z52_c120/layout.toml) 统一定义并在构建期执行无重叠校验（`python3 patch.py --show-layout`）。动态补丁 RX 视图 `0x40900000..0x40B7FFFF`、RW 别名 `0x0A16300000..0x0A1657FFFF`（总容量 `2.5 MiB`，尾部静态借出 `1,832 KiB` `ram.patch_ext`，有效代码上限锁定 `728 KiB` `0x40900000..0x409B5FFF`，静态构建代码上限同步收紧至 `0x409B6000` 并由 `z52_static_early_reset_trampoline` 在冷启/暖唤醒清零已分配 `patch_ext` 槽，格式见 [FIRMWARE_FORMAT](reference/FIRMWARE_FORMAT.md#启动挂点与动态加载)）。常驻代码位于 `0x408D4000..0x408FFFFF`，状态页在 `+0xF000`（`2,480 B / 4,096 B`，见 [z52_loader.h](../runtime/core/z52_loader.h)）。
+**双视图 W^X 内存布局**　全目标 13 个内存分区由 [layout.toml](../firmware/z52_c120/layout.toml) 统一定义并在构建期执行全区无重叠校验（`python3 patch.py --show-layout`）。动态补丁 RX 视图独占 `cave_primary` 完整 `2.5 MiB`（`0x40900000..0x40B7FFFF`，RW 别名 `0x0A16300000..0x0A1657FFFF`，有效代码上限 `2,560 KiB = 2,621,440 B`，静态构建代码上限同步保持满额 `0x40B80000`）；`ram.patch_ext`（`3,584 KiB = 3.5 MiB`）独立部署在实机验证全片未用的 `cave_secondary` RW 别名 `0x0A16C80000..0x0A16FFFFFF`（下留 `36 KiB` 护栏避开原厂代码尾 `0x41276F2B`），动态模式由 `wl_patch_init()`、静态模式由 `z52_static_early_reset_trampoline` 在冷启/暖唤醒清零已分配非暂存槽（详见 [FIRMWARE_FORMAT](reference/FIRMWARE_FORMAT.md#启动挂点与动态加载)）。常驻代码位于 `0x408D4000..0x408FFFFF`，状态页在 `+0xF000`（`2,480 B / 4,096 B`，见 [z52_loader.h](../runtime/core/z52_loader.h)）。
 
 ### 从伪色菜单到第一帧
 
@@ -187,11 +187,11 @@ flowchart LR
 
 | 地址范围（含末字节） | 用途 |
 | --- | --- |
-| 0x0A163B6000–0x0A1657FFFF | 1,832 KiB 补丁扩容 RAM（`ram.patch_ext`，代码洞物理别名 `0x409B6000..0x40B7FFFF`）：从 `WL.PATCH` 2.5 MiB 末尾静态划出并锁定 `WL_EFFECTIVE_CODE_MAX = 728 KiB`（`745,472 B`；零常驻 Loader 修改，动态模式由 `z52_wl_entry.c` 自动清零，静态模式代码上限收紧至 `0x409B6000` 并由 `z52_static_early_reset_trampoline` 在冷启与暖唤醒自动清零）；低 312 KiB（`0x0A163B6000..0x0A16403FFF`）供 `RamAllocator` 显式预留与三级溢出（当前 `ui_pool 64 KiB`、`shutter_sound 192 KiB`、`photo_fx_scratch 12 KiB`、`raw_precapture 25 KiB`、`live_photo 16 KiB`，共 `309 / 312 KiB`），顶 1,520 KiB（`0x0A16404000..0x0A1657FFFF`）为 `Z52_SD_STAGING_VA` 共享暂存池，由 [z52_staging_pool.h](../runtime/services/z52_staging_pool.h) 原子互斥仲裁供 `shutter_sound` 224 KiB 转码窗、PTP 2×256 KiB SD 流、静态菜单截图 V1 与 PCNNP NPU 载荷两段暂存复用 |
-| 0x0A16580000–0x0A1659FFFF | 128 KiB 扩展功能区 RAM：`0x0A16580000..0x0A1659BFFF`（112 KiB）供 `RamAllocator` 溢出分配（含按需 2,048 B `card_cfg` 槽，无卡上设置时不分配）；`0x0A1659C000..0x0A1659FFFF`（16 KiB）为 Layer-2 `z52_ui_shared_ram_t`（内嵌 8 层 `z52_view_stack_t`、75×40 字符 UTF-16LE 槽与双语字库缓存，冷启动与暖唤醒自动清零） |
+| 0x0A16580000–0x0A1659FFFF | 128 KiB 扩展功能区 RAM：`0x0A16580000..0x0A1659BFFF`（112 KiB）供 `RamAllocator` 显式 `ext` 与溢出分配（`debug` 显式存放 `ptp_debug 37 KiB` + `observer 64 KiB`，使双档 `primary` 布局一致）；`0x0A1659C000..0x0A1659FFFF`（16 KiB）为 Layer-2 `z52_ui_shared_ram_t`（内嵌 8 层 `z52_view_stack_t`、75×40 字符 UTF-16LE 槽与双语字库缓存，冷启动与暖唤醒自动清零） |
 | 0x0A165A0000–0x0A165DFFFF | 共享 LUT 池 |
 | 0x0A165E0000–0x0A165EFFFF | QEMU 文件邮箱，QSD1 从区首开始，QSD2 目录在 +0xF000 |
 | 0x0A165F0000–0x0A165FFFFF | 上述状态 RAM |
+| 0x0A16C80000–0x0A16FFFFFF | 3,584 KiB（`3.5 MiB`）补丁扩容 RAM（`ram.patch_ext`，位于实机验证未写 LPDDR4 的 `cave_secondary` 代码洞别名 `0x41280000..0x415FFFFF`，与 `cave_primary` `2.5 MiB` 代码窗完全解耦，零常驻 Loader 修改，动态模式由 `z52_wl_entry.c` 自动清零，静态模式由 `z52_static_early_reset_trampoline` 在冷启与暖唤醒自动清零）：低 1,536 KiB（`0x0A16C80000..0x0A16DFFFFF`）供 `RamAllocator` 显式预留与三级溢出（当前 `ui_pool 64 KiB`、`shutter_sound 192 KiB`、`photo_fx_scratch 12 KiB`、`nraw_opengate 32 KiB`、`raw_precapture 25 KiB`、`live_photo 16 KiB`，共 `341 / 1,536 KiB`），顶 2,048 KiB（`0x0A16E00000..0x0A16FFFFFF`）为 `Z52_SD_STAGING_VA` 共享暂存池，由 [z52_staging_pool.h](../runtime/services/z52_staging_pool.h) 原子互斥仲裁供 `shutter_sound` 224 KiB 转码窗、PTP 2×256 KiB SD 流、静态菜单截图 V1 与 PCNNP NPU 载荷两段暂存复用 |
 
 LUT 池 `0x0A165A0000..0x0A165DFFFF`：照片槽 `01–16` 位于 `0x0A165A0000..0x0A165AFFFF`（每槽 4 KiB，共 64 KiB，存 `.ZPL` 4 档 2A 包）；`0x0A165B0000..0x0A165B0FFF`（4 KiB）暂存待写照片包；`0x0A165B1000..0x0A165BFFFF`（60 KiB）为照片拟合工作区。视频 17³ 3D LUT 当前槽位于 `0x0A165C2000..0x0A165C7FFF`（24 KiB，存 19,972 B `z52_video_3dlut_t`），`0x0A165C8000..0x0A165CDFFF`（24 KiB）为 `.ZVL` v3 导入/加载暂存区；临时缓冲位于 `0x0A165DC000..0x0A165DFFFF`（16 KiB，末尾 `+0x3FC0` 供 `z52_fs_list_dir` 回调上下文），原子锁位于核心状态区 `z52_core_ram_t.lut_scratch_lock`（`0x0A165F0098`），确保冷启动与唤醒均自动清零。
 

@@ -345,7 +345,7 @@ class TestNrawOpengateFeature(unittest.TestCase):
                     NRAW_DIR,
                     td_path,
                 ],
-                ram_slots={"nraw_opengate": (0x0A165F0E00, 32592)},
+                ram_slots={"nraw_opengate": (0x0A16CC3000, 32592)},
             )
 
 

@@ -4,15 +4,19 @@
 # generated C headers (gen/z52_memory_map_gen.h), and audit tests read from
 # this file via `firmware/z52_c120/layout.py` (Python stdlib `tomllib`).
 #
-# Cave overview (3.17 MiB linear RX <-> RW DRAM alias, delta = +0x09D5A0_0000):
-#   0x408D_4000..0x408F_FFFF  (176 KiB) : Resident Loader v3 code cave
-#   0x4090_0000..0x409B_5FFF  (728 KiB) : Dynamic WL.PATCH RX code (capped by patch_ext)
-#   0x409B_6000..0x40B7_FFFF (1832 KiB) : Patch-only extended RAM (0x0A163B_6000..0x0A1657_FFFF)
-#   0x40B8_0000..0x40B9_BFFF  (112 KiB) : Extended feature RAM    (0x0A1658_0000..0x0A1659_BFFF)
-#   0x40B9_C000..0x40B9_FFFF   (16 KiB) : UI shared session RAM   (0x0A1659_C000..0x0A1659_FFFF)
-#   0x40BA_0000..0x40BD_FFFF  (256 KiB) : Fixed zero-heap LUT DRAM pool
-#   0x40BE_0000..0x40BE_FFFF   (64 KiB) : QSD1/QSD2 mailbox & staging page
-#   0x40BF_0000..0x40BF_FFFF   (64 KiB) : Primary state RAM (52 KiB) + Drivers/Loader (12 KiB)
+# Cave overview (linear RX <-> RW DRAM alias, delta = +0x09D5A0_0000):
+#   cave_primary (3.17 MiB, 0x408D_4000..0x40BF_FFFF <-> 0x0A162D_4000..0x0A165F_FFFF):
+#     0x408D_4000..0x408F_FFFF  (176 KiB) : Resident Loader v3 code cave
+#     0x4090_0000..0x40B7_FFFF (2560 KiB) : Dynamic WL.PATCH RX code (full 2.5 MiB Loader ABI cap)
+#     0x40B8_0000..0x40B9_BFFF  (112 KiB) : Extended feature RAM    (0x0A1658_0000..0x0A1659_BFFF)
+#     0x40B9_C000..0x40B9_FFFF   (16 KiB) : UI shared session RAM   (0x0A1659_C000..0x0A1659_FFFF)
+#     0x40BA_0000..0x40BD_FFFF  (256 KiB) : Fixed zero-heap LUT DRAM pool
+#     0x40BE_0000..0x40BE_FFFF   (64 KiB) : QSD1/QSD2 mailbox & staging page
+#     0x40BF_0000..0x40BF_FFFF   (64 KiB) : Primary state RAM (52 KiB) + Drivers/Loader (12 KiB)
+#   cave_secondary (3.54 MiB, 0x4127_7000..0x415F_FFFF <-> 0x0A16C7_7000..0x0A16FF_FFFF):
+#     0x4127_7000..0x4127_FFFF   (36 KiB) : Safety guard above stock ROM tail (0x4127_6F2B)
+#     0x4128_0000..0x413F_FFFF (1536 KiB) : Patch-only extended feature RAM (0x0A16C8_0000..0x0A16DF_FFFF)
+#     0x4140_0000..0x415F_FFFF (2048 KiB) : Shared staging pool (0x0A16E0_0000..0x0A16FF_FFFF)
 
 [target]
 id = "z52_c120"
@@ -42,6 +46,13 @@ copy_end   = 0x40BF_0000
 # Constant offset: RW_DRAM_VA - RX_CAVE_VA == 0x0A165F0000 - 0x40BF0000
 dram_alias_delta = 0x09_D5A0_0000
 
+[cave_secondary]
+# Real-hardware verified 3,620 KiB zero ROM cave inside 0x40C0_0000..0x415F_FFFF DRAM shadow
+# (ROM non-zero ends at 0x4127_6F2B; 0x0A16C7_7000..0x0A16FF_FFFF verified untouched cold-boot
+# LPDDR4 across all 905 pages on live Z5 II C1.20; 0x0A1700_0000 is stock 0x4016_8000 shadow).
+code_start = 0x4127_7000
+code_limit = 0x4160_0000
+
 [wl_patch]
 load_va         = 0x4090_0000
 code_max        = 0x0028_0000   # Resident Loader v3 ABI upper limit (2.5 MiB)
@@ -67,13 +78,14 @@ size            = 0x0002_0000   # 128 KiB total (frozen resident early-reset reg
 ui_shared_size  = 0x0000_4000   # Top 16 KiB reserved for Layer-2 UI kit, asset manager & 40-char UTF-16LE text slots
 
 [ram.patch_ext]
-# Scheme A (zero-reflash) patch-only extended RAM carved below ram.ext.va.
-# To resize (e.g. 768 KiB -> 1 MiB), change ONLY `size` below (must be 4 KiB aligned).
-# va, limit_va, and code_va are derived automatically; dynamic wl_patch_init() and
-# static z52_static_early_reset_trampoline() zero used spans before first access.
-size               = 0x001C_A000   # 1,832 KiB (0x0A163B_6000..0x0A1657_FFFF)
-staging_pool_size  = 0x0017_C000   # Top 1,520 KiB (shared staging pool: PTP SD / Screenshot V1 / PCNNP / shutter_sound: 0x0A1640_4000..0x0A1657_FFFF)
-sd_chunk_size      = 0x0004_0000   # 256 KiB per ping-pong SD streaming slot
+# Dedicated zero-reflash patch-only extended RAM in cave_secondary (leaves all 2.5 MiB of
+# cave_primary 0x4090_0000..0x40B7_FFFF exclusively to WL.PATCH code; 36 KiB safety guard
+# above stock ROM tail 0x4127_6F2B). Dynamic wl_patch_init() and static
+# z52_static_early_reset_trampoline() zero all allocated non-staging slots before first access.
+va                 = 0x0A_16C8_0000 # 0x0A16C8_0000..0x0A16FF_FFFF (3,584 KiB = 3.5 MiB)
+size               = 0x0038_0000    # 3,584 KiB total (1,536 KiB feature + 2,048 KiB staging; 4 KiB aligned)
+staging_pool_size  = 0x0020_0000    # Top 2,048 KiB (shared staging pool: PTP SD / Screenshot V1 / PCNNP / shutter_sound: 0x0A16E0_0000..0x0A16FF_FFFF)
+sd_chunk_size      = 0x0004_0000    # 256 KiB per ping-pong SD streaming slot
 
 [ram.lut_pool]
 va              = 0x0A_165A_0000

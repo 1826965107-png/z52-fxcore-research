@@ -67,9 +67,9 @@
 | Loader 逻辑槽 | 128 槽 | `release`: 80 槽（167+9 点）；`debug`: 86 槽（179+9 点） | 42–48 槽 | `sd_mount_state` 6 点为 0 槽被动服务；`70..77`（`h265_opengate`）与 `78..87`（`pcnnp_af`）已转正进 `release`，仅 `64..69`（`ptp_debug`）保持 `debug` 专属 |
 | Loader 代码洞（`0x408D4000..0x408FFFFF`） | 180,224 B | `release`: 36,660 B；`debug`: 37,252 B | 142,972–143,564 B | 均须刷写匹配同版 `loader_id` 的 `.bi`（见 [CHANGELOG](CHANGELOG.md#当前版本)） |
 | Loader 状态页（`+0xF000`） | 4,096 B | 2,480 B | 1,616 B | `st`/`ticks`/`hooks[128][2]`/`api`/`mount_gen` |
-| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 52,032 B；`debug`: 52,032 B | 960 B | 业务固定状态与公共服务槽（`png_service`/`card_cfg`/`w5_dec_cb`/`mp_disp`/`file_browse`/`asset_svc`/`staging_arb`）；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
-| 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | `release`: 0 B；`debug`: 103,424 B | 11,264–114,688 B | `debug` 存放 `ptp_debug`（37 KiB）+ `observer`（64 KiB）；顶 16 KiB（`0x0A1659C000`）为 UI 共享区与 ViewStack |
-| 补丁扩容 RAM（`0x0A163B6000..0x0A1657FFFF`） | 1,832 KiB | 非暂存区 `316,416 B`（`309 KiB`：`ui_pool 64 KiB` + `shutter_sound 192 KiB` + `photo_fx_scratch 12 KiB` + `raw_precapture 25 KiB` + `live_photo 16 KiB`）+ 共享暂存池 1,520 KiB | 功能区 3 KiB | 有效代码上限 `728 KiB`（`745,472 B`），静态上限同步收紧至 `0x409B6000`；顶 `1,520 KiB`（`0x0A16404000..0x0A1657FFFF`）由 `z52_staging_pool.h` 与 BuildPlan `staging_owners` 原子仲裁供 `shutter_sound`（224 KiB 分片）/ `pcnnp_af` / `ptp_debug` 复用 |
+| 主功能区 State RAM（`+0x0100..+0xCFFF`） | 52,992 B | `release`: 19,392 B；`debug`: 19,392 B | 33,600 B | 业务小状态块与公共服务槽（`png_service`/`card_cfg`/`w5_dec_cb`/`mp_disp`/`file_browse`/`asset_svc`/`staging_arb`）；`nraw_opengate` 迁入 `patch_ext`、`ptp_debug`/`observer` 显式归位 `ext` 后双档一致；禁入驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
+| 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | `release`: 0 B；`debug`: 103,424 B | 11,264–114,688 B | `debug` 显式存放 `ptp_debug`（37 KiB）+ `observer`（64 KiB）；顶 16 KiB（`0x0A1659C000`）为 UI 共享区与 ViewStack |
+| 补丁扩容 RAM（`0x0A16C80000..0x0A16FFFFFF`） | 3,584 KiB | 非暂存区 `349,056 B`（`341 KiB`：`ui_pool 64 KiB` + `shutter_sound 192 KiB` + `photo_fx_scratch 12 KiB` + `nraw_opengate 32 KiB` + `raw_precapture 25 KiB` + `live_photo 16 KiB`）+ 共享暂存池 2,048 KiB | 功能区 1,195 KiB | 独立部署在实机验证未用 `cave_secondary`（下留 36 KiB 护栏），`WL.PATCH` 代码窗恢复满额 `2,560 KiB`（`2,621,440 B`）、静态上限恢复 `0x40B80000`；顶 `2,048 KiB`（`0x0A16E00000..0x0A16FFFFFF`）由 `z52_staging_pool.h` 与 BuildPlan `staging_owners` 原子仲裁供 `shutter_sound`（224 KiB 分片）/ `pcnnp_af` / `ptp_debug` 复用 |
 | 共享 LUT 池（`0x0A165A0000..0x0A165DFFFF`） | 256 KiB | 192 KiB | 64 KiB | 照片 16 槽 + 拟合区 + 视频当前槽/暂存 + 临时区 |
 | SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 47 bit；`debug`: 47 bit | 5 bit | 均为 u8 宿主项（含 C5 三类资产 3×2-bit 见证位；`pcnnp_af` 迁至零 SNOR 双副本卡配释放 Word 2 bits 3–4），见[持久化](ARCHITECTURE.md#断电持久化) |
 
@@ -84,7 +84,7 @@
 | `photo_lut` | 1,024 | 3、4、7、9、12、13、43、49–52 | W4 0–4；W3 6–7；W1 2–3 | 照片 `0x01A → 0x0BC` |
 | `photo_fx` | 256（+ `patch_ext` 12,288 B LV/Still 滑窗暂存） | 0、1、17、53 | W3 0–5 | 照片 `0x01A → 0x0BC` |
 | `live_photo` | 16,384 | 10、14、15、21、22、23、34、43（经 `png_service`）、46、48、53 | W4 10–12；W2 0–1 | 照片 `0x01A` 子面板 |
-| `nraw_opengate` | 32,592 | 24 槽（含共享槽 37） | W1 6–7/10–11；W2 8–12 | 原生 `0x111`、`0x113` |
+| `nraw_opengate` | 32,592（`patch_ext`） | 24 槽（含共享槽 37） | W1 6–7/10–11；W2 8–12 | 原生 `0x111`、`0x113` |
 | `h265_opengate` | 512 | 70–77 + 共享槽 5/16/18/20/25/26/28/45/47/54–56/59/60 | W2 2 | 视频 `0x105` 首屏 |
 | `pcnnp_af` | 6,400（含 v5 IPU 遥测、4 KiB 任务栈、10 槽元数据与 SD 配置状态） | 78–87 | —（零 SNOR，双副本 `Z52/LIB/PCNNP{0,1}.BIN`） | 照片 `0x01A → 0x0BC`（`AI识别增强` 5 行面板 + `加载SD模型`/`模型槽位`/`模型加载失败` 3 子页） |
 | `raw_precapture` | 25,600（`patch_ext`，256 槽在途帧表） | 30–42（含共享槽 37） | — | 原生 `0x01A`、`0x02D` |

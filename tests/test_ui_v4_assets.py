@@ -1407,7 +1407,7 @@ int main(void) {
             "card_cfg": (0x0A165F2000, 2048),
             "file_browse": (0x0A165F2800, 256),
             "asset_svc": (0x0A165F2900, 2048),
-            "ui_pool": (0x0A16480000, 65536),
+            "ui_pool": (0x0A16C80000, 65536),
         }
         # Verify Pure-RO, zero libc, and -fstack-usage <= 4096 B on every function in every C5 module
         with tempfile.TemporaryDirectory() as td:

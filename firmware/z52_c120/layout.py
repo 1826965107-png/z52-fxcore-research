@@ -12,6 +12,7 @@ with LAYOUT_TOML.open("rb") as _fh:
 _TARGET = _RAW["target"]
 _BOUNDS = _RAW["bounds"]
 _CAVE = _RAW["cave"]
+_CAVE_SEC = _RAW["cave_secondary"]
 _WL = _RAW["wl_patch"]
 _PRI = _RAW["ram"]["primary"]
 _EXT = _RAW["ram"]["ext"]
@@ -42,6 +43,9 @@ CAVE_CODE_LIMIT: int = int(_CAVE["code_limit"])
 CAVE_COPY_END: int = int(_CAVE["copy_end"])
 DRAM_ALIAS_DELTA: int = int(_CAVE["dram_alias_delta"])
 
+CAVE_SEC_CODE_START: int = int(_CAVE_SEC["code_start"])
+CAVE_SEC_CODE_LIMIT: int = int(_CAVE_SEC["code_limit"])
+
 WL_LOAD_VA: int = int(_WL["load_va"])
 WL_CODE_MAX: int = int(_WL["code_max"])
 WL_DATA_VA: int = int(_WL["data_va"])
@@ -66,16 +70,16 @@ UI_SHARED_RAM_SIZE: int = int(_EXT["ui_shared_size"])
 UI_SHARED_RAM_VA: int = EXT_RAM_VA + EXT_RAM_SIZE - UI_SHARED_RAM_SIZE
 EXT_RAM_LIMIT_VA: int = UI_SHARED_RAM_VA
 
-# Derived automatically from `ram.patch_ext.size` (single-knob resize!)
+# Dedicated cave_secondary patch-only extended RAM (decoupled from 2.5 MiB WL.PATCH code window)
+PATCH_EXT_RAM_VA: int = int(_PEXT["va"])
 PATCH_EXT_RAM_SIZE: int = int(_PEXT["size"])
-PATCH_EXT_RAM_LIMIT_VA: int = EXT_RAM_VA
-PATCH_EXT_RAM_VA: int = PATCH_EXT_RAM_LIMIT_VA - PATCH_EXT_RAM_SIZE
-PATCH_EXT_RAM_CODE_VA: int = CAVE_CODE_LIMIT - PATCH_EXT_RAM_SIZE
+PATCH_EXT_RAM_LIMIT_VA: int = PATCH_EXT_RAM_VA + PATCH_EXT_RAM_SIZE
+PATCH_EXT_RAM_CODE_VA: int = PATCH_EXT_RAM_VA - DRAM_ALIAS_DELTA
 SD_STAGING_RAM_SIZE: int = int(_PEXT["staging_pool_size"])
 SD_STAGING_RAM_VA: int = PATCH_EXT_RAM_LIMIT_VA - SD_STAGING_RAM_SIZE
 SD_CHUNK_SIZE: int = int(_PEXT.get("sd_chunk_size", 0x40000))
 PATCH_EXT_ALLOC_LIMIT_VA: int = SD_STAGING_RAM_VA
-WL_EFFECTIVE_CODE_MAX: int = min(WL_CODE_MAX, PATCH_EXT_RAM_CODE_VA - WL_LOAD_VA)
+WL_EFFECTIVE_CODE_MAX: int = WL_CODE_MAX
 
 QSD_MAILBOX_VA: int = int(_QSD["va"])
 QSD_MAILBOX_SIZE: int = int(_QSD["size"])
@@ -99,14 +103,22 @@ def _validate_layout() -> None:
             f"ram.patch_ext.staging_pool_size ({SD_STAGING_RAM_SIZE:#x}) must be 4 KiB aligned "
             f"and <= ram.patch_ext.size ({PATCH_EXT_RAM_SIZE:#x})"
         )
-    if PATCH_EXT_RAM_CODE_VA <= WL_LOAD_VA:
-        raise ValueError(
-            f"ram.patch_ext.size ({PATCH_EXT_RAM_SIZE:#x}) leaves no WL.PATCH code space "
-            f"(code_va={PATCH_EXT_RAM_CODE_VA:#x} <= wl_load_va={WL_LOAD_VA:#x})"
-        )
     if PATCH_EXT_RAM_VA - PATCH_EXT_RAM_CODE_VA != DRAM_ALIAS_DELTA:
         raise ValueError(
             f"patch_ext DRAM alias mismatch: {PATCH_EXT_RAM_VA:#x} - {PATCH_EXT_RAM_CODE_VA:#x} != {DRAM_ALIAS_DELTA:#x}"
+        )
+    if (
+        PATCH_EXT_RAM_CODE_VA < CAVE_SEC_CODE_START
+        or PATCH_EXT_RAM_CODE_VA + PATCH_EXT_RAM_SIZE > CAVE_SEC_CODE_LIMIT
+    ):
+        raise ValueError(
+            f"ram.patch_ext code alias ({PATCH_EXT_RAM_CODE_VA:#x}..{PATCH_EXT_RAM_CODE_VA + PATCH_EXT_RAM_SIZE:#x}) "
+            f"exceeds cave_secondary ({CAVE_SEC_CODE_START:#x}..{CAVE_SEC_CODE_LIMIT:#x})"
+        )
+    if PATCH_EXT_RAM_VA < DRAM_BASE or PATCH_EXT_RAM_LIMIT_VA > DRAM_LIMIT:
+        raise ValueError(
+            f"ram.patch_ext ({PATCH_EXT_RAM_VA:#x}..{PATCH_EXT_RAM_LIMIT_VA:#x}) outside System DRAM "
+            f"({DRAM_BASE:#x}..{DRAM_LIMIT:#x})"
         )
     if STATE_RAM_VA - STATE_RAM_CODE_VA != DRAM_ALIAS_DELTA:
         raise ValueError(
@@ -116,7 +128,7 @@ def _validate_layout() -> None:
     regions = sorted(
         [
             ("resident_loader_rw", CAVE_CODE_START + DRAM_ALIAS_DELTA, WL_LOAD_VA + DRAM_ALIAS_DELTA),
-            ("wl_patch_code_rw", WL_LOAD_VA + DRAM_ALIAS_DELTA, PATCH_EXT_RAM_CODE_VA + DRAM_ALIAS_DELTA),
+            ("wl_patch_code_rw", WL_LOAD_VA + DRAM_ALIAS_DELTA, WL_LOAD_VA + WL_EFFECTIVE_CODE_MAX + DRAM_ALIAS_DELTA),
             ("patch_ext_feature_ram", PATCH_EXT_RAM_VA, PATCH_EXT_ALLOC_LIMIT_VA),
             ("sd_staging_ram", SD_STAGING_RAM_VA, PATCH_EXT_RAM_LIMIT_VA),
             ("ext_feature_ram", EXT_RAM_VA, EXT_RAM_LIMIT_VA),
