@@ -75,6 +75,9 @@ class PhotoFxFeature(Feature):
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_photo_fx_tick"
     ram_bytes = 256
+    extra_ram_slots = (
+        ("photo_fx_scratch", 12288, 64, "patch_ext"),
+    )
 
     def lv_requests(self) -> tuple[LvPipeRequest, ...]:
         return (

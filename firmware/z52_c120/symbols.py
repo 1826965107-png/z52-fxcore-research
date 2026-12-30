@@ -302,9 +302,12 @@ FW_FUNCS: dict[str, int] = {
     # Verified EXPEED 7 GRAPHIC-task synchronous OpenVG IPC wrappers & native GUI container/rect APIs (G1/C4)
     "fw_vg_get_surface_info":         0x402F0AD8,  # void (uint32_t kind, uint64_t *out): kind=2 -> (h<<16)|w (8B store!)
     "fw_vg_finish":                   0x402F1248,  # void (void): synchronous GRAPHIC IPC vgFinish
+    "fw_vg_set_scissor_bl":           0x402F1354,  # void (const int16_t rect[4] | NULL): bottom-left {x0,y0,x1,y1} (op 0x12)
     "fw_vg_set_scissor_tl":           0x402F1464,  # void (const int16_t rect[4] | NULL): top-left {x0,y0,x1,y1}
     "fw_vg_fill_rect_tl":             0x402F14CC,  # void (const fw_vg_fill_req_t *req): top-left fill rect/roundrect
+    "fw_vg_fill_rect_bl":             0x402F1524,  # void (const fw_vg_fill_req_t *req): bottom-left fill rect/roundrect (op 0x13)
     "fw_vg_stroke_rect_tl":           0x402F17A0,  # void (x, y, w, h, color_rgba, stroke_w, radius): top-left stroke
+    "fw_vg_stroke_rect_bl":           0x402F1820,  # void (x, y, w, h, color_rgba, stroke_w, radius): bottom-left stroke (op 0x16)
     "fw_vg_clear_rect_tl":            0x402F190C,  # void (const fw_vg_fill_req_t *req): top-left clear
     "fw_gui_container_add":           0x404034E4,  # void (void *container, void *obj): append to container+0xC8
     "fw_gui_container_remove":        0x40403518,  # uint32_t (void *container, void *obj): remove & return 1/0

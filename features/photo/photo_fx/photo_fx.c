@@ -63,6 +63,7 @@ static void fx_init_if_needed(volatile z52_photo_fx_state_t *st) {
     st->lv_fallbacks     = 0u;
     st->pending_desc     = 0ULL;
     st->lv_delayed       = 0u;
+    st->jpeg_busy        = 0u;
     st->held_desc = st->input_y = 0;
     z52_mem_wmb();
     st->magic = Z52_PHOTO_FX_MAGIC;
@@ -173,7 +174,11 @@ static void fx_lv_reset_pair_state(volatile z52_photo_fx_state_t *st) {
 
 static void fx_apply_preview(uint8_t *y, uint32_t w, uint32_t h, uint32_t stride,
                              uint32_t mist, uint32_t grain, uint32_t seq) {
-    z52_photo_fx_apply_y_plane_shift(y, w, h, stride, mist, grain, fx_seed(seq), w >= 2048u ? 4u : 3u);
+    /* Unified Plan-B isotropic mist grid (auto-matched to frame width) using dedicated
+     * patch_ext scratch so 4 KiB TFTDIR stack stays < 256 B. */
+    z52_photo_fx_apply_y_plane_ex(
+        y, w, h, stride, mist, grain, fx_seed(seq),
+        0u, 0u, 0u, &z52_photo_fx_scratch()->lv);
 }
 
 void z52_photo_fx_lv_disp_after(uint64_t *regs) {
@@ -539,8 +544,18 @@ void z52_photo_fx_pre_jpeg(uint64_t *regs) {
     uint32_t seq  = st->frame_seq++;
     uint32_t seed = fx_seed(seq);
 
-    /* Unified NEON + L1D/L2 streaming dcache inv/clean_inv (~35-65 ms on 24 MP JPEG) */
-    z52_photo_fx_apply_y_plane((uint8_t *)(uintptr_t)y_va, w, h, stride, mist_mode, grain_mode, seed);
+    /* Guard dedicated patch_ext Still scratch slot (JPEG0/JPEG1 serialization safety). */
+    if (__atomic_exchange_n(&st->jpeg_busy, 1u, __ATOMIC_ACQUIRE) != 0u) {
+        st->skipped_frames++;
+        return;
+    }
+
+    /* Unified Plan-B isotropic NEON + L1D/L2 streaming dcache inv/clean_inv */
+    z52_photo_fx_apply_y_plane_ex(
+        (uint8_t *)(uintptr_t)y_va, w, h, stride, mist_mode, grain_mode, seed,
+        0u, 0u, 0u, &z52_photo_fx_scratch()->still);
+
+    __atomic_store_n(&st->jpeg_busy, 0u, __ATOMIC_RELEASE);
 
     st->last_y_pa        = y_pa;
     st->dedup_cfg        = cfg;

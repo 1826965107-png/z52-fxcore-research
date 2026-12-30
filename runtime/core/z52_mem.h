@@ -60,6 +60,14 @@ static inline void z52_mem_dcache_inv(const void *addr, size_t len) {
     fw_be_dcache_inv(addr, len);
 }
 
+static inline int z52_mem_dcache_zva64_ok(void) {
+    return fw_be_dcache_zva64_ok();
+}
+
+static inline void z52_mem_dcache_zva_or_inv_nodsb(void *addr, size_t len, int use_zva) {
+    fw_be_dcache_zva_or_inv_nodsb(addr, len, use_zva);
+}
+
 static inline void z52_mem_wmb(void) {
     fw_be_wmb();
 }

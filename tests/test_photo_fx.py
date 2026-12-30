@@ -88,6 +88,8 @@ class TestPhotoFxPureRoAarch64(unittest.TestCase):
                 "#define Z52_RAM_GATE_SIZE 0x640u\n"
                 "#define Z52_RAM_PHOTO_FX_VA (Z52_STATE_RAM_VA + 0xCE00ULL)\n"
                 "#define Z52_RAM_PHOTO_FX_SIZE 256u\n"
+                "#define Z52_RAM_PHOTO_FX_SCRATCH_VA (Z52_STATE_RAM_VA + 0x20000ULL)\n"
+                "#define Z52_RAM_PHOTO_FX_SCRATCH_SIZE 12288u\n"
                 "#endif\n",
             )
             srcs = (
@@ -116,17 +118,23 @@ class TestPhotoFxPureRoAarch64(unittest.TestCase):
             self.assertIn("dc\tivac", dis)
             self.assertIn("dc\tcivac", dis)
             self.assertIn("dsb\tsy", dis)
-            for neon_op in ("srhadd", "umull", "uaddlp", "sqxtun"):
+            for neon_op in ("srhadd", "umull", "uaddlp", "usqadd", "tbl"):
                 self.assertIn(neon_op, dis, f"Expected NEON instruction {neon_op} in photo_fx objects")
+            self.assertNotIn("sqxtun", dis, "Expected 16-bit sqxtun grain narrowing to be eliminated by usqadd")
+
+            # Verify fx_apply_mist_fast keeps stack tiny (<= 512 B) for the 4 KiB TFTDIR stack.
+            import re
+            kdis = subprocess.check_output(["llvm-objdump-21", "-d", str(obj_dir / "photo_fx_kernel.o")], text=True)
+            m = re.search(r"<fx_apply_mist_fast>:\n([\s\S]*?)(?:\n\n|\Z)", kdis)
+            self.assertIsNotNone(m, "fx_apply_mist_fast symbol missing from photo_fx_kernel.o")
+            mist_fn_dis = m.group(1)
+            for sub_m in re.finditer(r"sub\s+sp,\s+sp,\s+#(0x[0-9a-fA-F]+|\d+)", mist_fn_dis):
+                alloc = int(sub_m.group(1), 0)
+                self.assertLessEqual(alloc, 512, f"fx_apply_mist_fast stack alloc too large: {alloc} B")
 
     @unittest.skipUnless(shutil.which("clang"), "AArch64 clang required")
     def test_neon_preview_matches_original_eight_pixel_kernel(self) -> None:
         import zlib
-        try:
-            import unicorn as uc
-            from unicorn import arm64_const as arm
-        except ImportError:
-            self.skipTest("Unicorn required to run NEON")
         from z52patch import compile_and_link
 
         with tempfile.TemporaryDirectory() as td:
@@ -141,13 +149,20 @@ class TestPhotoFxPureRoAarch64(unittest.TestCase):
                 tmp,
                 "#define Z52_RAM_GATE_VA (Z52_STATE_RAM_VA + 0x0100ULL)\n"
                 "#define Z52_RAM_GATE_SIZE 0x640u\n"
-                "#define Z52_RAM_PHOTO_FX_VA (Z52_STATE_RAM_VA + 0xCE00ULL)\n",
+                "#define Z52_RAM_PHOTO_FX_VA (Z52_STATE_RAM_VA + 0xCE00ULL)\n"
+                "#define Z52_RAM_PHOTO_FX_SIZE 256u\n"
+                "#define Z52_RAM_PHOTO_FX_SCRATCH_VA (0x380000ULL)\n"
+                "#define Z52_RAM_PHOTO_FX_SCRATCH_SIZE 12288u\n",
             )
             src = tmp / "preview.c"
             src.write_text(
                 '#include "photo_fx.c"\n'
                 '#include "photo_fx_kernel.c"\n'
-                'void preview(uint8_t *p, unsigned w, unsigned h, unsigned stride, '
+                'void preview_legacy_s3(uint8_t *p, unsigned w, unsigned h, unsigned stride, '
+                'unsigned mist, unsigned grain) {\n'
+                '    z52_photo_fx_apply_y_plane_ex(p, w, h, stride, mist, grain, fx_seed(513u), '
+                '3u, 2u, 1u, &z52_photo_fx_scratch()->lv);\n}\n'
+                'void preview_plan_b(uint8_t *p, unsigned w, unsigned h, unsigned stride, '
                 'unsigned mist, unsigned grain) {\n'
                 '    fx_apply_preview(p, w, h, stride, mist, grain, 513u);\n}\n'
             )
@@ -155,18 +170,27 @@ class TestPhotoFxPureRoAarch64(unittest.TestCase):
             # addresses unmapped so any accidental call fails the test.
             unused = ("z52_feature_enabled", "z52_gate_arm_from_menu", "z52_osd_acquire",
                       "z52_osd_clear_rect", "z52_osd_draw_text_2x", "z52_osd_fill_box",
-                      "z52_osd_badge_sync", "fw_save_settings")
+                      "z52_osd_badge_sync", "fw_save_settings", "fw_language")
             blob, symbols, _ = compile_and_link(
                 src, 0x100000, 0x180000, external_symbols=dict.fromkeys(unused, 0x800000),
-                include_dirs=[ROOT / "firmware/z52_c120", ROOT / "runtime/core", ROOT / "runtime/services", ROOT / "runtime/drivers",
-                              ROOT / "features/photo/photo_fx", tmp],
+                include_dirs=[
+                    ROOT / "firmware/z52_c120", ROOT / "runtime/core", ROOT / "runtime/services",
+                    ROOT / "runtime/drivers", ROOT / "runtime/ui", ROOT / "features/photo/photo_fx", tmp,
+                ],
+                extra_flags=["-mcpu=cortex-a53", "-fno-unroll-loops"],
             )
+            self.assertIn("preview_legacy_s3", symbols)
+            self.assertIn("preview_plan_b", symbols)
+        try:
+            import unicorn as uc
+            from unicorn import arm64_const as arm
+        except ImportError:
+            self.skipTest("Unicorn required to execute NEON preview (compile+link verified)")
         cpu = uc.Uc(uc.UC_ARCH_ARM64, uc.UC_MODE_ARM)
         cpu.mem_map(0x100000, 0x300000)
         cpu.mem_write(0x100000, blob)
         cpu.reg_write(arm.UC_ARM64_REG_SP, 0x3FFF00)
-        # Baselines from the AArch64 kernel of patch bb0aa5f6. Exercise both
-        # tail loops, partial bands and nonzero crop offset, including padding.
+        # Baselines from the AArch64 kernel of patch bb0aa5f6 (explicit cell_shift=3, h=2, v=1).
         for w, h, mist, grain, expected in (
             (1024, 682, 3, 6, 0x5C908970), (136, 71, 2, 6, 0xB1C8A9A0),
             (127, 66, 6, 6, 0x3E2FFD6F), (129, 75, 4, 3, 0x37290F79),
@@ -179,9 +203,120 @@ class TestPhotoFxPureRoAarch64(unittest.TestCase):
                 for i, value in enumerate((0x200002, w, h, stride, mist, grain)):
                     cpu.reg_write(arm.UC_ARM64_REG_X0 + i, value)
                 cpu.reg_write(arm.UC_ARM64_REG_LR, 0x180000)
-                cpu.emu_start(symbols["preview"], 0x180000, count=10_000_000)
+                cpu.emu_start(symbols["preview_legacy_s3"], 0x180000, count=10_000_000)
                 self.assertEqual(cpu.reg_read(arm.UC_ARM64_REG_PC), 0x180000)
                 self.assertEqual(zlib.crc32(cpu.mem_read(0x200002, len(pixels))), expected)
+
+    @unittest.skipUnless(shutil.which("clang"), "AArch64 clang required")
+    def test_neon_plan_b_all_shifts_and_vpasses_exactness(self) -> None:
+        from z52patch import compile_and_link
+
+        with tempfile.TemporaryDirectory() as td:
+            tmp = prepare_target_gen_dir(Path(td))
+            from z52patch.settings_gen import collect_and_validate_settings, generate_settings_header
+            from z52patch.target import Z52_C120_PROFILE
+            generate_settings_header(
+                collect_and_validate_settings([PhotoFxFeature()], target=Z52_C120_PROFILE),
+                tmp / "z52_settings_gen.h",
+            )
+            write_mock_ram_slots(
+                tmp,
+                "#define Z52_RAM_GATE_VA (Z52_STATE_RAM_VA + 0x0100ULL)\n"
+                "#define Z52_RAM_GATE_SIZE 0x640u\n"
+                "#define Z52_RAM_PHOTO_FX_VA (Z52_STATE_RAM_VA + 0xCE00ULL)\n"
+                "#define Z52_RAM_PHOTO_FX_SIZE 256u\n"
+                "#define Z52_RAM_PHOTO_FX_SCRATCH_VA (0x480000ULL)\n"
+                "#define Z52_RAM_PHOTO_FX_SCRATCH_SIZE 12288u\n",
+            )
+            src = tmp / "plan_b.c"
+            src.write_text(
+                '#include "photo_fx_kernel.c"\n'
+                'void run_ex(uint8_t *p, unsigned w, unsigned h, unsigned stride, '
+                'unsigned mist, unsigned grain, unsigned shift, unsigned passes) {\n'
+                '    z52_photo_fx_apply_y_plane_ex(p, w, h, stride, mist, grain, 0x12345678u, '
+                'shift, passes, passes, &z52_photo_fx_scratch()->lv);\n}\n'
+            )
+            blob, symbols, _ = compile_and_link(
+                src, 0x100000, 0x180000,
+                include_dirs=[
+                    ROOT / "firmware/z52_c120", ROOT / "runtime/core", ROOT / "runtime/services",
+                    ROOT / "runtime/drivers", ROOT / "features/photo/photo_fx", tmp,
+                ],
+                extra_flags=["-mcpu=cortex-a53", "-fno-unroll-loops"],
+            )
+            self.assertIn("run_ex", symbols)
+            cases = (
+                (160, 48, 160, 3, 2, 2, 4, 250_000),
+                (133, 45, 140, 6, 0, 2, 3, 250_000),
+                (256, 64, 256, 3, 2, 4, 2, 250_000),
+                (260, 71, 270, 6, 0, 4, 4, 300_000),
+                (320, 96, 320, 2, 3, 5, 2, 350_000),
+                (310, 101, 320, 6, 0, 5, 1, 350_000),
+            )
+            case_inits = ",\n".join(
+                f"  {{{w}u, {h}u, {st}u, {m}u, {g}u, {sh}u, {pa}u}}" for w, h, st, m, g, sh, pa, _ in cases
+            )
+            ref_harness = (
+                '#include <stdint.h>\n#include <stdio.h>\n#include <stdlib.h>\n'
+                '#define Z52_MEM_H\n'
+                'static inline void z52_mem_dcache_inv_nodsb(const void *a, size_t l){(void)a;(void)l;}\n'
+                'static inline void z52_mem_dcache_clean_inv_nodsb(const void *a, size_t l){(void)a;(void)l;}\n'
+                'static inline void z52_mem_dsb_sy(void){}\n'
+                '#include "photo_fx_kernel.c"\n'
+                'static z52_photo_fx_mist_scratch_t g_ref_scratch;\n'
+                'static uint32_t crc32_b(const uint8_t *b, size_t n) {\n'
+                '  uint32_t c = 0xFFFFFFFFu;\n'
+                '  for (size_t i = 0; i < n; i++) { c ^= b[i]; for (int k = 0; k < 8; k++) c = (c & 1u) ? ((c >> 1) ^ 0xEDB88320u) : (c >> 1); }\n'
+                '  return ~c;\n'
+                '}\n'
+                'int main(void) {\n'
+                '  static const struct { unsigned w, h, st, m, g, sh, pa; } cs[] = {\n' + case_inits + '\n  };\n'
+                '  for (unsigned ci = 0; ci < sizeof(cs)/sizeof(cs[0]); ci++) {\n'
+                '    size_t n = (size_t)cs[ci].st * cs[ci].h;\n'
+                '    uint8_t *p = malloc(n);\n'
+                '    for (size_t i = 0; i < n; i++) p[i] = (uint8_t)((i*37u + (i>>4)*53u) & 255u);\n'
+                '    z52_photo_fx_apply_y_plane_ex(p, cs[ci].w, cs[ci].h, cs[ci].st, cs[ci].m, cs[ci].g, 0x12345678u, cs[ci].sh, cs[ci].pa, cs[ci].pa, &g_ref_scratch);\n'
+                '    printf("%08x\\n", crc32_b(p, n)); free(p);\n'
+                '  }\n'
+                '  return 0;\n}\n'
+            )
+            ref_run = compile_and_run_host_c(
+                self,
+                ref_harness,
+                include_dirs=[ROOT / "features" / "photo" / "photo_fx", tmp],
+                work_dir=tmp,
+                ram_slots="#ifndef Z52_RAM_SLOTS_H\n#define Z52_RAM_SLOTS_H\n#endif\n",
+                exe_name="ref_plan_b",
+            )
+            ref_crcs = [int(tok, 16) for tok in ref_run.stdout.strip().splitlines()]
+            self.assertEqual(len(ref_crcs), len(cases))
+
+        try:
+            import unicorn as uc
+            from unicorn import arm64_const as arm
+        except ImportError:
+            self.skipTest("Unicorn required to execute NEON Plan B (compile+link+ref verified)")
+
+        import zlib
+        cpu = uc.Uc(uc.UC_ARCH_ARM64, uc.UC_MODE_ARM)
+        cpu.mem_map(0x100000, 0x400000)
+        cpu.mem_write(0x100000, blob)
+        cpu.reg_write(arm.UC_ARM64_REG_SP, 0x4FFF00)
+        insn_cnt = [0]
+        cpu.hook_add(uc.UC_HOOK_CODE, lambda _u, _a, _s, _d: insn_cnt.__setitem__(0, insn_cnt[0] + 1))
+
+        for (w, h, st, mist, grain, sh, pa, max_insns), exp_crc in zip(cases, ref_crcs):
+            with self.subTest(w=w, h=h, mist=mist, grain=grain, shift=sh, passes=pa):
+                pixels = bytes((i * 37 + (i >> 4) * 53) & 255 for i in range(st * h))
+                cpu.mem_write(0x200000, pixels)
+                for idx_r, val in enumerate((0x200000, w, h, st, mist, grain, sh, pa)):
+                    cpu.reg_write(arm.UC_ARM64_REG_X0 + idx_r, val)
+                cpu.reg_write(arm.UC_ARM64_REG_LR, 0x180000)
+                insn_cnt[0] = 0
+                cpu.emu_start(symbols["run_ex"], 0x180000, count=2_000_000)
+                self.assertEqual(cpu.reg_read(arm.UC_ARM64_REG_PC), 0x180000)
+                self.assertEqual(zlib.crc32(cpu.mem_read(0x200000, len(pixels))), exp_crc)
+                self.assertLess(insn_cnt[0], max_insns)
 
 
 class TestPhotoFxHostRuntime(unittest.TestCase):
@@ -195,6 +330,7 @@ class TestPhotoFxHostRuntime(unittest.TestCase):
 #include <string.h>
 
 static uint8_t g_ram[0x10000];
+static uint8_t g_scratch_ram[12288] __attribute__((aligned(64)));
 static uint32_t g_shoot_mode = 0;
 static uint32_t g_disp_state = 1;
 static uint32_t g_imb_layout = 4; /* 4=Normal, 1=HSFC+ */
@@ -251,6 +387,8 @@ static uint16_t g_drv_cy1 = 128u;
 #define Z52_RAM_GATE_SIZE           1600u
 #define Z52_RAM_PHOTO_FX_VA         (Z52_STATE_RAM_VA + 0x100ULL)
 #define Z52_RAM_PHOTO_FX_SIZE       256u
+#define Z52_RAM_PHOTO_FX_SCRATCH_VA ((uint64_t)(uintptr_t)g_scratch_ram)
+#define Z52_RAM_PHOTO_FX_SCRATCH_SIZE 12288u
 #define FW_SHOOT_MODE_VA            ((uint64_t)(uintptr_t)&g_shoot_mode)
 #define FW_DISP_VA_STATE_VA         ((uint64_t)(uintptr_t)&g_disp_state)
 #define FW_JPEG0_MMIO               ((uint64_t)(uintptr_t)g_jpeg0_mmio)
@@ -337,10 +475,10 @@ int main(void) {
     uint8_t img[128 * 128];
     setup_bright_spot(img, 128, 128);
     z52_photo_fx_apply_y_plane(img, 128, 128, 128, Z52_PHOTO_FX_MIST_WHITE_50, Z52_PHOTO_FX_GRAIN_OFF, 1234u);
-    /* Halo pixel just outside bright box (40, 64) should be lifted above 20 */
-    assert(img[64 * 128 + 40] > 30);
-    /* Highlight center (64, 64) softened slightly below 250 */
-    assert(img[64 * 128 + 64] < 250);
+    /* Halo pixel 1 cell (4 px = 3.1% W) outside bright box (44, 64) should be lifted above 30 */
+    assert(img[64 * 128 + 44] > 30);
+    /* Highlight edge (48, 64) softened slightly below 250 */
+    assert(img[64 * 128 + 48] < 250);
 
     /* 2. Black Mist: adds highlight halation around bright box, preserves far deep blacks (Y=0) */
     {
@@ -352,7 +490,7 @@ int main(void) {
             }
         }
         z52_photo_fx_apply_y_plane(img256, 256, 256, 256, Z52_PHOTO_FX_MIST_BLACK_50, Z52_PHOTO_FX_GRAIN_OFF, 1234u);
-        assert(img256[128 * 256 + 104] > 10); /* Highlight halation visible */
+        assert(img256[128 * 256 + 108] > 10); /* Highlight halation visible (4 px outside box) */
         assert(img256[0 * 256 + 0] == 0);     /* Far deep black stays exact 0! */
     }
 
@@ -713,27 +851,112 @@ int main(void) {
         g_shoot_mode = 0u;
     }
 
-    /* 7. JPEG parity. Identical source and seed for every grain setting.
-     * For mist, compare corresponding samples on a 4x larger JPEG with
-     * constant cells, so both grids have exactly the same input averages. */
+    /* 7. Plan B parameter table, isotropic H==V symmetry, and JPEG parity. */
     {
-        static uint8_t preview[128 * 128], still[512 * 512];
+        /* 7a. Exact Plan B parameter selection across all LiveView and Still JPEG widths */
+        static const struct { uint32_t w, cs, p; } k_plan_b[] = {
+            { 1024u, 2u, 4u }, /* LCD Photo LV */
+            { 1280u, 3u, 1u }, /* EVF Photo LV */
+            { 1440u, 3u, 2u },
+            { 1620u, 3u, 2u },
+            { 1920u, 3u, 4u },
+            { 2048u, 3u, 4u },
+            { 3024u, 4u, 2u }, /* FX S JPEG */
+            { 3984u, 4u, 4u }, /* DX L JPEG */
+            { 4528u, 5u, 1u }, /* FX M JPEG */
+            { 6048u, 5u, 2u }, /* FX L 24MP JPEG */
+        };
+        for (uint32_t i = 0; i < sizeof(k_plan_b) / sizeof(k_plan_b[0]); i++) {
+            uint32_t cs = 0u, hp = 0u, vp = 0u;
+            z52_photo_fx_select_mist_params(k_plan_b[i].w, &cs, &hp, &vp);
+            assert(cs == k_plan_b[i].cs);
+            assert(hp == k_plan_b[i].p);
+            assert(vp == k_plan_b[i].p);
+        }
+
+        /* 7b. Isotropic H==V halo symmetry on a centered highlight square (cs=2, p=4) */
+        static uint8_t sym[256 * 256];
+        memset(sym, 20, sizeof(sym));
+        for (uint32_t y = 112; y < 144; y++) {
+            for (uint32_t x = 112; x < 144; x++) {
+                sym[y * 256 + x] = 250;
+            }
+        }
+        z52_photo_fx_apply_y_plane_ex(
+            sym, 256, 256, 256, Z52_PHOTO_FX_MIST_BLACK_50, Z52_PHOTO_FX_GRAIN_OFF, 0u,
+            2u, 4u, 4u, &z52_photo_fx_scratch()->lv);
+        for (uint32_t d = 4; d <= 16; d += 4) {
+            int32_t h_l = sym[128 * 256 + (112 - d)];
+            int32_t v_t = sym[(112 - d) * 256 + 128];
+            int32_t diff = h_l - v_t;
+            if (diff < 0) diff = -diff;
+            assert(diff <= 1);
+            if (d <= 12) assert(h_l > 20);
+        }
+
+        /* 7c. Grain parity (identical source + seed) and Mist Plan B 4x resolution parity:
+         * w=1024 (cs=2, p=4) vs w=4096 (cs=4, p=4) share identical 256-cell grid and passes. */
+        static uint8_t preview[128 * 128], still_g[128 * 128];
         for (unsigned mode = 1; mode <= 6; mode++) {
             for (unsigned i = 0; i < sizeof(preview); i++)
-                preview[i] = still[i] = (uint8_t)(i * 31u);
+                preview[i] = still_g[i] = (uint8_t)(i * 31u);
             fx_apply_preview(preview, 128, 128, 128, 0, mode, 19);
-            z52_photo_fx_apply_y_plane(still, 128, 128, 128, 0, mode, fx_seed(19));
-            assert(!memcmp(still, preview, sizeof(preview)));
-            for (unsigned y = 0; y < 512; y++)
-                for (unsigned x = 0; x < 512; x++)
-                    still[y*512+x] = preview[(y/4)*128+x/4] =
-                        ((x/32 + y/32) & 1) ? 225 : 35;
-            fx_apply_preview(preview, 128, 128, 128, mode, 0, 19);
-            z52_photo_fx_apply_y_plane(still, 512, 512, 512, mode, 0, fx_seed(19));
-            for (unsigned y = 0; y < 128; y++)
-                for (unsigned x = 0; x < 128; x++)
-                    assert(preview[y*128+x] == still[4*y*512+4*x]);
+            z52_photo_fx_apply_y_plane(still_g, 128, 128, 128, 0, mode, fx_seed(19));
+            assert(!memcmp(still_g, preview, sizeof(preview)));
         }
+
+        uint8_t *lv_1024  = (uint8_t *)malloc(1024u * 64u);
+        uint8_t *jpg_4096 = (uint8_t *)malloc(4096u * 256u);
+        assert(lv_1024 && jpg_4096);
+        for (unsigned mode = 1; mode <= 6; mode++) {
+            for (uint32_t y = 0; y < 256; y++) {
+                for (uint32_t x = 0; x < 4096; x++) {
+                    uint8_t val = (((x / 128u) + (y / 64u)) & 1u) ? 225u : 35u;
+                    jpg_4096[y * 4096u + x] = val;
+                    if ((x & 3u) == 0u && (y & 3u) == 0u) {
+                        lv_1024[(y >> 2) * 1024u + (x >> 2)] = val;
+                    }
+                }
+            }
+            fx_apply_preview(lv_1024, 1024, 64, 1024, mode, 0, 19);
+            z52_photo_fx_apply_y_plane_ex(
+                jpg_4096, 4096, 256, 4096, mode, 0, fx_seed(19),
+                0u, 0u, 0u, &z52_photo_fx_scratch()->still);
+            for (uint32_t y = 0; y < 64; y++) {
+                for (uint32_t x = 0; x < 1024; x++) {
+                    assert(lv_1024[y * 1024u + x] == jpg_4096[(y * 4u) * 4096u + (x * 4u)]);
+                }
+            }
+        }
+        free(lv_1024);
+        free(jpg_4096);
+
+        /* 7d. Cross-resolution physical match: 1024 LCD LV (cs=2, p=4) vs 6048 FX L JPEG (cs=5, p=2)
+         * on a centered 2% W bright vertical bar (Y=250 on Y=20 background); compare mean left/right
+         * halo at 0.5% W outside the bar edge (cancels half-cell anchor phase) -> agrees <= 3. */
+        uint8_t *edge_lv  = (uint8_t *)malloc(1024u * 64u);
+        uint8_t *edge_jpg = (uint8_t *)malloc(6048u * 128u);
+        assert(edge_lv && edge_jpg);
+        for (uint32_t y = 0; y < 64; y++)
+            for (uint32_t x = 0; x < 1024; x++)
+                edge_lv[y * 1024u + x] = (x >= 502u && x < 522u) ? 250u : 20u;
+        for (uint32_t y = 0; y < 128; y++)
+            for (uint32_t x = 0; x < 6048; x++)
+                edge_jpg[y * 6048u + x] = (x >= 2964u && x < 3084u) ? 250u : 20u;
+        fx_apply_preview(edge_lv, 1024, 64, 1024, Z52_PHOTO_FX_MIST_BLACK_50, 0, 19);
+        z52_photo_fx_apply_y_plane_ex(
+            edge_jpg, 6048, 128, 6048, Z52_PHOTO_FX_MIST_BLACK_50, 0, fx_seed(19),
+            0u, 0u, 0u, &z52_photo_fx_scratch()->still);
+        int32_t lv_halo = ((int32_t)edge_lv[32u * 1024u + (502u - 5u)] +
+                           (int32_t)edge_lv[32u * 1024u + (522u + 4u)]) / 2;
+        int32_t jpg_halo = ((int32_t)edge_jpg[64u * 6048u + (2964u - 30u)] +
+                            (int32_t)edge_jpg[64u * 6048u + (3084u + 29u)]) / 2;
+        int32_t halo_diff = lv_halo - jpg_halo;
+        if (halo_diff < 0) halo_diff = -halo_diff;
+        assert(lv_halo > 40 && jpg_halo > 40);
+        assert(halo_diff <= 3);
+        free(edge_lv);
+        free(edge_jpg);
     }
 
     /* 9. SNOR Word 3 (0x0F2C) persistence: Mist + Grain survive cold reboot & preserve stock byte + LUT strength */

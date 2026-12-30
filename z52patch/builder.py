@@ -837,6 +837,7 @@ class PatchBuilder:
                 entry=entry,
                 external_symbols=hook_ext_syms or None,
                 include_dirs=inc_dirs,
+                extra_flags=["-mcpu=cortex-a53", "-fno-unroll-loops"],
             )
             ctx.symbols = exported
 

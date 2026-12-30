@@ -39,6 +39,32 @@
 #define Z52_PHOTO_FX_JPEG0_MMIO     FW_JPEG0_MMIO
 #define Z52_PHOTO_FX_JPEG1_MMIO     FW_JPEG1_MMIO
 
+/* Grid scratch constants for isotropic Plan-B Mist filter (zero stack pressure on 4 KiB TFTDIR stack) */
+#define Z52_PHOTO_FX_MAX_GRID_W     256u
+#define Z52_PHOTO_FX_VBLUR_RING     9u    /* Supports v_passes 1..4 (up to 9-tap vertical binomial kernel) */
+
+typedef struct z52_photo_fx_mist_scratch {
+    uint16_t hrow[Z52_PHOTO_FX_VBLUR_RING][Z52_PHOTO_FX_MAX_GRID_W]; /* 4,608 B */
+    uint16_t vrow[2][Z52_PHOTO_FX_MAX_GRID_W];                       /* 1,024 B */
+    uint8_t  row_bloom[Z52_PHOTO_FX_MAX_GRID_W + 16u];               /*   272 B */
+    uint8_t  _pad[240];                                              /* pad to 6,144 B (6 KiB) */
+} z52_photo_fx_mist_scratch_t;
+
+_Static_assert(sizeof(z52_photo_fx_mist_scratch_t) == 6144u,
+               "z52_photo_fx_mist_scratch_t must be 6144 bytes");
+
+typedef struct z52_photo_fx_scratch_pair {
+    z52_photo_fx_mist_scratch_t lv;    /* LiveView slot-53/17 exclusive (under lv_pipe borrow lock) */
+    z52_photo_fx_mist_scratch_t still; /* Still JPEG slot-0/1 exclusive (under jpeg_busy atomic lock) */
+} z52_photo_fx_scratch_pair_t;
+
+_Static_assert(sizeof(z52_photo_fx_scratch_pair_t) == 12288u,
+               "z52_photo_fx_scratch_pair_t must be 12288 bytes");
+#ifdef Z52_RAM_PHOTO_FX_SCRATCH_SIZE
+_Static_assert(sizeof(z52_photo_fx_scratch_pair_t) <= Z52_RAM_PHOTO_FX_SCRATCH_SIZE,
+               "z52_photo_fx_scratch_pair_t exceeds allocated patch_ext RAM slot");
+#endif
+
 typedef struct z52_photo_fx_state {
     uint32_t magic;            /* +0x00: Z52_PHOTO_FX_MAGIC */
     uint32_t version;          /* +0x04: Z52_PHOTO_FX_VERSION */
@@ -62,7 +88,7 @@ typedef struct z52_photo_fx_state {
     uint64_t last_lv_y_pa;     /* +0x50: Last processed LiveView Y PA (dedup) */
     z52_osd_badge_state_t badge; /* +0x58: OSD Slot-0 badge tracking state (32 B) */
     uint32_t lv_delayed;       /* +0x78: successful retained pair submissions */
-    uint32_t _pad1;            /* +0x7C: align pending_desc */
+    uint32_t jpeg_busy;        /* +0x7C: atomic lock guarding scratch->still */
     uint64_t pending_desc;     /* +0x80: slot 53 -> 17, compare only */
     uint64_t input_y, input_uv;
     uint64_t held_y, held_uv;
@@ -80,6 +106,14 @@ static inline volatile z52_photo_fx_state_t *z52_photo_fx_state(void) {
     return (volatile z52_photo_fx_state_t *)(uintptr_t)Z52_RAM_PHOTO_FX_VA;
 }
 
+static inline z52_photo_fx_scratch_pair_t *z52_photo_fx_scratch(void) {
+#ifdef Z52_RAM_PHOTO_FX_SCRATCH_VA
+    return (z52_photo_fx_scratch_pair_t *)(uintptr_t)Z52_RAM_PHOTO_FX_SCRATCH_VA;
+#else
+#  error "Z52_RAM_PHOTO_FX_SCRATCH_VA must be provided by generated z52_ram_slots.h"
+#endif
+}
+
 void        z52_photo_fx_tick(void);
 void        z52_photo_fx_pre_jpeg(uint64_t *regs);
 void        z52_photo_fx_lv_submit_before(uint64_t *regs);
@@ -87,9 +121,13 @@ void        z52_photo_fx_lv_disp_before(uint64_t *regs);
 void        z52_photo_fx_lv_disp_after(uint64_t *regs);
 
 /* Direct Y-plane DSP entry points (implemented in photo_fx_kernel.c) */
-void     z52_photo_fx_apply_y_plane_shift(
+void     z52_photo_fx_select_mist_params(
+    uint32_t w, uint32_t *out_shift, uint32_t *out_h_passes, uint32_t *out_v_passes);
+void     z52_photo_fx_apply_y_plane_ex(
     uint8_t *y_buf, uint32_t w, uint32_t h, uint32_t stride,
-    uint32_t mist_mode, uint32_t grain_mode, uint32_t seed, uint32_t cell_shift);
+    uint32_t mist_mode, uint32_t grain_mode, uint32_t seed,
+    uint32_t cell_shift, uint32_t h_passes, uint32_t v_passes,
+    z52_photo_fx_mist_scratch_t *scratch);
 void     z52_photo_fx_apply_y_plane(
     uint8_t *y_buf, uint32_t w, uint32_t h, uint32_t stride,
     uint32_t mist_mode, uint32_t grain_mode, uint32_t seed);

@@ -87,7 +87,8 @@ static uint32_t lv_sample_fp(
     return hash;
 }
 
-/* Lazily unpack packed {Y0, Y1, Cb, Cr} u32[256] LUT into 3x 256B NEON planar tables. */
+/* Lazily unpack packed {Y0, Y1, Cb, Cr} u32[256] LUT into 3x 256B NEON planar tables
+ * and auto-detect grayscale-base LUTs with <= 6 contiguous constant color bands (e.g. ARRI). */
 static void lv_prepare_fc_planar(
     z52_lv_pipe_cache_t *c,
     const uint32_t *fc_lut,
@@ -105,6 +106,40 @@ static void lv_prepare_fc_planar(
         c->fc_cb[i]  = (uint8_t)((w >> 16) & 0xFFu);
         c->fc_cr[i]  = (uint8_t)((w >> 24) & 0xFFu);
     }
+
+    uint32_t nbands = 0u;
+    int ok = 1;
+    uint32_t idx = 0u;
+    while (idx < 256u) {
+        uint8_t y  = c->fc_y[idx];
+        uint8_t cb = c->fc_cb[idx];
+        uint8_t cr = c->fc_cr[idx];
+        if (y == (uint8_t)idx && cb == 128u && cr == 128u) {
+            idx++;
+            continue;
+        }
+        if (nbands >= Z52_LV_FC_MAX_BANDS) {
+            ok = 0;
+            break;
+        }
+        uint32_t hi = idx;
+        while (hi + 1u < 256u &&
+               c->fc_y[hi + 1u]  == y &&
+               c->fc_cb[hi + 1u] == cb &&
+               c->fc_cr[hi + 1u] == cr) {
+            hi++;
+        }
+        c->fc_bands[nbands].lo = (uint8_t)idx;
+        c->fc_bands[nbands].hi = (uint8_t)hi;
+        c->fc_bands[nbands].y  = y;
+        c->fc_bands[nbands].cb = cb;
+        c->fc_bands[nbands].cr = cr;
+        nbands++;
+        idx = hi + 1u;
+    }
+    c->fc_fast_banded = ok ? 1u : 0u;
+    c->fc_band_count  = ok ? (uint8_t)nbands : 0u;
+
     c->fc_cache_va  = fc_va;
     c->fc_cache_gen = cur_gen;
     z52_mem_wmb();
@@ -113,9 +148,232 @@ static void lv_prepare_fc_planar(
 #if defined(__aarch64__) && defined(__ARM_NEON)
 
 /*
- * Compute one UV row from untouched luma row `yr` using 4x64B vqtbl4q_u8/vqtbx4q_u8.
- * Processes 64 horizontal pixels (32 CbCr pairs = 64 UV bytes) per main iteration
- * with ZERO register spills (<= 15 NEON regs live), plus 32-px NEON and 2-px scalar tails.
+ * Single-pass Y+UV fused NEON kernel for grayscale-base LUTs with <= 6 constant color bands
+ * (auto-selected for ARRI IRE): maps each pixel to band index {0..5} (or 0xFF for grayscale)
+ * using 1-cycle sub+cmhs+bit ops and resolves Y/Cb/Cr via 1-register vqtbx1q_u8 (1-cycle on
+ * Cortex-A53, zero 4-reg tbl4 stalls, zero register spills). 100% bit-exact with 256-entry LUT.
+ */
+static inline __attribute__((always_inline)) uint8x16_t lv_fc_band6_idx(
+    uint8x16_t v,
+    uint8x16_t lo0, uint8x16_t sp0,
+    uint8x16_t lo1, uint8x16_t sp1,
+    uint8x16_t lo2, uint8x16_t sp2,
+    uint8x16_t lo3, uint8x16_t sp3,
+    uint8x16_t lo4, uint8x16_t sp4,
+    uint8x16_t lo5, uint8x16_t sp5,
+    uint8x16_t id1, uint8x16_t id2, uint8x16_t id3, uint8x16_t id4, uint8x16_t id5) {
+    /* Bands are strictly disjoint: start from 0xFF (grayscale), select bands 1..5 via
+     * cmhi+orr/bif, then clear band 0 to 0x00 via vbic (17 single-cycle NEON ops/16 px). */
+    uint8x16_t m0 = vcleq_u8(vsubq_u8(v, lo0), sp0);
+    uint8x16_t idx = vbslq_u8(vcleq_u8(vsubq_u8(v, lo1), sp1), id1, vdupq_n_u8(0xFFu));
+    idx = vbslq_u8(vcleq_u8(vsubq_u8(v, lo2), sp2), id2, idx);
+    idx = vbslq_u8(vcleq_u8(vsubq_u8(v, lo3), sp3), id3, idx);
+    idx = vbslq_u8(vcleq_u8(vsubq_u8(v, lo4), sp4), id4, idx);
+    idx = vbslq_u8(vcleq_u8(vsubq_u8(v, lo5), sp5), id5, idx);
+    return vbicq_u8(idx, m0);
+}
+
+static __attribute__((noinline)) void lv_fc_banded_nv12_pair_neon(
+    uint8_t *yr0,
+    uint8_t *yr1,
+    uint8_t *uvr,
+    uint32_t w,
+    const z52_lv_fc_band_t *bands,
+    uint32_t nbands,
+    const uint8_t *fc_y,
+    const uint8_t *fc_cb,
+    const uint8_t *fc_cr) {
+    const uint8x16_t v128 = vdupq_n_u8(128u);
+    uint32_t x = 0u;
+
+    if (nbands == 0u) {
+        uint8x16x2_t uv128 = {{ v128, v128 }};
+        for (; x + 32u <= w; x += 32u) {
+            vst2q_u8(uvr + x, uv128);
+        }
+    } else if (nbands == 6u) {
+        uint8_t tbl_y[16] = {0}, tbl_cb[16] = {0}, tbl_cr[16] = {0};
+        for (uint32_t b = 0u; b < 6u; b++) {
+            tbl_y[b]  = bands[b].y;
+            tbl_cb[b] = bands[b].cb;
+            tbl_cr[b] = bands[b].cr;
+        }
+        const uint8x16_t vy_t  = vld1q_u8(tbl_y);
+        const uint8x16_t vcb_t = vld1q_u8(tbl_cb);
+        const uint8x16_t vcr_t = vld1q_u8(tbl_cr);
+        const uint8x16_t lo0 = vdupq_n_u8(bands[0].lo), sp0 = vdupq_n_u8((uint8_t)(bands[0].hi - bands[0].lo));
+        const uint8x16_t lo1 = vdupq_n_u8(bands[1].lo), sp1 = vdupq_n_u8((uint8_t)(bands[1].hi - bands[1].lo));
+        const uint8x16_t lo2 = vdupq_n_u8(bands[2].lo), sp2 = vdupq_n_u8((uint8_t)(bands[2].hi - bands[2].lo));
+        const uint8x16_t lo3 = vdupq_n_u8(bands[3].lo), sp3 = vdupq_n_u8((uint8_t)(bands[3].hi - bands[3].lo));
+        const uint8x16_t lo4 = vdupq_n_u8(bands[4].lo), sp4 = vdupq_n_u8((uint8_t)(bands[4].hi - bands[4].lo));
+        const uint8x16_t lo5 = vdupq_n_u8(bands[5].lo), sp5 = vdupq_n_u8((uint8_t)(bands[5].hi - bands[5].lo));
+        const uint8x16_t id1 = vdupq_n_u8(1u), id2 = vdupq_n_u8(2u), id3 = vdupq_n_u8(3u);
+        const uint8x16_t id4 = vdupq_n_u8(4u), id5 = vdupq_n_u8(5u);
+
+        for (; x + 32u <= w; x += 32u) {
+            uint8x16x2_t d0 = vld2q_u8(yr0 + x);
+            uint8x16_t e0   = d0.val[0];
+            uint8x16_t o0   = d0.val[1];
+            uint8x16_t ie0  = lv_fc_band6_idx(e0, lo0, sp0, lo1, sp1, lo2, sp2, lo3, sp3, lo4, sp4, lo5, sp5, id1, id2, id3, id4, id5);
+            uint8x16_t io0  = lv_fc_band6_idx(o0, lo0, sp0, lo1, sp1, lo2, sp2, lo3, sp3, lo4, sp4, lo5, sp5, id1, id2, id3, id4, id5);
+            uint8x16x2_t out_y0 = {{ vqtbx1q_u8(e0, vy_t, ie0), vqtbx1q_u8(o0, vy_t, io0) }};
+            uint8x16x2_t out_uv = {{ vqtbx1q_u8(v128, vcb_t, ie0), vqtbx1q_u8(v128, vcr_t, ie0) }};
+            vst2q_u8(yr0 + x, out_y0);
+            vst2q_u8(uvr + x, out_uv);
+
+            uint8x16_t r1a = vld1q_u8(yr1 + x);
+            uint8x16_t r1b = vld1q_u8(yr1 + x + 16u);
+            uint8x16_t i1a = lv_fc_band6_idx(r1a, lo0, sp0, lo1, sp1, lo2, sp2, lo3, sp3, lo4, sp4, lo5, sp5, id1, id2, id3, id4, id5);
+            uint8x16_t i1b = lv_fc_band6_idx(r1b, lo0, sp0, lo1, sp1, lo2, sp2, lo3, sp3, lo4, sp4, lo5, sp5, id1, id2, id3, id4, id5);
+            vst1q_u8(yr1 + x,       vqtbx1q_u8(r1a, vy_t, i1a));
+            vst1q_u8(yr1 + x + 16u, vqtbx1q_u8(r1b, vy_t, i1b));
+        }
+    } else {
+        uint8_t tbl_y[16] = {0}, tbl_cb[16] = {0}, tbl_cr[16] = {0};
+        for (uint32_t b = 0u; b < nbands; b++) {
+            tbl_y[b]  = bands[b].y;
+            tbl_cb[b] = bands[b].cb;
+            tbl_cr[b] = bands[b].cr;
+        }
+        const uint8x16_t vy_t  = vld1q_u8(tbl_y);
+        const uint8x16_t vcb_t = vld1q_u8(tbl_cb);
+        const uint8x16_t vcr_t = vld1q_u8(tbl_cr);
+        const uint8x16_t vff   = vdupq_n_u8(0xFFu);
+
+        for (; x + 32u <= w; x += 32u) {
+            uint8x16x2_t d0 = vld2q_u8(yr0 + x);
+            uint8x16_t e0 = d0.val[0], o0 = d0.val[1];
+            uint8x16_t r1a = vld1q_u8(yr1 + x), r1b = vld1q_u8(yr1 + x + 16u);
+            uint8x16_t ie0 = vff, io0 = vff, i1a = vff, i1b = vff;
+
+            for (uint32_t b = 0u; b < nbands; b++) {
+                uint8x16_t vlo = vdupq_n_u8(bands[b].lo);
+                uint8x16_t vsp = vdupq_n_u8((uint8_t)(bands[b].hi - bands[b].lo));
+                uint8x16_t vid = vdupq_n_u8((uint8_t)b);
+                ie0 = vbslq_u8(vcleq_u8(vsubq_u8(e0,  vlo), vsp), vid, ie0);
+                io0 = vbslq_u8(vcleq_u8(vsubq_u8(o0,  vlo), vsp), vid, io0);
+                i1a = vbslq_u8(vcleq_u8(vsubq_u8(r1a, vlo), vsp), vid, i1a);
+                i1b = vbslq_u8(vcleq_u8(vsubq_u8(r1b, vlo), vsp), vid, i1b);
+            }
+
+            uint8x16x2_t out_y0 = {{ vqtbx1q_u8(e0, vy_t, ie0), vqtbx1q_u8(o0, vy_t, io0) }};
+            uint8x16x2_t out_uv = {{ vqtbx1q_u8(v128, vcb_t, ie0), vqtbx1q_u8(v128, vcr_t, ie0) }};
+            vst2q_u8(yr0 + x, out_y0);
+            vst2q_u8(uvr + x, out_uv);
+            vst1q_u8(yr1 + x,       vqtbx1q_u8(r1a, vy_t, i1a));
+            vst1q_u8(yr1 + x + 16u, vqtbx1q_u8(r1b, vy_t, i1b));
+        }
+    }
+
+    for (; x + 1u < w; x += 2u) {
+        uint8_t y00 = yr0[x];
+        uint8_t y01 = yr0[x + 1u];
+        uint8_t y10 = yr1[x];
+        uint8_t y11 = yr1[x + 1u];
+        yr0[x]      = fc_y[y00];
+        yr0[x + 1u] = fc_y[y01];
+        yr1[x]      = fc_y[y10];
+        yr1[x + 1u] = fc_y[y11];
+        uvr[x]      = fc_cb[y00];
+        uvr[x + 1u] = fc_cr[y00];
+    }
+}
+
+/* Single-pass Y+UV fused NEON banded kernel for NV16 (32 horizontal pixels/iter). */
+static __attribute__((noinline)) void lv_fc_banded_nv16_row_neon(
+    uint8_t *yr,
+    uint8_t *uvr,
+    uint32_t w,
+    const z52_lv_fc_band_t *bands,
+    uint32_t nbands,
+    const uint8_t *fc_y,
+    const uint8_t *fc_cb,
+    const uint8_t *fc_cr) {
+    const uint8x16_t v128 = vdupq_n_u8(128u);
+    uint32_t x = 0u;
+
+    if (nbands == 0u) {
+        uint8x16x2_t uv128 = {{ v128, v128 }};
+        for (; x + 32u <= w; x += 32u) {
+            vst2q_u8(uvr + x, uv128);
+        }
+    } else if (nbands == 6u) {
+        uint8_t tbl_y[16] = {0}, tbl_cb[16] = {0}, tbl_cr[16] = {0};
+        for (uint32_t b = 0u; b < 6u; b++) {
+            tbl_y[b]  = bands[b].y;
+            tbl_cb[b] = bands[b].cb;
+            tbl_cr[b] = bands[b].cr;
+        }
+        const uint8x16_t vy_t  = vld1q_u8(tbl_y);
+        const uint8x16_t vcb_t = vld1q_u8(tbl_cb);
+        const uint8x16_t vcr_t = vld1q_u8(tbl_cr);
+        const uint8x16_t lo0 = vdupq_n_u8(bands[0].lo), sp0 = vdupq_n_u8((uint8_t)(bands[0].hi - bands[0].lo));
+        const uint8x16_t lo1 = vdupq_n_u8(bands[1].lo), sp1 = vdupq_n_u8((uint8_t)(bands[1].hi - bands[1].lo));
+        const uint8x16_t lo2 = vdupq_n_u8(bands[2].lo), sp2 = vdupq_n_u8((uint8_t)(bands[2].hi - bands[2].lo));
+        const uint8x16_t lo3 = vdupq_n_u8(bands[3].lo), sp3 = vdupq_n_u8((uint8_t)(bands[3].hi - bands[3].lo));
+        const uint8x16_t lo4 = vdupq_n_u8(bands[4].lo), sp4 = vdupq_n_u8((uint8_t)(bands[4].hi - bands[4].lo));
+        const uint8x16_t lo5 = vdupq_n_u8(bands[5].lo), sp5 = vdupq_n_u8((uint8_t)(bands[5].hi - bands[5].lo));
+        const uint8x16_t id1 = vdupq_n_u8(1u), id2 = vdupq_n_u8(2u), id3 = vdupq_n_u8(3u);
+        const uint8x16_t id4 = vdupq_n_u8(4u), id5 = vdupq_n_u8(5u);
+
+        for (; x + 32u <= w; x += 32u) {
+            uint8x16x2_t d0 = vld2q_u8(yr + x);
+            uint8x16_t e0   = d0.val[0];
+            uint8x16_t o0   = d0.val[1];
+            uint8x16_t ie0  = lv_fc_band6_idx(e0, lo0, sp0, lo1, sp1, lo2, sp2, lo3, sp3, lo4, sp4, lo5, sp5, id1, id2, id3, id4, id5);
+            uint8x16_t io0  = lv_fc_band6_idx(o0, lo0, sp0, lo1, sp1, lo2, sp2, lo3, sp3, lo4, sp4, lo5, sp5, id1, id2, id3, id4, id5);
+            uint8x16x2_t out_y  = {{ vqtbx1q_u8(e0, vy_t, ie0), vqtbx1q_u8(o0, vy_t, io0) }};
+            uint8x16x2_t out_uv = {{ vqtbx1q_u8(v128, vcb_t, ie0), vqtbx1q_u8(v128, vcr_t, ie0) }};
+            vst2q_u8(yr  + x, out_y);
+            vst2q_u8(uvr + x, out_uv);
+        }
+    } else {
+        uint8_t tbl_y[16] = {0}, tbl_cb[16] = {0}, tbl_cr[16] = {0};
+        for (uint32_t b = 0u; b < nbands; b++) {
+            tbl_y[b]  = bands[b].y;
+            tbl_cb[b] = bands[b].cb;
+            tbl_cr[b] = bands[b].cr;
+        }
+        const uint8x16_t vy_t  = vld1q_u8(tbl_y);
+        const uint8x16_t vcb_t = vld1q_u8(tbl_cb);
+        const uint8x16_t vcr_t = vld1q_u8(tbl_cr);
+        const uint8x16_t vff   = vdupq_n_u8(0xFFu);
+
+        for (; x + 32u <= w; x += 32u) {
+            uint8x16x2_t d0 = vld2q_u8(yr + x);
+            uint8x16_t e0 = d0.val[0], o0 = d0.val[1];
+            uint8x16_t ie0 = vff, io0 = vff;
+
+            for (uint32_t b = 0u; b < nbands; b++) {
+                uint8x16_t vlo = vdupq_n_u8(bands[b].lo);
+                uint8x16_t vsp = vdupq_n_u8((uint8_t)(bands[b].hi - bands[b].lo));
+                uint8x16_t vid = vdupq_n_u8((uint8_t)b);
+                ie0 = vbslq_u8(vcleq_u8(vsubq_u8(e0, vlo), vsp), vid, ie0);
+                io0 = vbslq_u8(vcleq_u8(vsubq_u8(o0, vlo), vsp), vid, io0);
+            }
+
+            uint8x16x2_t out_y  = {{ vqtbx1q_u8(e0, vy_t, ie0), vqtbx1q_u8(o0, vy_t, io0) }};
+            uint8x16x2_t out_uv = {{ vqtbx1q_u8(v128, vcb_t, ie0), vqtbx1q_u8(v128, vcr_t, ie0) }};
+            vst2q_u8(yr  + x, out_y);
+            vst2q_u8(uvr + x, out_uv);
+        }
+    }
+
+    for (; x + 1u < w; x += 2u) {
+        uint8_t y0  = yr[x];
+        uint8_t y1  = yr[x + 1u];
+        yr[x]       = fc_y[y0];
+        yr[x + 1u]  = fc_y[y1];
+        uvr[x]      = fc_cb[y0];
+        uvr[x + 1u] = fc_cr[y0];
+    }
+}
+
+/*
+ * Compute one UV row from untouched luma row `yr` for general 256-entry LUTs (e.g. SmallHD
+ * 12-band or arbitrary LUTs) using a 1 KiB stack `cb_tmp[1024]` two-pass resident-register
+ * lookup: loads fc_cb (16 regs) once for Pass 1 and fc_cr (16 regs) once for Pass 2,
+ * eliminating the 8x vld1q_u8_x4 table reloads per 64 pixels.
  */
 static __attribute__((noinline)) void lv_fc_uv_row_neon(
     const uint8_t *yr,
@@ -123,89 +381,110 @@ static __attribute__((noinline)) void lv_fc_uv_row_neon(
     uint32_t w,
     const uint8_t *fc_cb,
     const uint8_t *fc_cr) {
+    uint8_t cb_tmp[1024] __attribute__((aligned(16)));
     const uint8x16_t c64 = vdupq_n_u8(64u);
-    uint32_t x = 0u;
+    uint32_t base = 0u;
 
-    for (; x + 64u <= w; x += 64u) {
-        uint8x16_t e0 = vld2q_u8(yr + x +  0u).val[0];
-        uint8x16_t e1 = vld2q_u8(yr + x + 32u).val[0];
+    while (base < w) {
+        uint32_t rem = w - base;
+        uint32_t chunk = (rem > 2048u) ? 2048u : rem;
+        const uint8_t *cy = yr + base;
+        uint8_t *cuv = uvr + base;
+        uint32_t vec_w = chunk & ~31u;
 
-        /* Cb lookup across 4x64B banks (each bank loaded once for both vectors) */
-        uint8x16x4_t tb = vld1q_u8_x4(fc_cb + 0u);
-        uint8x16_t cb0 = vqtbl4q_u8(tb, e0);
-        uint8x16_t cb1 = vqtbl4q_u8(tb, e1);
+        if (vec_w > 0u) {
+            /* Pass 1: Cb lookup with all 4x64B banks resident in 16 NEON regs (0 reloads). */
+            {
+                const uint8x16x4_t b0 = vld1q_u8_x4(fc_cb +   0u);
+                const uint8x16x4_t b1 = vld1q_u8_x4(fc_cb +  64u);
+                const uint8x16x4_t b2 = vld1q_u8_x4(fc_cb + 128u);
+                const uint8x16x4_t b3 = vld1q_u8_x4(fc_cb + 192u);
+                uint32_t x = 0u;
+                for (; x + 64u <= vec_w; x += 64u) {
+                    uint8x16_t e0 = vld2q_u8(cy + x +  0u).val[0];
+                    uint8x16_t e1 = vld2q_u8(cy + x + 32u).val[0];
+                    uint8x16_t r0 = vqtbl4q_u8(b0, e0);
+                    uint8x16_t r1 = vqtbl4q_u8(b0, e1);
+                    e0 = vsubq_u8(e0, c64);
+                    e1 = vsubq_u8(e1, c64);
+                    r0 = vqtbx4q_u8(r0, b1, e0);
+                    r1 = vqtbx4q_u8(r1, b1, e1);
+                    e0 = vsubq_u8(e0, c64);
+                    e1 = vsubq_u8(e1, c64);
+                    r0 = vqtbx4q_u8(r0, b2, e0);
+                    r1 = vqtbx4q_u8(r1, b2, e1);
+                    e0 = vsubq_u8(e0, c64);
+                    e1 = vsubq_u8(e1, c64);
+                    r0 = vqtbx4q_u8(r0, b3, e0);
+                    r1 = vqtbx4q_u8(r1, b3, e1);
+                    vst1q_u8(cb_tmp + (x >> 1) +  0u, r0);
+                    vst1q_u8(cb_tmp + (x >> 1) + 16u, r1);
+                }
+                if (x < vec_w) {
+                    uint8x16_t e0 = vld2q_u8(cy + x).val[0];
+                    uint8x16_t r0 = vqtbl4q_u8(b0, e0);
+                    e0 = vsubq_u8(e0, c64);
+                    r0 = vqtbx4q_u8(r0, b1, e0);
+                    e0 = vsubq_u8(e0, c64);
+                    r0 = vqtbx4q_u8(r0, b2, e0);
+                    e0 = vsubq_u8(e0, c64);
+                    r0 = vqtbx4q_u8(r0, b3, e0);
+                    vst1q_u8(cb_tmp + (x >> 1), r0);
+                }
+            }
+            /* Pass 2: Cr lookup (16 resident regs) + interleave L1D-hot cb_tmp -> uvr. */
+            {
+                const uint8x16x4_t b0 = vld1q_u8_x4(fc_cr +   0u);
+                const uint8x16x4_t b1 = vld1q_u8_x4(fc_cr +  64u);
+                const uint8x16x4_t b2 = vld1q_u8_x4(fc_cr + 128u);
+                const uint8x16x4_t b3 = vld1q_u8_x4(fc_cr + 192u);
+                uint32_t x = 0u;
+                for (; x + 64u <= vec_w; x += 64u) {
+                    uint8x16_t e0  = vld2q_u8(cy + x +  0u).val[0];
+                    uint8x16_t e1  = vld2q_u8(cy + x + 32u).val[0];
+                    uint8x16_t cr0 = vqtbl4q_u8(b0, e0);
+                    uint8x16_t cr1 = vqtbl4q_u8(b0, e1);
+                    e0  = vsubq_u8(e0, c64);
+                    e1  = vsubq_u8(e1, c64);
+                    cr0 = vqtbx4q_u8(cr0, b1, e0);
+                    cr1 = vqtbx4q_u8(cr1, b1, e1);
+                    e0  = vsubq_u8(e0, c64);
+                    e1  = vsubq_u8(e1, c64);
+                    cr0 = vqtbx4q_u8(cr0, b2, e0);
+                    cr1 = vqtbx4q_u8(cr1, b2, e1);
+                    e0  = vsubq_u8(e0, c64);
+                    e1  = vsubq_u8(e1, c64);
+                    cr0 = vqtbx4q_u8(cr0, b3, e0);
+                    cr1 = vqtbx4q_u8(cr1, b3, e1);
+                    uint8x16_t cb0 = vld1q_u8(cb_tmp + (x >> 1) +  0u);
+                    uint8x16_t cb1 = vld1q_u8(cb_tmp + (x >> 1) + 16u);
+                    uint8x16x2_t p0 = {{ cb0, cr0 }};
+                    uint8x16x2_t p1 = {{ cb1, cr1 }};
+                    vst2q_u8(cuv + x +  0u, p0);
+                    vst2q_u8(cuv + x + 32u, p1);
+                }
+                if (x < vec_w) {
+                    uint8x16_t e0  = vld2q_u8(cy + x).val[0];
+                    uint8x16_t cr0 = vqtbl4q_u8(b0, e0);
+                    e0  = vsubq_u8(e0, c64);
+                    cr0 = vqtbx4q_u8(cr0, b1, e0);
+                    e0  = vsubq_u8(e0, c64);
+                    cr0 = vqtbx4q_u8(cr0, b2, e0);
+                    e0  = vsubq_u8(e0, c64);
+                    cr0 = vqtbx4q_u8(cr0, b3, e0);
+                    uint8x16_t cb0 = vld1q_u8(cb_tmp + (x >> 1));
+                    uint8x16x2_t p0 = {{ cb0, cr0 }};
+                    vst2q_u8(cuv + x, p0);
+                }
+            }
+        }
 
-        uint8x16_t i0 = vsubq_u8(e0, c64);
-        uint8x16_t i1 = vsubq_u8(e1, c64);
-        tb  = vld1q_u8_x4(fc_cb + 64u);
-        cb0 = vqtbx4q_u8(cb0, tb, i0);
-        cb1 = vqtbx4q_u8(cb1, tb, i1);
-
-        i0  = vsubq_u8(i0, c64);
-        i1  = vsubq_u8(i1, c64);
-        tb  = vld1q_u8_x4(fc_cb + 128u);
-        cb0 = vqtbx4q_u8(cb0, tb, i0);
-        cb1 = vqtbx4q_u8(cb1, tb, i1);
-
-        i0  = vsubq_u8(i0, c64);
-        i1  = vsubq_u8(i1, c64);
-        tb  = vld1q_u8_x4(fc_cb + 192u);
-        cb0 = vqtbx4q_u8(cb0, tb, i0);
-        cb1 = vqtbx4q_u8(cb1, tb, i1);
-
-        /* Cr lookup across 4x64B banks (e0, e1 remain live in registers) */
-        tb = vld1q_u8_x4(fc_cr + 0u);
-        uint8x16_t cr0 = vqtbl4q_u8(tb, e0);
-        uint8x16_t cr1 = vqtbl4q_u8(tb, e1);
-
-        i0  = vsubq_u8(e0, c64);
-        i1  = vsubq_u8(e1, c64);
-        tb  = vld1q_u8_x4(fc_cr + 64u);
-        cr0 = vqtbx4q_u8(cr0, tb, i0);
-        cr1 = vqtbx4q_u8(cr1, tb, i1);
-
-        i0  = vsubq_u8(i0, c64);
-        i1  = vsubq_u8(i1, c64);
-        tb  = vld1q_u8_x4(fc_cr + 128u);
-        cr0 = vqtbx4q_u8(cr0, tb, i0);
-        cr1 = vqtbx4q_u8(cr1, tb, i1);
-
-        i0  = vsubq_u8(i0, c64);
-        i1  = vsubq_u8(i1, c64);
-        tb  = vld1q_u8_x4(fc_cr + 192u);
-        cr0 = vqtbx4q_u8(cr0, tb, i0);
-        cr1 = vqtbx4q_u8(cr1, tb, i1);
-
-        uint8x16x2_t p0 = {{ cb0, cr0 }};
-        uint8x16x2_t p1 = {{ cb1, cr1 }};
-        vst2q_u8(uvr + x +  0u, p0);
-        vst2q_u8(uvr + x + 32u, p1);
-    }
-
-    for (; x + 32u <= w; x += 32u) {
-        uint8x16_t e0 = vld2q_u8(yr + x).val[0];
-        uint8x16_t i1 = vsubq_u8(e0, c64);
-        uint8x16_t i2 = vsubq_u8(i1, c64);
-        uint8x16_t i3 = vsubq_u8(i2, c64);
-
-        uint8x16_t cb0 = vqtbl4q_u8(vld1q_u8_x4(fc_cb +   0u), e0);
-        cb0 = vqtbx4q_u8(cb0, vld1q_u8_x4(fc_cb +  64u), i1);
-        cb0 = vqtbx4q_u8(cb0, vld1q_u8_x4(fc_cb + 128u), i2);
-        cb0 = vqtbx4q_u8(cb0, vld1q_u8_x4(fc_cb + 192u), i3);
-
-        uint8x16_t cr0 = vqtbl4q_u8(vld1q_u8_x4(fc_cr +   0u), e0);
-        cr0 = vqtbx4q_u8(cr0, vld1q_u8_x4(fc_cr +  64u), i1);
-        cr0 = vqtbx4q_u8(cr0, vld1q_u8_x4(fc_cr + 128u), i2);
-        cr0 = vqtbx4q_u8(cr0, vld1q_u8_x4(fc_cr + 192u), i3);
-
-        uint8x16x2_t p0 = {{ cb0, cr0 }};
-        vst2q_u8(uvr + x, p0);
-    }
-
-    for (; x + 1u < w; x += 2u) {
-        uint8_t luma = yr[x];
-        uvr[x]       = fc_cb[luma];
-        uvr[x + 1u]  = fc_cr[luma];
+        for (uint32_t x = vec_w; x + 1u < chunk; x += 2u) {
+            uint8_t luma = cy[x];
+            cuv[x]       = fc_cb[luma];
+            cuv[x + 1u]  = fc_cr[luma];
+        }
+        base += chunk;
     }
 }
 
@@ -307,36 +586,85 @@ static void lv_apply_false_color(
     uint32_t w, uint32_t h,
     uint32_t ystride, uint32_t uvstride,
     int is_nv12,
-    const uint8_t *fc_y,
-    const uint8_t *fc_cb,
-    const uint8_t *fc_cr) {
+    const z52_lv_pipe_cache_t *c) {
+    const uint8_t *fc_y  = c->fc_y;
+    const uint8_t *fc_cb = c->fc_cb;
+    const uint8_t *fc_cr = c->fc_cr;
+    const int banded     = (c->fc_fast_banded != 0u) ? 1 : 0;
+    const uint32_t nb    = (uint32_t)c->fc_band_count;
+    const int use_zva    = z52_mem_dcache_zva64_ok();
+    const uint32_t uv_w  = w & ~1u;
+
     if (is_nv12) {
-        for (uint32_t y = 0u; y + 1u < h; y += 2u) {
-            uint8_t *yr0 = y_crop + (uint64_t)y * ystride;
-            uint8_t *yr1 = yr0 + ystride;
-            uint8_t *uvr = uv_crop + (uint64_t)(y >> 1) * uvstride;
-            /* L1D-hot row-pair streaming: invalidate strip -> NEON -> clean&invalidate strip */
-            lv_dcache_inv_nodsb(yr0, w);
-            lv_dcache_inv_nodsb(yr1, w);
-            lv_dcache_inv_nodsb(uvr, w);
+        uint32_t h_even = h & ~1u;
+        for (uint32_t y0 = 0u; y0 < h_even; y0 += 8u) {
+            uint32_t y1 = y0 + 8u;
+            if (y1 > h_even) {
+                y1 = h_even;
+            }
+            /* 8-row L1D-hot strip: batch dc ivac (Y) + DCZID-gated dc zva (interior UV) -> 1 dsb sy */
+            for (uint32_t y = y0; y < y1; y += 2u) {
+                uint8_t *yr0 = y_crop + (uint64_t)y * ystride;
+                uint8_t *yr1 = yr0 + ystride;
+                uint8_t *uvr = uv_crop + (uint64_t)(y >> 1) * uvstride;
+                lv_dcache_inv_nodsb(yr0, w);
+                lv_dcache_inv_nodsb(yr1, w);
+                z52_mem_dcache_zva_or_inv_nodsb(uvr, uv_w, use_zva);
+            }
             lv_dsb_sy();
-            lv_fc_uv_row_neon(yr0, uvr, w, fc_cb, fc_cr);
-            lv_fc_y_pair_neon(yr0, yr1, w, fc_y);
-            lv_dcache_clean_inv_nodsb(yr0, w);
-            lv_dcache_clean_inv_nodsb(yr1, w);
-            lv_dcache_clean_inv_nodsb(uvr, w);
+
+            for (uint32_t y = y0; y < y1; y += 2u) {
+                uint8_t *yr0 = y_crop + (uint64_t)y * ystride;
+                uint8_t *yr1 = yr0 + ystride;
+                uint8_t *uvr = uv_crop + (uint64_t)(y >> 1) * uvstride;
+                if (banded) {
+                    lv_fc_banded_nv12_pair_neon(yr0, yr1, uvr, w, c->fc_bands, nb, fc_y, fc_cb, fc_cr);
+                } else {
+                    lv_fc_uv_row_neon(yr0, uvr, w, fc_cb, fc_cr);
+                    lv_fc_y_pair_neon(yr0, yr1, w, fc_y);
+                }
+            }
+
+            for (uint32_t y = y0; y < y1; y += 2u) {
+                uint8_t *yr0 = y_crop + (uint64_t)y * ystride;
+                uint8_t *yr1 = yr0 + ystride;
+                uint8_t *uvr = uv_crop + (uint64_t)(y >> 1) * uvstride;
+                lv_dcache_clean_inv_nodsb(yr0, w);
+                lv_dcache_clean_inv_nodsb(yr1, w);
+                lv_dcache_clean_inv_nodsb(uvr, uv_w);
+            }
         }
     } else {
-        for (uint32_t y = 0u; y < h; y++) {
-            uint8_t *yr  = y_crop + (uint64_t)y * ystride;
-            uint8_t *uvr = uv_crop + (uint64_t)y * uvstride;
-            lv_dcache_inv_nodsb(yr, w);
-            lv_dcache_inv_nodsb(uvr, w);
+        for (uint32_t y0 = 0u; y0 < h; y0 += 8u) {
+            uint32_t y1 = y0 + 8u;
+            if (y1 > h) {
+                y1 = h;
+            }
+            for (uint32_t y = y0; y < y1; y++) {
+                uint8_t *yr  = y_crop + (uint64_t)y * ystride;
+                uint8_t *uvr = uv_crop + (uint64_t)y * uvstride;
+                lv_dcache_inv_nodsb(yr, w);
+                z52_mem_dcache_zva_or_inv_nodsb(uvr, uv_w, use_zva);
+            }
             lv_dsb_sy();
-            lv_fc_uv_row_neon(yr, uvr, w, fc_cb, fc_cr);
-            lv_fc_y_row_neon(yr, w, fc_y);
-            lv_dcache_clean_inv_nodsb(yr, w);
-            lv_dcache_clean_inv_nodsb(uvr, w);
+
+            for (uint32_t y = y0; y < y1; y++) {
+                uint8_t *yr  = y_crop + (uint64_t)y * ystride;
+                uint8_t *uvr = uv_crop + (uint64_t)y * uvstride;
+                if (banded) {
+                    lv_fc_banded_nv16_row_neon(yr, uvr, w, c->fc_bands, nb, fc_y, fc_cb, fc_cr);
+                } else {
+                    lv_fc_uv_row_neon(yr, uvr, w, fc_cb, fc_cr);
+                    lv_fc_y_row_neon(yr, w, fc_y);
+                }
+            }
+
+            for (uint32_t y = y0; y < y1; y++) {
+                uint8_t *yr  = y_crop + (uint64_t)y * ystride;
+                uint8_t *uvr = uv_crop + (uint64_t)y * uvstride;
+                lv_dcache_clean_inv_nodsb(yr, w);
+                lv_dcache_clean_inv_nodsb(uvr, uv_w);
+            }
         }
     }
     lv_dsb_sy();
@@ -349,9 +677,10 @@ static void lv_apply_false_color(
     uint32_t w, uint32_t h,
     uint32_t ystride, uint32_t uvstride,
     int is_nv12,
-    const uint8_t *fc_y,
-    const uint8_t *fc_cb,
-    const uint8_t *fc_cr) {
+    const z52_lv_pipe_cache_t *c) {
+    const uint8_t *fc_y  = c->fc_y;
+    const uint8_t *fc_cb = c->fc_cb;
+    const uint8_t *fc_cr = c->fc_cr;
     if (is_nv12) {
         for (uint32_t y = 0u; y + 1u < h; y += 2u) {
             uint8_t *yr0 = y_crop + (uint64_t)y * ystride;
@@ -737,13 +1066,13 @@ static int lv_pipe_grade_frame(
         lv_prepare_fc_planar(cache, fc_lut, active_va, cur_gen);
 
         /* Apply 60-FPS L1D-streaming NEON False Color in-place over active crop box
-         * (handles per-strip dc ivac before read and dc civac after write + final dsb sy). */
+         * (handles 8-row strip dc ivac/zva before read and dc civac after write + final dsb sy). */
         lv_apply_false_color(
             y_crop, uv_crop,
             crop_w, crop_h,
             ystride, uvstride,
             is_nv12,
-            cache->fc_y, cache->fc_cb, cache->fc_cr);
+            cache);
         lv->fc_frames++;
     } else {
         const z52_video_3dlut_t *v3d = (const z52_video_3dlut_t *)(uintptr_t)active_va;

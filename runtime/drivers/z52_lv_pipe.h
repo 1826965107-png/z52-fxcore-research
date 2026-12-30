@@ -69,6 +69,18 @@ static inline uint64_t z52_lv_direct_y_pa(uint64_t base) {
 
 #define Z52_LV_CACHE_MAGIC      0x5A354C56u  /* "Z5LV" */
 #define Z52_LV_GUARD_SLOTS      8u
+#define Z52_LV_FC_MAX_BANDS     6u
+
+/* Compact 5-byte contiguous constant color band descriptor for grayscale-base FC LUTs. */
+typedef struct z52_lv_fc_band {
+    uint8_t lo;
+    uint8_t hi;
+    uint8_t y;
+    uint8_t cb;
+    uint8_t cr;
+} z52_lv_fc_band_t;
+
+_Static_assert(sizeof(z52_lv_fc_band_t) == 5u, "z52_lv_fc_band_t must be 5 bytes");
 
 /* Per-buffer double-grade guard slot (48 B x 8 = 384 B, covers 6-buffer RSZ rings). */
 typedef struct z52_lv_guard_entry {
@@ -96,7 +108,10 @@ typedef struct z52_lv_pipe_cache {
     uint32_t fc_cache_gen;                      /* +0x010: lv->lut_gen when unpacked */
     uint32_t busy;                              /* +0x014: atomic in-progress lock (prevents overlap) */
     uint32_t task_active;                       /* +0x018: 1 once unlocked hook (0x402BF514) ran */
-    uint32_t _hdr_pad[9];                       /* +0x01C..+0x03F: pad header to 64 B */
+    uint8_t  fc_fast_banded;                    /* +0x01C: 1 if grayscale-base LUT with <=6 constant bands */
+    uint8_t  fc_band_count;                     /* +0x01D: active constant color band count (0..6) */
+    z52_lv_fc_band_t fc_bands[Z52_LV_FC_MAX_BANDS]; /* +0x01E..+0x03B: 30 B compact band table */
+    uint32_t _hdr_pad;                          /* +0x03C..+0x03F: pad header to 64 B */
     z52_lv_guard_entry_t guard[Z52_LV_GUARD_SLOTS]; /* +0x040..+0x1BF: 384 B (8 x 48 B) */
     uint8_t  fc_y[256];                         /* +0x1C0..+0x2BF: 64B-aligned Y LUT */
     uint8_t  fc_cb[256];                        /* +0x2C0..+0x3BF: 64B-aligned Cb LUT */
@@ -122,6 +137,7 @@ typedef struct z52_lv_pipe_cache {
 } z52_lv_pipe_cache_t;
 
 _Static_assert(sizeof(z52_lv_pipe_cache_t) == 1600u, "z52_lv_pipe_cache_t must be 1600 bytes");
+_Static_assert(offsetof(z52_lv_pipe_cache_t, guard) == 0x40u, "guard must remain 64B-aligned at +0x40");
 #ifdef Z52_RAM_GATE_SIZE
 _Static_assert(sizeof(z52_lv_pipe_cache_t) <= Z52_RAM_GATE_SIZE, "z52_lv_pipe_cache_t exceeds gate RAM");
 #endif
@@ -311,8 +327,10 @@ static inline void z52_lv_guard_init(z52_lv_pipe_cache_t *c) {
         c->guard[i].crop_xy   = 0u;
         c->guard[i].crop_wh   = 0u;
     }
-    c->fc_cache_va  = 0ULL;
-    c->fc_cache_gen = 0u;
+    c->fc_cache_va    = 0ULL;
+    c->fc_cache_gen   = 0u;
+    c->fc_fast_banded = 0u;
+    c->fc_band_count  = 0u;
     c->fc_input_y   = 0ULL;
     c->fc_input_uv  = 0ULL;
     c->fc_held_y    = 0ULL;

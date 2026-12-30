@@ -133,6 +133,54 @@ static inline void fw_be_dcache_inv(const void *addr, size_t len) {
     fw_be_dsb_sy();
 }
 
+/* Pure-RO inline check for AArch64 64-byte DC ZVA permission (DCZID_EL0: DZP==0, BS==4). */
+static inline int fw_be_dcache_zva64_ok(void) {
+#if defined(__aarch64__)
+    uint64_t dczid = 0ULL;
+    __asm__ volatile("mrs %0, dczid_el0" : "=r"(dczid));
+    return ((dczid & 0x1Fu) == 4u) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
+/* Prepare a fully-overwritten DMA write buffer: use `dc zva` on interior full 64B-aligned
+ * cache lines (when `use_zva != 0`) to avoid RFO read traffic, while strictly keeping
+ * `dc civac` on unaligned head/tail lines so pixels outside the crop box are never clobbered. */
+static inline void fw_be_dcache_zva_or_inv_nodsb(void *addr, size_t len, int use_zva) {
+    if (!addr || len == 0u) return;
+#if defined(__aarch64__)
+    uintptr_t raw_start = (uintptr_t)addr;
+    uintptr_t raw_end   = raw_start + len;
+    if (raw_end < raw_start) return;
+    uintptr_t mask = ~(uintptr_t)(FW_DCACHE_LINE_BYTES - 1u);
+    uintptr_t p = raw_start & mask;
+    if (p < raw_start) {
+        __asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
+        p += FW_DCACHE_LINE_BYTES;
+    }
+    uintptr_t full_end = raw_end & mask;
+    if (use_zva) {
+        while (p < full_end) {
+            __asm__ volatile("dc zva, %0" :: "r"(p) : "memory");
+            p += FW_DCACHE_LINE_BYTES;
+        }
+    } else {
+        while (p < full_end) {
+            __asm__ volatile("dc ivac, %0" :: "r"(p) : "memory");
+            p += FW_DCACHE_LINE_BYTES;
+        }
+    }
+    if (p < raw_end) {
+        __asm__ volatile("dc civac, %0" :: "r"(p) : "memory");
+    }
+#else
+    (void)addr;
+    (void)len;
+    (void)use_zva;
+#endif
+}
+
 static inline void fw_be_wmb(void) {
 #if defined(__aarch64__) || defined(__arm__)
     __asm__ volatile("dmb ishst" ::: "memory");
@@ -383,6 +431,56 @@ static inline int fw_be_vg_get_surface_wh(uint32_t *out_w, uint32_t *out_h) {
     *out_w = 1024u;
     *out_h = 682u;
     return 1;
+#endif
+}
+
+/* Synchronous OpenVG bottom-left wrappers using caller-cached surface height `sh`
+ * (eliminates per-primitive fw_vg_get_surface_info IPC round-trips; exact match to
+ * stock 0x402F1464 / 0x402F14CC / 0x402F17A0 Y-flip math). */
+static inline void fw_be_vg_set_scissor_tl_with_sh(uint32_t sh, const int16_t *rect_xyxy) {
+#if FW_BE_BARE_METAL
+    if (rect_xyxy) {
+        int32_t ish = (int32_t)sh;
+        int16_t bl[4] = {
+            rect_xyxy[0],
+            (int16_t)(ish - (int32_t)rect_xyxy[3]),
+            rect_xyxy[2],
+            (int16_t)(ish - (int32_t)rect_xyxy[1]),
+        };
+        fw_vg_set_scissor_bl(bl);
+    } else {
+        fw_vg_set_scissor_bl(NULL);
+    }
+#else
+    (void)sh; (void)rect_xyxy;
+#endif
+}
+
+static inline void fw_be_vg_fill_rect_tl_with_sh(
+    uint32_t sh, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color_rgba, int32_t radius) {
+#if FW_BE_BARE_METAL
+    fw_vg_fill_req_t req;
+    req.x          = x;
+    req.y          = (int32_t)sh - (y + h);
+    req.w          = w;
+    req.h          = h;
+    req.color_rgba = color_rgba;
+    req.radius     = radius;
+    req.blend_a    = 0u;
+    req.blend_b    = 0u;
+    fw_vg_fill_rect_bl(&req);
+#else
+    (void)sh; (void)x; (void)y; (void)w; (void)h; (void)color_rgba; (void)radius;
+#endif
+}
+
+static inline void fw_be_vg_stroke_rect_tl_with_sh(
+    uint32_t sh, int32_t x, int32_t y, int32_t w, int32_t h,
+    uint32_t color_rgba, int32_t stroke_w, int32_t radius) {
+#if FW_BE_BARE_METAL
+    fw_vg_stroke_rect_bl(x, (int32_t)sh - (y + h), w, h, color_rgba, stroke_w, radius);
+#else
+    (void)sh; (void)x; (void)y; (void)w; (void)h; (void)color_rgba; (void)stroke_w; (void)radius;
 #endif
 }
 

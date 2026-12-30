@@ -276,6 +276,41 @@ static void test_vg_batch_and_executor(void) {
     assert(z52_vg_execute_batch(buf, 16u, NULL, &ops, &res) == Z52_VG_ERR_BAD_BATCH);
     buf[0] ^= 0xFFu;
     assert(z52_vg_execute_batch(buf, used, NULL, &ops, &res) == Z52_VG_ERR_BAD_BATCH);
+
+    /* 1f. CPU-side effective scissor bounding-box culling (including STROKE_RECT half-width padding) */
+    {
+        uint8_t cbuf[1024] __attribute__((aligned(8)));
+        z52_vg_rect_t cvp = { 100, 100, 300, 200 };
+        assert(z52_vg_builder_begin(&b, cbuf, sizeof(cbuf), 3u, 1u, 1u, &cvp) == Z52_VG_OK);
+        /* Culled: completely left/right/above/below eff */
+        assert(z52_vg_builder_fill_rect(&b, 50, 120, 50, 20, 0u, 0xFFFFFFFFu) == Z52_VG_OK);   /* x1=100 == eff.x0 -> culled */
+        assert(z52_vg_builder_fill_rect(&b, 300, 120, 40, 20, 0u, 0xFFFFFFFFu) == Z52_VG_OK);  /* x0=300 == eff.x1 -> culled */
+        assert(z52_vg_builder_tick(&b, 150, 200, 2, 10, 0xFFFFFFFFu) == Z52_VG_OK);            /* y0=200 == eff.y1 -> culled */
+        assert(z52_vg_builder_arrow(&b, 150, 80, 10, 20, Z52_VG_ARROW_RIGHT, 0xFFFFFFFFu) == Z52_VG_OK); /* y1=100 == eff.y0 -> culled */
+        /* STROKE_RECT with stroke_w=4 -> pad=(4+1)/2=2:
+         *   x=78, w=20 => x1=98, x1+pad=100 == eff.x0 -> culled
+         *   x=79, w=20 => x1=99, x1+pad=101 >  eff.x0 -> NOT culled (stroke overlaps scissor!) */
+        assert(z52_vg_builder_stroke_rect(&b, 78, 120, 20, 20, 0u, 4u, 0xFF0000FFu) == Z52_VG_OK);
+        assert(z52_vg_builder_stroke_rect(&b, 79, 120, 20, 20, 0u, 4u, 0x00FF00FFu) == Z52_VG_OK);
+        /* Partially overlapping FILL_RECT -> NOT culled */
+        assert(z52_vg_builder_fill_rect(&b, 290, 190, 30, 30, 0u, 0x0000FFFFu) == Z52_VG_OK);
+        assert(z52_vg_builder_finish(&b, &used, &needed) == Z52_VG_OK);
+
+        init_mock_vg(&vg, &ops);
+        assert(z52_vg_execute_batch(cbuf, used, NULL, &ops, &res) == Z52_VG_OK);
+        assert(res.error == Z52_VG_OK && res.cmds_executed == 2u && vg.call_cnt == 2u && vg.finish_cnt == 1u);
+        assert(vg.calls[0].kind == 2u && vg.calls[0].x == 79 && vg.calls[0].color == 0x00FF00FFu);
+        assert(vg.calls[1].kind == 1u && vg.calls[1].x == 290 && vg.calls[1].color == 0x0000FFFFu);
+
+        /* All commands culled -> 0 backend draw calls, 0 finish calls, scissor still cleanly restored */
+        assert(z52_vg_builder_begin(&b, cbuf, sizeof(cbuf), 4u, 1u, 1u, &cvp) == Z52_VG_OK);
+        assert(z52_vg_builder_fill_rect(&b, 0, 0, 50, 50, 0u, 0xFFFFFFFFu) == Z52_VG_OK);
+        assert(z52_vg_builder_stroke_rect(&b, 305, 120, 20, 20, 0u, 4u, 0xFFFFFFFFu) == Z52_VG_OK);
+        assert(z52_vg_builder_finish(&b, &used, &needed) == Z52_VG_OK);
+        init_mock_vg(&vg, &ops);
+        assert(z52_vg_execute_batch(cbuf, used, NULL, &ops, &res) == Z52_VG_OK);
+        assert(res.cmds_executed == 0u && vg.call_cnt == 0u && vg.finish_cnt == 0u && res.scissor_restored == 1u);
+    }
 }
 
 /* ============================================================================
@@ -766,6 +801,18 @@ int main(void) {
             # Zero libc / libm / UI reverse dependencies in drivers
             for sym in undef_map["z52_vg.c"]:
                 self.assertTrue(sym.startswith("fw_vg_"), f"Unexpected undef in z52_vg.c: {sym}")
+            # Default backend uses single-query cached surface height + bottom-left IPC wrappers
+            vg_syms = set(undef_map["z52_vg.c"])
+            self.assertEqual(
+                vg_syms,
+                {
+                    "fw_vg_get_surface_info",
+                    "fw_vg_set_scissor_bl",
+                    "fw_vg_fill_rect_bl",
+                    "fw_vg_stroke_rect_bl",
+                    "fw_vg_finish",
+                },
+            )
             for sym in undef_map["z52_gui_object.c"]:
                 self.assertTrue(
                     sym.startswith("fw_gui_container_") or sym.startswith("z52_vg_"),

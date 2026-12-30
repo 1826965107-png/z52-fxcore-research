@@ -154,9 +154,14 @@ _Static_assert(sizeof(fw_vg_fill_req_t) == 32u, "fw_vg_fill_req_t must be 32 byt
 /* fw_vg_get_surface_info(2, &val64) writes 8-byte ((h << 16) | w) via str x9, [x8]! */
 extern void     fw_vg_get_surface_info(uint32_t kind, uint64_t *out);
 extern void     fw_vg_finish(void);
+extern void     fw_vg_set_scissor_bl(const int16_t *rect_xyxy);
 extern void     fw_vg_set_scissor_tl(const int16_t *rect_xyxy);
 extern void     fw_vg_fill_rect_tl(const fw_vg_fill_req_t *req);
+extern void     fw_vg_fill_rect_bl(const fw_vg_fill_req_t *req);
 extern void     fw_vg_stroke_rect_tl(
+    int32_t x, int32_t y, int32_t w, int32_t h,
+    uint32_t color_rgba, int32_t stroke_w, int32_t radius);
+extern void     fw_vg_stroke_rect_bl(
     int32_t x, int32_t y, int32_t w, int32_t h,
     uint32_t color_rgba, int32_t stroke_w, int32_t radius);
 extern void     fw_vg_clear_rect_tl(const fw_vg_fill_req_t *req);

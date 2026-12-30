@@ -8,10 +8,31 @@
 
 | 项 | 值 |
 | --- | --- |
-| 日期 / 分支 | 2026-12-30 · `main` · **冷启首次 LiveView 半按对焦丢帧根因修复与公共层收口（双档常驻零漂移）** |
+| 日期 / 分支 | 2026-12-30 · `main` · **P0/P1 Cortex-A53 性能与缓存优化 + 柔光方案 B 各向同性预览/成片匹配（双档常驻零漂移）** |
 | 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：**双档常驻逐字节零漂移、免重刷 `.bi`**——`release` 维持 **`loader_id = 0x53f14b68`**（80 / 128 逻辑槽，167+9 点，cave `36,660 / 180,224 B`，`pre_backfill_sha256 = 4557f26d76fb...`，`eg_sha256 = e608d216d828...`）；`debug` 维持 **`loader_id = 0x751f5a4a`**（86 / 128 槽，179+9 点，cave `37,252 / 180,224 B`，`pre_backfill_sha256 = ace3f6c5e3ee...`，`eg_sha256 = c48375de2dae...`）。机身若尚未刷入本版 `loader_id`，须先按 [P-LDR-05](PITFALLS.md#p-ldr-05-已加载-debug-补丁时直接机内刷机卡死在-2030) 进入纯原厂态重刷匹配 `eg2270_loader.bi` 并同步替换 `WL.PATCH`（`WL.SKIP` 不可撤销常驻刷写，回退须重刷旧版或原厂包） |
-| 动态补丁 (`debug full`) | `debug full`（13 动态模块，含 `ptp_debug`, `observer`）：`761,256 B`（`code = 761,192 B, data = 0 B, bss = 0 B`，`crc32 = 0xbc1d68d3`，`primary = 52,992 B, ext = 114,688 B, patch_ext = 173,824 / 294,912 B` + 1,520 KiB 共享暂存池），11 周期任务、11 菜单、153 挂点（`release full` 同样零常驻漂移） |
-| 验证 | **宿主**：`selftest.py` 全 34 模块 259 用例全绿（新增 `test_no_blocking_asset_sd_io_in_liveview_ticks` 硬禁 LiveView `z52_*_tick()` 阻塞 SD I/O，Pure-RO `data=0 B, bss=0 B`，`check_docs` 25 文件 0 问题）。**QEMU**：本轮未重跑。**实机**：Nikon Z5 II C1.20（`debug` `0x751f5a4a`）经离线 `WL.OBS` 抓帧实证消除 `0x41013668` `233.9 ms` 卡死及冷启半按 `30→60 fps` 精确 `83.4 ms`（丢 4 帧）掉帧；最终版（`0xbc1d68d3`）拔 USB 冷启半按对焦、HUD 图标切换、资产管理菜单与 USB PTP 调试均实机核验通过。 |
+| 动态补丁 (`debug full` / `release full`) | `debug full`（13 动态模块，含 `ptp_debug`, `observer`）：`732,120 B`（较优化前仍缩减 `29,136 B`，`code = 732,056 B / 770,048 B, data = 0 B, bss = 0 B`，`crc32 = 0xda08200f`，`primary = 52,992 B, ext = 114,688 B, patch_ext = 186,112 / 294,912 B` + 1,520 KiB 共享暂存池），11 周期任务、11 菜单、153 挂点；`release full`：`659,128 B`（`code = 659,064 B, data = 0 B, bss = 0 B`，`crc32 = 0x511d7f3d`） |
+| 验证 | **宿主**：`selftest.py` 全 34 模块 262 用例全绿（`7 skipped` 因宿主 Python 未装 Unicorn；含方案 B 全 10 分辨率参数表、各向同性 `H==V` 对称性、`1024↔4096` 逐像素一致性、`1024↔6048` 物理边缘光晕匹配、反汇编验证 `fx_apply_mist_fast` 栈帧 `<= 384 B`、Pure-RO `data=0 B, bss=0 B`、双档常驻 Loader 零漂移与 `check_docs` 0 问题）。**QEMU**：前序 P0/P1 裸机 Cortex-A53 NEON 与无头 Z5 II 全系统已通过；方案 B 增量按用户指示免跑 QEMU 直接实机核验。**实机**：通过（Nikon Z5 II C1.20 `debug` `crc32 = 0xda08200f`，免重刷 `.bi`，实机核验通过）。 |
+
+### `photo_fx` 柔光方案 B：各向同性预览/成片匹配与 `patch_ext` 零栈压滑窗（双档常驻零漂移）
+
+- **全分辨率统一物理光晕（[photo_fx_kernel.c](../features/photo/photo_fx/photo_fx_kernel.c) / [photo_fx.h](../features/photo/photo_fx/photo_fx.h) / [photo_fx.c](../features/photo/photo_fx/photo_fx.c) / [feature.py](../features/photo/photo_fx/feature.py) / [test_photo_fx.py](../tests/test_photo_fx.py)）**：
+  - 新增纯整数自适应参数选择 `z52_photo_fx_select_mist_params()`，锁定目标有效扩散标准差 `σ_H = σ_V ≈ 0.592% W` 且强制 `h_passes == v_passes`（圆形对称光晕），统一覆盖 LCD `1024`（`cs=2, 4×4`）、EVF `1280`（`cs=3, 1×1`）、LV `1440/1620`（`cs=3, 2×2`）/`1920/2048`（`cs=3, 4×4`）、FX S `3024`（`cs=4, 2×2`）、DX L `3984`（`cs=4, 4×4`）、FX M `4528`（`cs=5, 1×1`）与 FX L `6048`（`cs=5, 2×2`），消除原 LCD `1024×682`（`cs=3`）与 24 MP/DX/M 成片之间相对光晕扩散半径及小高光稀释差异；
+  - 新增 `cell_shift == 2`（4×4）纯 8-bit NEON 下采样与 `vqtbl1q_u8` 16 像素水平插值内核，以及支持 `v_passes ∈ {1, 2, 3, 4}` 的 9 行环 NEON 二项垂直模糊（`[1,2,1]/4` 至 `[1,8,28,56,70,56,28,8,1]/256`）；删除旧 `z52_photo_fx_apply_y_plane_shift`，统一为 `z52_photo_fx_apply_y_plane_ex()`；
+  - 针对实机 `TFTDIR` 任务仅 4 KiB 栈的硬约束，在 `patch_ext` 预留 `photo_fx_scratch`（12 KiB = 6 KiB LV + 6 KiB Still，复用 `z52_photo_fx_state_t` 原 `_pad1` 为 `jpeg_busy` 原子锁隔离双路径，主区 RAM 零增长），将 `fx_apply_mist_fast` 栈帧从 `~2.8 KiB` 压降至 `384 B`。
+
+### P0/P1 Cortex-A53 性能与缓存优化（柔光颗粒 / 伪色 / OpenVG / 非驻留编译调优，双档常驻零漂移）
+
+- **非驻留代码 Cortex-A53 调度调优（[wl_patch.py](../z52patch/wl_patch.py) / [builder.py](../z52patch/builder.py)）**：
+  - 仅在非驻留 `WL.PATCH` 与静态功能编译路径追加 `-mcpu=cortex-a53 -fno-unroll-loops`（保持 `linker.py` 默认参数不动，双档常驻 Loader 零漂移），兼顾 Cortex-A53 顺序双发射指令调度并避免 LLVM 激进 4× 循环展开膨胀，`debug full` 与 `release full` 补丁体积分别反降 `~31 KiB` 与 `~27 KiB`。
+- **`photo_fx` 柔光与颗粒 NEON 全面升级（[photo_fx_kernel.c](../features/photo/photo_fx/photo_fx_kernel.c) / [test_photo_fx.py](../tests/test_photo_fx.py)）**：
+  - 颗粒核心改用逐比特等价的 `vuzp2q_s8 + vshrq_n_s8(..., 1) + vsqaddq_u8`（零 `sqxtun` 16 位拓宽），保留 8 像素 NEON 尾部与全部 5 组预览 CRC32 基线；纯颗粒模式改为行对共享 `clump` 与 `vzip1q_s8` 并将 `strip_rows` 放宽至 `(w <= 2048) ? 8 : 4`；
+  - 将高分取景（`cell_shift == 4`）与 24 MP JPEG（`cell_shift == 5`）升级为纯 8-bit NEON 柔光主循环（`shift==5` 直接 32 px 权重 `vrshrn_n_u16(..., 5)`），模式分支外提，下采样改为直接在 `hrow` 行缓冲内行主序累加（零中间拷贝），扩展 NEON 水平模糊与垂直插值至 `shift=4/5`；`shift==4/5`（`w>=2048`）下采样仅失效抽样行，将其余行 `dc ivac` 延后至写回前 4 行 L1D 热条带执行。
+- **伪色 LiveView 条带、零 RFO 与自动分段融合内核（[z52_lv_pipe.h](../runtime/drivers/z52_lv_pipe.h) / [z52_lv_pipe.c](../runtime/drivers/z52_lv_pipe.c) / [z52_mem.h](../runtime/core/z52_mem.h) / [fw_platform_backend.h](../firmware/z52_c120/fw_platform_backend.h) / [test_false_color.py](../tests/test_false_color.py)）**：
+  - NV12/NV16 条带扩至 8 行合并一次 `dsb sy`；新增 `DCZID_EL0` 门控的 `z52_mem_dcache_zva_or_inv_nodsb()`，仅对裁剪框内部完整 64 B 对齐 UV 缓存行发射 `dc zva` 消除 RFO 读带宽，未对齐首尾边沿严格维持 `dc civac` 零越界；
+  - `lv_prepare_fc_planar()` 复用 `z52_lv_pipe_cache_t` 既有头填充位（零 RAM 增量，维持 `1,600 B`）自动检测 `<= 6` 连续常色段灰度基底 LUT（自动命中 ARRI IRE，不破坏分层包含），分发至零溢出单遍 Y+UV 融合 NEON `vqtbx1q_u8` 内核；通用 LUT（SmallHD 12 段及任意 LUT）改用 1 KiB 栈 `cb_tmp` 两遍常驻寄存器查表，消除每 64 像素 8 次 `vld1q_u8_x4` 重载。
+- **OpenVG 2D 驱动裁剪剔除与直调底层封装（[z52_vg.c](../runtime/drivers/z52_vg.c) / [symbols.py](../firmware/z52_c120/symbols.py) / [fw_api.h](../firmware/z52_c120/fw_api.h) / [fw_platform_backend.h](../firmware/z52_c120/fw_platform_backend.h) / [test_ui_v4_graphics.py](../tests/test_ui_v4_graphics.py)）**：
+  - 经 C1.20 ROM ELF64 反汇编核实原厂底左坐标系同步封装 `fw_vg_set_scissor_bl`（`0x402F1354`）、`fw_vg_fill_rect_bl`（`0x402F1524`）、`fw_vg_stroke_rect_bl`（`0x402F1820`），默认后端按批缓存一次 `sh` 消除逐图元冗余 `fw_vg_get_surface_info` IPC；
+  - 在 `z52_vg_execute_batch` 入口前增加 CPU 侧有效裁剪框包围盒剔除（描边矩形按 `(stroke_w + 1) / 2` 外扩防误裁），保留原 `exec_arrow` 几何精度不降级。
 
 ### 冷启首次 LiveView 半按对焦丢帧根因修复与公共层收口（双档常驻零漂移）
 

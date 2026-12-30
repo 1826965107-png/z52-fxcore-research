@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
 
 from features.display.false_color.feature import FalseColorFeature
 from firmware.z52_c120.symbols import FW_FUNCS
-from tests.helpers import compile_and_run_host_c, prepare_target_gen_dir, write_mock_ram_slots
+from tests.helpers import assert_aarch64_pure_ro, compile_and_run_host_c, prepare_target_gen_dir, write_mock_ram_slots
 from z52patch.image import ROOT
 from z52patch.linker import compile_and_link
 from z52patch.menu_gen import allocate_menu_items
@@ -205,6 +207,179 @@ class TestFalseColorAArch64CompileAndLink(unittest.TestCase):
             ):
                 self.assertIn(sym, syms)
 
+    @unittest.skipUnless(
+        shutil.which("clang") and shutil.which("llvm-readelf-21") and shutil.which("llvm-objdump-21"),
+        "AArch64 clang/llvm-21 toolchain required",
+    )
+    def test_lv_pipe_pure_ro_and_banded_zva_opcodes(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            gen_dir = prepare_target_gen_dir(Path(td))
+            write_mock_ram_slots(gen_dir, {"gate": (0x0A165F0100, 0x640)})
+            obj_dir = gen_dir / "_objs"
+            assert_aarch64_pure_ro(
+                self,
+                [ROOT / "runtime" / "drivers" / "z52_lv_pipe.c"],
+                include_dirs=[
+                    ROOT / "firmware" / "z52_c120",
+                    ROOT / "runtime" / "core",
+                    ROOT / "runtime" / "services",
+                    ROOT / "runtime" / "drivers",
+                    gen_dir,
+                ],
+                extra_flags=["-mcpu=cortex-a53", "-fno-unroll-loops"],
+                out_dir=obj_dir,
+            )
+            dis = subprocess.check_output(["llvm-objdump-21", "-d", str(obj_dir / "z52_lv_pipe.o")], text=True)
+            self.assertIn("dczid_el0", dis.lower())
+            self.assertIn("dc\tzva", dis)
+            self.assertIn("dc\tcivac", dis)
+            self.assertIn("dc\tivac", dis)
+            self.assertIn("tbx", dis)
+            self.assertIn("tbl", dis)
+            # Banded kernel must never emit 4-register tbl/tbx stalls (only 1-register tbx)
+            b_start = dis.index("<lv_fc_banded_nv12_pair_neon>:")
+            b_end = dis.find("\n\n", b_start)
+            banded_dis = dis[b_start : (b_end if b_end != -1 else len(dis))]
+            self.assertIn("tbx\t", banded_dis)
+            self.assertNotIn("tbl\t", banded_dis)
+
+    @unittest.skipUnless(shutil.which("clang"), "AArch64 clang required")
+    def test_neon_false_color_exactness_and_unaligned_crop(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            gen_dir = prepare_target_gen_dir(Path(td))
+            from z52patch.settings_gen import collect_and_validate_settings, generate_settings_header
+            from z52patch.target import Z52_C120_PROFILE
+            generate_settings_header(
+                collect_and_validate_settings([FalseColorFeature()], target=Z52_C120_PROFILE),
+                gen_dir / "z52_settings_gen.h",
+            )
+            write_mock_ram_slots(gen_dir, {"gate": (0x0A165F0100, 0x640), "false_color": (0x0A165F0D00, 0x40)})
+            src = gen_dir / "fc_neon.c"
+            src.write_text(
+                '#include "z52_lv_pipe.c"\n'
+                '#include "false_color.c"\n'
+                'void run_fc(z52_lv_pipe_cache_t *c, const uint32_t *lut, uint32_t gen, '
+                'uint8_t *yc, uint8_t *uvc, uint32_t w, uint32_t h, uint32_t ys, uint32_t uvs, int nv12) {\n'
+                '    lv_prepare_fc_planar(c, lut, (uint64_t)(uintptr_t)lut, gen);\n'
+                '    lv_apply_false_color(yc, uvc, w, h, ys, uvs, nv12, c);\n'
+                '}\n'
+            )
+            unused = (
+                "z52_lv_pipe_apply_video_3dlut", "z52_gate_arm_from_menu",
+                "z52_feature_enabled", "fw_save_settings",
+                "z52_persist_set_field", "z52_persist_read_word",
+                "z52_persist_read_raw", "z52_persist_write_raw",
+            )
+            blob, syms, _ = compile_and_link(
+                src, 0x100000, 0x180000,
+                external_symbols=dict.fromkeys(unused, 0x800000),
+                include_dirs=[
+                    ROOT / "firmware/z52_c120", ROOT / "runtime/core", ROOT / "runtime/services",
+                    ROOT / "runtime/drivers", FC_DIR, gen_dir,
+                ],
+                extra_flags=["-mcpu=cortex-a53", "-fno-unroll-loops"],
+            )
+            self.assertIn("run_fc", syms)
+            self.assertIn("k_z52_fc_lut_arri", syms)
+            self.assertIn("k_z52_fc_lut_smallhd", syms)
+
+        try:
+            import unicorn as uc
+            from unicorn import arm64_const as arm
+        except ImportError:
+            self.skipTest("Unicorn required to execute NEON false color (compile+link verified)")
+
+        text = FC_C_PATH.read_text(encoding="utf-8")
+        arri_lut = _parse_c_u32_array(text, "k_z52_fc_lut_arri")
+        smallhd_lut = _parse_c_u32_array(text, "k_z52_fc_lut_smallhd")
+        arb_lut = [
+            ((i ^ 0x55) & 0xFF) | (((i ^ 0x55) & 0xFF) << 8) | (((i * 3) & 0xFF) << 16) | (((255 - i) & 0xFF) << 24)
+            for i in range(256)
+        ]
+
+        def ref_apply(y_buf: bytearray, uv_buf: bytearray, cx0: int, w: int, h: int, ys: int, uvs: int, nv12: int, lut: list[int]) -> None:
+            if nv12:
+                for y in range(0, h - 1, 2):
+                    for x in range(0, w - 1, 2):
+                        y00 = y_buf[(y + 1) * ys + cx0 + x]
+                        y01 = y_buf[(y + 1) * ys + cx0 + x + 1]
+                        y10 = y_buf[(y + 2) * ys + cx0 + x]
+                        y11 = y_buf[(y + 2) * ys + cx0 + x + 1]
+                        y_buf[(y + 1) * ys + cx0 + x] = lut[y00] & 0xFF
+                        y_buf[(y + 1) * ys + cx0 + x + 1] = lut[y01] & 0xFF
+                        y_buf[(y + 2) * ys + cx0 + x] = lut[y10] & 0xFF
+                        y_buf[(y + 2) * ys + cx0 + x + 1] = lut[y11] & 0xFF
+                        uv_buf[((y >> 1) + 1) * uvs + cx0 + x] = (lut[y00] >> 16) & 0xFF
+                        uv_buf[((y >> 1) + 1) * uvs + cx0 + x + 1] = (lut[y00] >> 24) & 0xFF
+            else:
+                for y in range(h):
+                    for x in range(0, w - 1, 2):
+                        y0 = y_buf[(y + 1) * ys + cx0 + x]
+                        y1 = y_buf[(y + 1) * ys + cx0 + x + 1]
+                        y_buf[(y + 1) * ys + cx0 + x] = lut[y0] & 0xFF
+                        y_buf[(y + 1) * ys + cx0 + x + 1] = lut[y1] & 0xFF
+                        uv_buf[(y + 1) * uvs + cx0 + x] = (lut[y0] >> 16) & 0xFF
+                        uv_buf[(y + 1) * uvs + cx0 + x + 1] = (lut[y0] >> 24) & 0xFF
+
+        cpu = uc.Uc(uc.UC_ARCH_ARM64, uc.UC_MODE_ARM)
+        cpu.mem_map(0x100000, 0x400000)
+        cpu.mem_write(0x100000, blob)
+        insn_cnt = [0]
+        cpu.hook_add(uc.UC_HOOK_CODE, lambda _u, _a, _s, _d: insn_cnt.__setitem__(0, insn_cnt[0] + 1))
+
+        cache_va = 0x200000
+        arb_va = 0x201000
+        y_va = 0x220000
+        uv_va = 0x280000
+        cpu.mem_write(cache_va, bytes(1600))
+        cpu.mem_write(arb_va, b"".join(w.to_bytes(4, "little") for w in arb_lut))
+
+        lut_cases = (
+            ("arri", syms["k_z52_fc_lut_arri"], arri_lut, 1, 6),
+            ("smallhd", syms["k_z52_fc_lut_smallhd"], smallhd_lut, 0, 0),
+            ("arb", arb_va, arb_lut, 0, 0),
+        )
+        geoms = (
+            (130, 22, 6, 256, 256, 1),   # unaligned crop head & tail, NV12
+            (32, 10, 14, 128, 128, 1),   # single 64B cache line crop, NV12
+            (198, 19, 6, 256, 256, 0),   # unaligned crop, odd height, NV16
+            (512, 32, 0, 512, 512, 1),   # instruction budget comparison (ARRI vs SmallHD)
+        )
+        gen = 1
+        perf_counts: dict[str, int] = {}
+        for name, lut_va, lut_vals, exp_banded, exp_nb in lut_cases:
+            for w, h, cx0, ys, uvs, nv12 in geoms:
+                with self.subTest(lut=name, w=w, h=h, cx0=cx0, nv12=nv12):
+                    uv_h = (h >> 1) if nv12 else h
+                    y_init = bytearray((k * 13 + gen * 29) & 0xFF for k in range(ys * (h + 2)))
+                    uv_init = bytearray(0xA5 ^ (k & 0xFF) for k in range(uvs * (uv_h + 2)))
+                    y_exp = bytearray(y_init)
+                    uv_exp = bytearray(uv_init)
+                    ref_apply(y_exp, uv_exp, cx0, w, h, ys, uvs, nv12, lut_vals)
+
+                    cpu.mem_write(y_va, bytes(y_init))
+                    cpu.mem_write(uv_va, bytes(uv_init))
+                    sp = 0x4FFF00
+                    cpu.reg_write(arm.UC_ARM64_REG_SP, sp)
+                    cpu.mem_write(sp + 0, uvs.to_bytes(8, "little"))
+                    cpu.mem_write(sp + 8, nv12.to_bytes(8, "little"))
+                    args = (cache_va, lut_va, gen, y_va + ys + cx0, uv_va + uvs + cx0, w, h, ys)
+                    for idx_r, val in enumerate(args):
+                        cpu.reg_write(arm.UC_ARM64_REG_X0 + idx_r, val)
+                    cpu.reg_write(arm.UC_ARM64_REG_LR, 0x180000)
+                    insn_cnt[0] = 0
+                    cpu.emu_start(syms["run_fc"], 0x180000, count=2_000_000)
+                    self.assertEqual(cpu.reg_read(arm.UC_ARM64_REG_PC), 0x180000)
+                    hdr = cpu.mem_read(cache_va + 0x1C, 2)
+                    self.assertEqual((hdr[0], hdr[1]), (exp_banded, exp_nb))
+                    self.assertEqual(bytes(cpu.mem_read(y_va, len(y_exp))), bytes(y_exp))
+                    self.assertEqual(bytes(cpu.mem_read(uv_va, len(uv_exp))), bytes(uv_exp))
+                    if (w, h, cx0, nv12) == (512, 32, 0, 1):
+                        perf_counts[name] = insn_cnt[0]
+                gen += 1
+        self.assertLess(perf_counts["arri"], 60_000)
+        self.assertLess(perf_counts["smallhd"], 40_000)
+
 
 class TestFalseColorRetainedPipelineHost(unittest.TestCase):
     def test_retained_frame_delay_protects_incoming_and_active_disp(self) -> None:
@@ -394,6 +569,31 @@ int main(void) {
     z52_lv_pipe_submit_after(regs17);
     assert(z52_lv_pipe_cache()->busy == 0u);
     assert(z52_lv_pipe_cache()->fc_delayed == 2u);
+
+    /* Verify lv_prepare_fc_planar auto-detection for ARRI (6 bands), SmallHD (12 bands -> fallback),
+     * arbitrary LUT (fallback), and 0-band grayscale identity LUT. */
+    {
+        static uint32_t arri_like[256], gray_lut[256];
+        for (uint32_t i = 0u; i < 256u; i++) {
+            gray_lut[i] = i | (i << 8) | (128u << 16) | (128u << 24);
+            if (i <= 6u) arri_like[i] = 0xB0D33F3Fu;
+            else if (i <= 10u) arri_like[i] = 0x54E23E3Eu;
+            else if (i >= 98u && i <= 107u) arri_like[i] = 0x314D8D8Du;
+            else if (i >= 133u && i <= 143u) arri_like[i] = 0xBB8DA2A2u;
+            else if (i >= 248u && i <= 252u) arri_like[i] = 0x9D0AD2D2u;
+            else if (i >= 253u) arri_like[i] = 0xEE5B5656u;
+            else arri_like[i] = gray_lut[i];
+        }
+        z52_lv_pipe_cache_t *c = z52_lv_pipe_cache();
+        lv_prepare_fc_planar(c, arri_like, (uint64_t)(uintptr_t)arri_like, 100u);
+        assert(c->fc_fast_banded == 1u && c->fc_band_count == 6u);
+        assert(c->fc_bands[0].lo == 0u && c->fc_bands[0].hi == 6u);
+        assert(c->fc_bands[5].lo == 253u && c->fc_bands[5].hi == 255u);
+        lv_prepare_fc_planar(c, gray_lut, (uint64_t)(uintptr_t)gray_lut, 101u);
+        assert(c->fc_fast_banded == 1u && c->fc_band_count == 0u);
+        lv_prepare_fc_planar(c, fc_lut, (uint64_t)(uintptr_t)fc_lut, 102u);
+        assert(c->fc_fast_banded == 0u && c->fc_band_count == 0u);
+    }
 
     puts("FC_RETAINED_OK");
     /* Verify 17^3 Video 3D LUT (lv->log_lut_va) grades retained NV12 frame when FC is OFF. */

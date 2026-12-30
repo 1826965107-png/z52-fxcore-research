@@ -3,7 +3,8 @@
  *
  * Pure read-only code module (ZERO writable .data/.bss, ZERO heap, ZERO libc).
  * Strictly executes via target's verified synchronous GRAPHIC-task IPC wrappers
- * (fw_vg_set_scissor_tl / fw_vg_fill_rect_tl / fw_vg_stroke_rect_tl / fw_vg_finish).
+ * (fw_vg_set_scissor_bl / fw_vg_fill_rect_bl / fw_vg_stroke_rect_bl / fw_vg_finish
+ * using single-query cached surface height, eliminating per-primitive surface queries).
  */
 #include "z52_vg.h"
 #include "z52_mem.h"
@@ -189,53 +190,37 @@ int z52_vg_builder_finish(z52_vg_builder_t *b, uint32_t *out_used_bytes, uint32_
 /* ---- Default C1.20 Synchronous GRAPHIC IPC Backend ---- */
 
 static int fw_default_get_surface_wh(void *ctx, uint32_t *out_w, uint32_t *out_h) {
-    (void)ctx;
-    return fw_be_vg_get_surface_wh(out_w, out_h) ? Z52_VG_OK : Z52_VG_ERR_SURFACE;
+    if (!fw_be_vg_get_surface_wh(out_w, out_h)) {
+        return Z52_VG_ERR_SURFACE;
+    }
+    if (ctx) {
+        *(uint32_t *)ctx = *out_h;
+    }
+    return Z52_VG_OK;
 }
 
 static int fw_default_set_scissor(void *ctx, const z52_vg_rect_t *rect) {
-    (void)ctx;
-#if FW_BE_BARE_METAL
+    uint32_t sh = ctx ? *(const uint32_t *)ctx : 0u;
     if (rect) {
         int16_t xyxy[4] = { rect->x0, rect->y0, rect->x1, rect->y1 };
-        fw_vg_set_scissor_tl(xyxy);
+        fw_be_vg_set_scissor_tl_with_sh(sh, xyxy);
     } else {
-        fw_vg_set_scissor_tl(NULL);
+        fw_be_vg_set_scissor_tl_with_sh(sh, NULL);
     }
-#else
-    (void)rect;
-#endif
     return Z52_VG_OK;
 }
 
 static int fw_default_fill_rect(
     void *ctx, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color_rgba, int32_t radius) {
-    (void)ctx;
-#if FW_BE_BARE_METAL
-    fw_vg_fill_req_t req;
-    req.x          = x;
-    req.y          = y;
-    req.w          = w;
-    req.h          = h;
-    req.color_rgba = color_rgba;
-    req.radius     = radius;
-    req.blend_a    = 0u;
-    req.blend_b    = 0u;
-    fw_vg_fill_rect_tl(&req);
-#else
-    (void)x; (void)y; (void)w; (void)h; (void)color_rgba; (void)radius;
-#endif
+    uint32_t sh = ctx ? *(const uint32_t *)ctx : 0u;
+    fw_be_vg_fill_rect_tl_with_sh(sh, x, y, w, h, color_rgba, radius);
     return Z52_VG_OK;
 }
 
 static int fw_default_stroke_rect(
     void *ctx, int32_t x, int32_t y, int32_t w, int32_t h, uint32_t color_rgba, int32_t stroke_w, int32_t radius) {
-    (void)ctx;
-#if FW_BE_BARE_METAL
-    fw_vg_stroke_rect_tl(x, y, w, h, color_rgba, stroke_w, radius);
-#else
-    (void)x; (void)y; (void)w; (void)h; (void)color_rgba; (void)stroke_w; (void)radius;
-#endif
+    uint32_t sh = ctx ? *(const uint32_t *)ctx : 0u;
+    fw_be_vg_stroke_rect_tl_with_sh(sh, x, y, w, h, color_rgba, stroke_w, radius);
     return Z52_VG_OK;
 }
 
@@ -322,7 +307,16 @@ int z52_vg_execute_batch(
     z52_vg_exec_result_t res;
     z52_mem_zero(&res, sizeof(res));
 
-    const z52_vg_ops_t *be = ops ? ops : &k_default_vg_ops;
+    uint32_t default_sh = 0u;
+    z52_vg_ops_t local_ops;
+    const z52_vg_ops_t *be;
+    if (ops) {
+        be = ops;
+    } else {
+        local_ops     = k_default_vg_ops;
+        local_ops.ctx = &default_sh;
+        be            = &local_ops;
+    }
     if (!be->get_surface_wh || !be->set_scissor || !be->fill_rect || !be->stroke_rect) {
         res.error = Z52_VG_ERR_ARG;
         if (out_res) *out_res = res;
@@ -383,9 +377,25 @@ int z52_vg_execute_batch(
     const z52_vg_cmd_t *cmds = (const z52_vg_cmd_t *)((const uint8_t *)batch_buf + sizeof(z52_vg_batch_hdr_t));
     for (uint32_t i = 0u; i < hdr->cmd_count; i++) {
         const z52_vg_cmd_t *c = &cmds[i];
-        if (c->w <= 0 || c->h <= 0) {
+        if (c->w <= 0 || c->h <= 0 ||
+            c->kind < Z52_VG_CMD_FILL_RECT || c->kind > Z52_VG_CMD_ARROW) {
             res.error = Z52_VG_ERR_BAD_CMD;
             break;
+        }
+        /* CPU-side effective scissor bounding-box culling before issuing backend IPC.
+         * Expand STROKE_RECT by half stroke width (rounded up) so edge strokes are never mis-culled. */
+        int32_t pad = 0;
+        if (c->kind == Z52_VG_CMD_STROKE_RECT) {
+            int32_t sw_px = (c->stroke_w > 0u) ? (int32_t)c->stroke_w : 1;
+            pad = (sw_px + 1) / 2;
+        }
+        int32_t cx0 = (int32_t)c->x - pad;
+        int32_t cy0 = (int32_t)c->y - pad;
+        int32_t cx1 = (int32_t)c->x + (int32_t)c->w + pad;
+        int32_t cy1 = (int32_t)c->y + (int32_t)c->h + pad;
+        if (cx1 <= (int32_t)eff.x0 || cx0 >= (int32_t)eff.x1 ||
+            cy1 <= (int32_t)eff.y0 || cy0 >= (int32_t)eff.y1) {
+            continue;
         }
         /* Clamp rounded-corner radius to min(w, h) / 2 to satisfy platform rounded-rect invariant (w - 2*r >= 0) */
         int32_t max_r = ((c->w < c->h) ? (int32_t)c->w : (int32_t)c->h) / 2;

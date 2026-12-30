@@ -536,6 +536,8 @@ def build_wl_patch(
             cmd = [
                 compiler,
                 "--target=aarch64-none-elf",
+                "-mcpu=cortex-a53",
+                "-fno-unroll-loops",
                 "-O2",
                 "-mcmodel=large",
                 "-ffreestanding",
