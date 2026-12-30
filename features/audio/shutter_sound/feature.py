@@ -36,7 +36,8 @@ class ShutterSoundFeature(Feature):
     tick_fn = "z52_shutter_sound_tick"
     uses_asset_svc = True
     staging_owners = ("SHUTTER",)
-    ram_bytes = 98304  # z52_shutter_sound_ram_t (96 KiB: up to 500 ms PCM + 13-slot WAV metadata)
+    ram_bytes = 196608  # z52_shutter_sound_ram_t (192 KiB: up to 1.0 s PCM + silent rear-curtain PCM + 13-slot metadata)
+    ram_arena = "patch_ext"
 
     def settings(self) -> tuple[SettingSpec, ...]:
         return (
@@ -70,6 +71,26 @@ class ShutterSoundFeature(Feature):
                 default=b"",
                 max_len=64,
             ),
+            SettingSpec(
+                key_id=0x0404,
+                key="shutter_sound.mech_sound",
+                c_name="shutter_mech_sound",
+                value_type="u8",
+                storage="card",
+                default=0,
+                min_val=0,
+                max_val=1,
+            ),
+            SettingSpec(
+                key_id=0x0405,
+                key="shutter_sound.volume",
+                c_name="shutter_sound_vol",
+                value_type="u8",
+                storage="card",
+                default=1,
+                min_val=0,
+                max_val=2,
+            ),
         )
 
     # Menu metadata constants (item ID 12183, English & Chinese labels)
@@ -92,6 +113,31 @@ class ShutterSoundFeature(Feature):
                             sub_page="shutter_sound_select",
                         ),
                         PanelRowSpec(
+                            id="volume",
+                            label=Text("音量", "Volume"),
+                            values=(
+                                Text("低", "Low"),
+                                Text("中", "Med"),
+                                Text("高", "High"),
+                            ),
+                            get_fn="z52_shutter_sound_vol_get",
+                            set_fn="z52_shutter_sound_vol_set",
+                            kind="stepper",
+                            setting_key="shutter_sound.volume",
+                        ),
+                        PanelRowSpec(
+                            id="mech_sound",
+                            label=Text("机械快门发声", "Mech Shutter Sound"),
+                            values=(
+                                Text("关闭", "OFF"),
+                                Text("开启", "ON"),
+                            ),
+                            get_fn="z52_shutter_sound_mech_get",
+                            set_fn="z52_shutter_sound_mech_set",
+                            kind="toggle",
+                            setting_key="shutter_sound.mech_sound",
+                        ),
+                        PanelRowSpec(
                             id="manage",
                             label=Text("管理音效", "Manage Sound"),
                             kind="subpage",
@@ -109,14 +155,14 @@ class ShutterSoundFeature(Feature):
                             options=(
                                 Text("关闭", "OFF"),
                                 Text("Leica M", "Leica M"),
-                                Text("机械单反", "Mech DSLR"),
+                                Text("Mech DSLR", "Mech DSLR"),
                                 Text("Film Click", "Film Click"),
                                 *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(4, 17)),
                             ),
                             short_options=(
                                 Text("关", "OFF"),
                                 Text("Leica", "Leica"),
-                                Text("单反", "DSLR"),
+                                Text("DSLR", "DSLR"),
                                 Text("Film", "Film"),
                                 *(Text(f"S{i:02d}", f"S{i:02d}") for i in range(4, 17)),
                             ),

@@ -34,6 +34,7 @@
 | 6K 或 3:2 下快速关开机后释放模式栏不弹 | [P-PWR-02](#p-pwr-02-快速关开机后释放模式栏不弹) |
 | 关机数秒再开，视频预设回退 | [P-PWR-03](#p-pwr-03-关机后视频预设回退) |
 | 电子快门无声 | [P-AUD-01](#p-aud-01-电子快门无声) |
+| 自定义快门音破音/蜂鸣，或慢门播放不完整被截断 | [P-AUD-02](#p-aud-02-自定义快门音破音与慢门后帘截断) |
 | 选过 LUT/快门音后 N-RAW 录制中断、H.265 预览花屏 | [P-PER-01](#p-per-01-持久化字写入-u32-视频设置项) |
 | QEMU 中 N-RAW 报未建模写入、Log 不生效、QMP/GDB 卡住 | [P-QEMU-01](#p-qemu-01-qemu-仿真与调试限制) |
 | 三核 Watchpoint 不同步或原厂任务不触发 | [P-DBG-01](#p-dbg-01-expeed-7-三核-watchpoint-不同步且原厂任务不触发) |
@@ -214,7 +215,13 @@
 ### P-AUD-01 电子快门无声
 
 - **根因**：1）`0x220A`（`0x0A03EB4EF0`）默认 0、`0x02001BBA`（`0x0A03EA8E90`）须为 0 才能命中 `sound_id 6`（槽 7）；快门音量 `0x0A03A586A4` 随蜂鸣音归零；槽 8/9 为蜂鸣音缓冲不可覆写；2）当实况录音使 `AUDIOAPL`（`0x0A02E68938`）处于状态 `0 / 4 / 5` 时，原厂音频管理器 `0x40E31188`（掩码 `0x31`）拒绝播电子快门声并回调错误事件 `0x04102004`；而 `CaptureShutterSound` 回调 `0x40F6FFA0` 只处理 `0x04102005`（播完），导致 `0x0A03D200D8` 永久卡在 `1`，下一次快门触发时 `SHTSND`（TID 163）在 `0x40F6FA98` 无限死等 `CapSsEf`，关掉实况也无法恢复快门声直到冷重启。
-- **修法**：在 `Z52_RAM_SHUTTER_SOUND_VA`（96 KiB 槽）开 64 B 对齐 WB 缓冲 `custom_pcm[96000]`（`dc cvac`），仅重定向动态槽 `0..7`（`0x0A03A587B0`）；[z52_cam_state.h](../runtime/services/z52_cam_state.h) 提供只读 `z52_cam_is_audio_busy()`，[shutter_sound.c](../features/audio/shutter_sound/shutter_sound.c) 在静音或 `audio_busy` 期间立即将 `0x220A` 置 `0` 且不覆写音量/不提前锁存，待音频回空闲 `1` 自动恢复；[live_photo.c](../features/photo/live_photo/live_photo.c) 在 `z52_audio_rec_start()` 前先置 `FW_SHUTTER_VOL_VA = 0`（使原厂 `0x40E2E148` 短路返回 `0x04102005`）并在 `lp_stop_audio_wait()` 完成后再还原音量，同步移除无效的「快门静音」菜单行。
+- **修法**：在 `Z52_RAM_SHUTTER_SOUND_VA`（`patch_ext` 192 KiB 槽）开 64 B 对齐 WB 缓冲 `custom_pcm[192000]`（`dc cvac`），仅重定向动态槽 `0..7`（`0x0A03A587B0`）；[z52_cam_state.h](../runtime/services/z52_cam_state.h) 提供只读 `z52_cam_is_audio_busy()`，[shutter_sound.c](../features/audio/shutter_sound/shutter_sound.c) 在静音或 `audio_busy` 期间立即将 `0x220A` 置 `0` 且不覆写音量/不提前锁存，待音频回空闲 `1` 自动恢复；[live_photo.c](../features/photo/live_photo/live_photo.c) 在 `z52_audio_rec_start()` 前先置 `FW_SHUTTER_VOL_VA = 0`（使原厂 `0x40E2E148` 短路返回 `0x04102005`）并在 `lp_stop_audio_wait()` 完成后再还原音量，同步移除无效的「快门静音」菜单行。
+
+### P-AUD-02 自定义快门音破音与慢门后帘截断
+
+- **现象**：1）人声等高响度自制 WAV 即使低通到 3 kHz 仍刺耳破音/蜂鸣；2）约 `0.9 s` 的长快门音在慢快门模式下经常播放到一半被截断，仅偶尔播完。
+- **根因**：1）WM8962 快门音量 `1..5` 映射到扬声器高增益脚本 `8..12`，此前 WAV 强制 98% 满幅归一化（人声 RMS 高达 `-6 ~ -8 dBFS`）叠加硬锁音量 `5` 将 Class-D 功放与微扬声器推入硬削波；2）慢快门模式下 `CaptureShutterSound`（`0x40F6F908`）从可写 `.data` 表 `table_F1F0[0]`（`0x0A02AEF1F0`，默认 `2`）加载后帘 `sound_id = 2`，当曝光结束且前帘长音频尚未播完时，后帘逻辑 `0x40F6FB50..0x40F6FB6C` 主动调用 `0x40E2E3CC`（AudioManager ABORT）强制中断前帘播放后再播槽 2，单靠将槽 2 改为静音缓冲无法阻止该次 ABORT。
+- **修法**：1）[z52_wav_io.c](../runtime/codecs/z52_wav_io.c) 引入纯定点 DSP v2（`Z52_ZSM_FLAG_DSP_V2`：~250 Hz HPF 首帧去直偏 + 6 dB 中间裕量 + Peak `-6 dBFS`/RMS `-16 dBFS` 双限与软拐点限幅 + 抗混叠下采样 + 淡入淡出），旧 `.ZSM` 加载自动 `-6 dB` 衰减，并提供 3 档 SD 音量 `{2, 4, 5}`；2）[shutter_sound.c](../features/audio/shutter_sound/shutter_sound.c) 在自定义快门音激活期间备份并清零 `SHUTTER_REAR_CURTAIN_TBL_VA`（`0x0A02AEF1F0`），使慢门后帘在 `0x40F6FB00..0x40F6FB1C` 直接跳过 ABORT 与后帘播放（槽 2 保留 `64 B` 静音纵深兜底），周期自愈并在切回原厂或拔卡失效时无损还原为 `2`。
 
 ## 设置持久化
 

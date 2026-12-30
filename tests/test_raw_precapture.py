@@ -949,12 +949,17 @@ class TestRawPrecaptureHostAndBuild(unittest.TestCase):
         self.assertEqual(feat.ram_align, 64)
         self.assertEqual(len(feat.hooks()), 26)
 
-        # Verify RamAllocator total for full + raw_precapture stays strictly <= +0xD000 primary (overflows to ext RAM)
+        # Verify RamAllocator total for full + raw_precapture stays strictly <= +0xD000 primary (overflows to ext/patch_ext RAM)
         combo = resolve_features([*PRESETS["full"], "raw_precapture"])
-        ram = RamAllocator(allow_ext=True)
+        ram = RamAllocator(allow_ext=True, allow_patch_ext=True)
         for f in combo:
             if f.ram_bytes > 0:
-                ram.reserve(f.name, f.ram_bytes, align=f.ram_align)
+                ram.reserve(
+                    f.name,
+                    f.ram_bytes,
+                    align=f.ram_align,
+                    arena=str(getattr(f, "ram_arena", "auto")),
+                )
         self.assertLessEqual(ram.cursor - STATE_RAM_VA, 0xD000)
 
         # Verify dynamic logical slot resolution: 7 still + 6 UI/HUD slots (18 regs) + 64 other registrations

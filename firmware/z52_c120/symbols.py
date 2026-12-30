@@ -775,6 +775,8 @@ FW_DATA = SimpleNamespace(
     SHUTTER_VOL_VA=0x0A03A586A4,
     SHUTTER_SND_EN_VA=0x0A03EB4EF0,      # setting 0x220A (CaptureService.c)
     SHUTTER_SND_TYPE_VA=0x0A03EA8E90,    # setting 0x02001BBA (CaptureShutterSound.c)
+    SHUTTER_REAR_CURTAIN_TBL_VA=0x0A02AEF1F0,  # CaptureShutterSound.c table_F1F0[0] (u32, default 2; zeroed while custom active to prevent rear-curtain abort)
+    EFF_SHUTTER_TYPE_VA=0x0A03EB4E7C,    # prop 0x20E6: effective shutter type (0=mech, 1=EFCS, 2=electronic)
     SILENT_MODE_VA=0x0A03EA8E70,         # setting 0x06001BB2 (Silent mode 0=OFF, 1=ON)
     AUDIO_SERVICE_STATE_VA=0x0A02E68938, # AUDIOAPL state: 1=idle, 0/4/5=busy (blocks 0x40E31188)
 

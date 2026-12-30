@@ -455,6 +455,45 @@ int32_t z52_card_cfg_load(
     return Z52_CARD_CFG_OK;
 }
 
+int z52_card_cfg_resolve_loader_vol(
+    const z52_card_cfg_io_t *io,
+    char                    *out_drive,
+    uint32_t                *out_gen) {
+    if (out_drive) *out_drive = '\0';
+    if (out_gen)   *out_gen   = 0u;
+#ifndef Z52_CARD_CFG_HOST_STANDALONE
+    volatile const z52_loader_ram_t *lram =
+        (volatile const z52_loader_ram_t *)(uintptr_t)Z52_RAM_LOADER_VA;
+    if (lram->st.magic == Z52_LOADER_MAGIC) {
+        if (__atomic_load_n(&lram->st.loaded, __ATOMIC_ACQUIRE) != 0u) {
+            char drv = norm_drive((char)(lram->patch_drive & 0xFFu));
+            uint32_t gen = lram->patch_mount_gen;
+            if (drv != '\0' && (gen & 1u) != 0u &&
+                io_has_read(io) && io_mount_gen(io, drv) == gen) {
+                if (out_drive) *out_drive = drv;
+                if (out_gen)   *out_gen   = gen;
+                return 1;
+            }
+        }
+        return 0;
+    }
+    if (io_has_read(io)) {
+        static const char k_drives[3] = {'Q', 'A', 'B'};
+        for (uint32_t i = 0u; i < 3u; i++) {
+            uint32_t g = io_mount_gen(io, k_drives[i]);
+            if ((g & 1u) != 0u) {
+                if (out_drive) *out_drive = k_drives[i];
+                if (out_gen)   *out_gen   = g;
+                return 1;
+            }
+        }
+    }
+#else
+    (void)io;
+#endif
+    return 0;
+}
+
 int32_t z52_card_cfg_load_from_loader(z52_card_cfg_ctx_t *ctx, const z52_card_cfg_io_t *io) {
 #ifndef Z52_CARD_CFG_HOST_STANDALONE
     volatile const z52_loader_ram_t *lram =

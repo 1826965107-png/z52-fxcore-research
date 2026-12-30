@@ -157,6 +157,11 @@ int32_t z52_card_cfg_commit(
 
 /* Convenience: bind & load strictly from resident Loader's locked (patch_drive, patch_mount_gen) */
 int32_t z52_card_cfg_load_from_loader(z52_card_cfg_ctx_t *ctx, const z52_card_cfg_io_t *io);
+/* Pure zero-I/O query for the currently live (drive, mount_gen) that load_from_loader would bind */
+int     z52_card_cfg_resolve_loader_vol(
+    const z52_card_cfg_io_t *io,
+    char                    *out_drive,
+    uint32_t                *out_gen);
 
 /* ---- Typed RAM key read/update (update preserves unknown/disabled keys & sets dirty=1) ---- */
 

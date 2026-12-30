@@ -350,6 +350,12 @@ int32_t z52_asset_exec_delete(
 
 uint8_t z52_asset_next_witness(uint8_t prev_witness);
 int32_t z52_asset_cfg_flush_if_dirty(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io);
+int32_t z52_asset_cfg_ensure_loaded(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io);
+int32_t z52_asset_cfg_commit_u8(
+    z52_asset_svc_ctx_t  *ctx,
+    uint16_t              key_id,
+    uint8_t               val,
+    const z52_asset_io_t *io);
 
 int32_t z52_asset_confirm_selection(
     z52_asset_svc_ctx_t    *ctx,
