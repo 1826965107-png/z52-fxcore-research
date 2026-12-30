@@ -17,6 +17,7 @@
 #include "live_photo.h"
 #else
 #include "live_photo_internal.h"
+#include "z52_lv_pipe.h"
 #include "z52_mp_disp.h"
 #include "z52_osd_badge.h"
 #include "z52_w5_dec_cb.h"
@@ -910,12 +911,13 @@ static void lp_pb_restore_redirect(z52_live_photo_state_t *st) {
     }
     __atomic_store_n(&st->preempt_until_us, z52_mem_now_us() + 1000000ULL, __ATOMIC_RELEASE);
 
-    /* Clear Wave5 decoder callback & MoviePlay LCD 3:2 display owner, and restore vtable pointers */
+    /* Clear Wave5 decoder callback, MoviePlay LCD 3:2 display owner, Video LUT inhibit, and restore vtables */
     if (pb->w5_dec_hook_installed) {
         z52_w5_dec_cb_clear(Z52_W5_DEC_CB_OWNER_LIVE_PHOTO);
         pb->w5_dec_hook_installed = 0u;
     }
     z52_mp_disp_clear(Z52_MP_DISP_OWNER_LIVE_PHOTO);
+    z52_lv_pipe_clear_pb_lut_inhibit(Z52_LV_PB_INHIBIT_LIVE_PHOTO);
     {
         uint64_t n_op = (uint64_t)(uintptr_t)&lp_pb_nctg_open_wrap;
         uint64_t n_rd = (uint64_t)(uintptr_t)&lp_pb_nctg_read_wrap;
@@ -1129,6 +1131,7 @@ static void lp_pb_launch_movieplay(z52_live_photo_state_t *st, uint32_t orig_fid
             pb->w5_dec_hook_installed = 1u;
         }
         (void)z52_mp_disp_set(Z52_MP_DISP_OWNER_LIVE_PHOTO, lp_pb_mp_disp_is_3_2);
+        z52_lv_pipe_set_pb_lut_inhibit(Z52_LV_PB_INHIBIT_LIVE_PHOTO);
         if (is_mp4) {
             volatile uint64_t *n_op = (volatile uint64_t *)(uintptr_t)(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_OPEN_OFF);
             volatile uint64_t *n_rd = (volatile uint64_t *)(uintptr_t)(FW_NCTG_VTABLE_VA + FW_MOVFS_VTABLE_READ_OFF);

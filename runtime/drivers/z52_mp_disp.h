@@ -33,13 +33,14 @@ enum {
 
 typedef struct z52_mp_disp_nctg {
     uint32_t tag101_wh;     /* +0x0C4: 0x0A000F00 = H.265 3840x2560, 0x08700F00 = 3840x2160 */
+    uint32_t tone_tag;      /* +0x0B0: 1=SDR (or Multi-Log), 2=N-Log, 3=HLG */
     uint16_t main_w;        /* +0x0A4: NCTG main width  (4032 / 6048 for NEV) */
     uint16_t main_h;        /* +0x0A6: NCTG main height (2688 / 4032 for 3:2 NEV) */
     uint16_t proxy_flag;    /* +0x0FA: 1 = proxy, 0 = main */
     uint16_t orig_w;        /* +0x102: tag 0x1015 proxy original width */
     uint16_t orig_h;        /* +0x104: tag 0x1015 proxy original height */
     uint8_t  proxy_valid;   /* +0x106: 1 when tag 0x1015 parsed */
-    uint8_t  pad;
+    uint8_t  is_log;        /* 1 iff N-Log (+0xB0==2) or S-Log3/Log3G10 (+0xB0==1 + +0x300) */
 } z52_mp_disp_nctg_t;
 
 /* Pure helper (MoviePlay): validate stock 16:9 LCD entry[0] geometry
@@ -62,8 +63,13 @@ int z52_mp_disp_patch_pb_cover_rect(
 int z52_mp_disp_set(uint32_t owner, z52_mp_disp_query_fn_t fn);
 
 /* Clear an owner callback. Restores stock callback pointers only when all
- * owners are cleared AND FW_PB_MOVIEPLAY_ACTIVE_VA == 0. */
+ * owners (and pb_lut_owner for slot 3) are cleared AND FW_PB_MOVIEPLAY_ACTIVE_VA == 0. */
 void z52_mp_disp_clear(uint32_t owner);
+
+/* Arm/disarm single-image Playback static cover preview Custom Video 3D LUT
+ * grading on FW_PB_DEC_CB_SLOT_VA (does not touch MoviePlay Task 1/2 slots).
+ * Returns 1 on success, 0 on unmapped or foreign slot contents. */
+int z52_mp_disp_set_pb_lut_owner(int enable);
 
 /* Return bitmask of currently registered owners (diagnostics / tests). */
 uint32_t z52_mp_disp_active_mask(void);

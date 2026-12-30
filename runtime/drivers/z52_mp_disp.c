@@ -7,6 +7,9 @@
 #  error "Z52_RAM_MP_DISP_VA must be provided by generated z52_ram_slots.h"
 #endif
 
+#include "z52_cam_state.h"
+#include "z52_lv_pipe.h"
+
 static inline uint16_t mp_disp_rd16(const uint8_t *p) {
     if (((uintptr_t)p & 1u) == 0u) {
         return *(const volatile uint16_t *)(const void *)p;
@@ -115,8 +118,11 @@ typedef struct z52_mp_disp_state {
     uint32_t t1_sw_hits;                       /* +0x2C */
     uint32_t t2_hits;                          /* +0x30 */
     uint32_t lcd_patches;                      /* +0x34 */
-    uint32_t pb_cover_hits;                    /* +0x38 */
-    uint32_t pb_cover_patches;                 /* +0x3C (64 B total) */
+    uint16_t pb_cover_hits;                    /* +0x38 */
+    uint16_t pb_cover_patches;                 /* +0x3A */
+    uint16_t pb_cover_lut_grades;              /* +0x3C */
+    uint8_t  pb_lut_owner;                     /* +0x3E */
+    uint8_t  pad;                              /* +0x3F (64 B total) */
 } z52_mp_disp_state_t;
 
 _Static_assert(sizeof(z52_mp_disp_state_t) == 64u,
@@ -139,6 +145,7 @@ extern int32_t z52_mp_disp_host_nctg_load(uint32_t kind, uint32_t ext, uint32_t 
 #  define MP_DISP_NCTG_LOCK(m)         z52_mp_disp_host_nctg_lock(m)
 #  define MP_DISP_NCTG_UNLOCK(m)       z52_mp_disp_host_nctg_unlock(m)
 #  define MP_DISP_NCTG_LOAD(k,e,f,wh)  z52_mp_disp_host_nctg_load((k), (e), (f), (wh))
+#  define MP_DISP_TO_CACHEABLE(a, l)   z52_mem_to_pa((a), (l))
 #else
 #  define MP_DISP_CALL_TASK1_ORIG(fl) \
       (((void (*)(uint32_t))(uintptr_t)FW_MP_TASK1_CB_ORIG_VA)(fl))
@@ -152,6 +159,7 @@ extern int32_t z52_mp_disp_host_nctg_load(uint32_t kind, uint32_t ext, uint32_t 
       (((void (*)(void *))(uintptr_t)FW_DCF_MUTEX_UNLOCK_VA)(m))
 #  define MP_DISP_NCTG_LOAD(k,e,f,wh) \
       (((int32_t (*)(uint32_t, uint32_t, uint32_t, uint16_t *))(uintptr_t)FW_NCTG_LOAD_PREVIEW_DIMS_VA)((k), (e), (f), (wh)))
+#  define MP_DISP_TO_CACHEABLE(a, l)   z52_mem_to_cacheable((a), (l))
 #endif
 
 static inline volatile z52_mp_disp_state_t *mp_disp_state(void) {
@@ -182,12 +190,15 @@ static void mp_disp_init_locked(volatile z52_mp_disp_state_t *s) {
         __atomic_store_n(&s->owners[i], 0ULL, __ATOMIC_RELAXED);
     }
     __atomic_store_n(&s->latched, 0ULL, __ATOMIC_RELAXED);
-    s->t1_open_hits     = 0u;
-    s->t1_sw_hits       = 0u;
-    s->t2_hits          = 0u;
-    s->lcd_patches      = 0u;
-    s->pb_cover_hits    = 0u;
-    s->pb_cover_patches = 0u;
+    s->t1_open_hits        = 0u;
+    s->t1_sw_hits          = 0u;
+    s->t2_hits             = 0u;
+    s->lcd_patches         = 0u;
+    s->pb_cover_hits       = 0u;
+    s->pb_cover_patches    = 0u;
+    s->pb_cover_lut_grades = 0u;
+    s->pb_lut_owner        = 0u;
+    s->pad                 = 0u;
     z52_mem_wmb();
     __atomic_store_n(&s->magic, Z52_MP_DISP_MAGIC, __ATOMIC_RELEASE);
 }
@@ -283,8 +294,104 @@ static void z52_mp_disp_task2_dispatch(uint32_t flags) {
     MP_DISP_CALL_TASK2_ORIG(flags);
 }
 
+static void mp_disp_grade_pb_cover_post(
+    volatile z52_mp_disp_state_t *s,
+    volatile uint8_t *req,
+    uint32_t cur_fid,
+    uint32_t ext) {
+    if (__atomic_load_n(&s->pb_lut_owner, __ATOMIC_ACQUIRE) == 0u) {
+        return;
+    }
+    if (!z52_cam_is_video_mode() ||
+        z52_lv_pipe_fc_active() ||
+        z52_lv_pipe_pb_lut_inhibited()) {
+        return;
+    }
+    uint64_t log_va = z52_core_ram()->lv.log_lut_va;
+    if (log_va == 0ULL || (log_va & 3ULL) != 0ULL) {
+        return;
+    }
+    const z52_video_3dlut_t *v3d = (const z52_video_3dlut_t *)(uintptr_t)log_va;
+    if (v3d->magic != Z52_V3D_MAGIC || v3d->grid != Z52_V3D_GRID) {
+        return;
+    }
+
+    /* Confirm decode succeeded into 8-bit NV12 for this exact file_id. */
+    if (*(const volatile uint32_t *)(const volatile void *)(req + FW_PB_DEC_REQ_FID_OFF) != cur_fid ||
+        *(const volatile uint8_t  *)(const volatile void *)(req + FW_PB_DEC_REQ_ERR_OFF) != 0u ||
+        *(const volatile uint32_t *)(const volatile void *)(req + FW_PB_DEC_REQ_PIXFMT_OFF) != 0u) {
+        return;
+    }
+
+    /* Verify Log clip via NCTG (N-Log / S-Log3 / Log3G10); populate cache once on miss. */
+    z52_mp_disp_nctg_t nctg;
+    int have_nctg = z52_mp_disp_read_nctg_snapshot(cur_fid, &nctg);
+    if (!have_nctg) {
+        uint16_t tmp_wh[2] = { 0u, 0u };
+        if (MP_DISP_NCTG_LOAD(FW_NCTG_LOAD_KIND_NCTH, ext, cur_fid, tmp_wh) != 0) {
+            have_nctg = z52_mp_disp_read_nctg_snapshot(cur_fid, &nctg);
+        }
+    }
+    if (!have_nctg || nctg.is_log == 0u) {
+        return;
+    }
+
+    uint64_t y_buf  = *(const volatile uint64_t *)(const volatile void *)(req + FW_PB_DEC_REQ_YBUF_OFF);
+    uint64_t uv_buf = *(const volatile uint64_t *)(const volatile void *)(req + FW_PB_DEC_REQ_UVBUF_OFF);
+    uint16_t buf_w  = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_BUFW_OFF);
+    uint16_t buf_h  = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_BUFH_OFF);
+    uint16_t dst_x  = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTX_OFF);
+    uint16_t dst_y  = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTY_OFF);
+    uint16_t dst_w  = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTW_OFF);
+    uint16_t dst_h  = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTH_OFF);
+
+    uint32_t stride = ((uint32_t)buf_w + 63u) & ~63u;
+    if (buf_w < 32u || buf_h < 32u || stride > 2048u ||
+        uv_buf != y_buf + (uint64_t)stride * (uint64_t)buf_h) {
+        return;
+    }
+
+    /* Even-align interior destination rect so black letterbox bars are never touched. */
+    uint32_t rx = ((uint32_t)dst_x + 1u) & ~1u;
+    uint32_t ry = ((uint32_t)dst_y + 1u) & ~1u;
+    uint32_t x1 = ((uint32_t)dst_x + (uint32_t)dst_w) & ~1u;
+    uint32_t y1 = ((uint32_t)dst_y + (uint32_t)dst_h) & ~1u;
+    if (x1 > (uint32_t)buf_w || y1 > (uint32_t)buf_h || x1 <= rx || y1 <= ry) {
+        return;
+    }
+    uint32_t rw = x1 - rx;
+    uint32_t rh = y1 - ry;
+    if (rw < 32u || rh < 32u) {
+        return;
+    }
+
+    uint64_t y_row_addr  = y_buf + (uint64_t)ry * (uint64_t)stride;
+    uint64_t uv_row_addr = uv_buf + (uint64_t)(ry >> 1) * (uint64_t)stride;
+    uint64_t y_bytes     = (uint64_t)rh * (uint64_t)stride;
+    uint64_t uv_bytes    = (uint64_t)(rh >> 1) * (uint64_t)stride;
+    if (y_row_addr < y_buf || uv_row_addr < uv_buf) {
+        return;
+    }
+    uint64_t y_va  = MP_DISP_TO_CACHEABLE(y_row_addr, y_bytes);
+    uint64_t uv_va = MP_DISP_TO_CACHEABLE(uv_row_addr, uv_bytes);
+    if (!y_va || !uv_va) {
+        return;
+    }
+
+    z52_lv_pipe_apply_video_3dlut(
+        (uint8_t *)(uintptr_t)y_va + rx,
+        (uint8_t *)(uintptr_t)uv_va + rx,
+        rw, rh, stride, stride, 1, v3d);
+    (void)__atomic_add_fetch(&s->pb_cover_lut_grades, 1u, __ATOMIC_RELAXED);
+}
+
 static void z52_mp_disp_pb_dec_dispatch(void *msg) {
     volatile z52_mp_disp_state_t *s = mp_disp_state();
+    int      post_lut_ok = 0;
+    volatile uint8_t *post_req = (volatile uint8_t *)0;
+    uint32_t post_fid = 0u;
+    uint32_t post_ext = 0u;
+
     if (msg != (void *)0 &&
         __atomic_load_n(&s->magic, __ATOMIC_ACQUIRE) == Z52_MP_DISP_MAGIC &&
         z52_mem_to_pa((uintptr_t)msg, FW_PB_DEC_MSG_REQ_OFF + 8ULL) != 0ULL) {
@@ -299,51 +406,58 @@ static void z52_mp_disp_pb_dec_dispatch(void *msg) {
                 uint32_t cur_fid  = *(const volatile uint32_t *)(const volatile void *)(req + FW_PB_DEC_REQ_FID_OFF);
                 uint32_t req_ext  = *(const volatile uint32_t *)(const volatile void *)(req + FW_PB_DEC_REQ_EXT_OFF);
                 uint32_t ext      = cur_fid & 0xFu;
-                uint16_t buf_w    = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_BUFW_OFF);
-                uint16_t buf_h    = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_BUFH_OFF);
-                uint64_t info_va  = *(const volatile uint64_t *)(const volatile void *)(req + FW_PB_DEC_REQ_IMGINFO_OFF);
 
                 if ((msg_id == FW_PB_DEC_MSG_RENDER || req_mode != 2u) &&
                     cur_fid != 0u &&
                     req_ext == ext &&
-                    (ext == FW_DCF_EXT_MOV || ext == FW_DCF_EXT_NEV || ext == FW_DCF_EXT_MP4) &&
-                    buf_w == 1024u && buf_h == 682u &&
-                    (info_va & 3ULL) == 0ULL &&
-                    z52_mem_to_pa((uintptr_t)info_va, FW_PB_IMGINFO_PREVH_OFF + 2ULL) != 0ULL) {
-                    const volatile uint8_t *ii = (const volatile uint8_t *)(uintptr_t)info_va;
-                    uint16_t prev_w = *(const volatile uint16_t *)(const volatile void *)(ii + FW_PB_IMGINFO_PREVW_OFF);
-                    uint16_t prev_h = *(const volatile uint16_t *)(const volatile void *)(ii + FW_PB_IMGINFO_PREVH_OFF);
-                    /* Accept both NCM2 (1920x1080) and NCM1 (640x360) 16:9 anamorphic previews. */
-                    if ((prev_w == 1920u && prev_h == 1080u) ||
-                        (prev_w == 640u  && prev_h == 360u)) {
-                        uint16_t cand_x = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTX_OFF);
-                        uint16_t cand_y = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTY_OFF);
-                        uint16_t cand_w = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTW_OFF);
-                        uint16_t cand_h = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTH_OFF);
-                        /* Dry-run rect check first so already-3:2/zoomed/non-16:9 rects do zero NCTG work. */
-                        if (z52_mp_disp_patch_pb_cover_rect(buf_w, buf_h, &cand_x, &cand_y, &cand_w, &cand_h)) {
-                            (void)__atomic_add_fetch(&s->pb_cover_hits, 1u, __ATOMIC_RELAXED);
-                            uint16_t info_w = *(const volatile uint16_t *)(const volatile void *)(ii + FW_PB_IMGINFO_ORIGW_OFF);
-                            uint16_t info_h = *(const volatile uint16_t *)(const volatile void *)(ii + FW_PB_IMGINFO_ORIGH_OFF);
+                    (ext == FW_DCF_EXT_MOV || ext == FW_DCF_EXT_NEV || ext == FW_DCF_EXT_MP4)) {
+                    post_lut_ok = 1;
+                    post_req    = req;
+                    post_fid    = cur_fid;
+                    post_ext    = ext;
 
-                            uint32_t is_3_2 = mp_disp_query_owners(s, cur_fid, info_w, info_h);
-                            if (!is_3_2 &&
-                                z52_mem_to_pa(FW_NCTG_CACHE_FID_VA, 4ULL) != 0ULL &&
-                                *(const volatile uint32_t *)(uintptr_t)FW_NCTG_CACHE_FID_VA != cur_fid) {
-                                /* Fast-browse NCTG cache miss: populate via stock mutex-safe NCTH loader once. */
-                                uint16_t tmp_wh[2] = { 0u, 0u };
-                                if (MP_DISP_NCTG_LOAD(FW_NCTG_LOAD_KIND_NCTH, ext, cur_fid, tmp_wh) != 0) {
-                                    is_3_2 = mp_disp_query_owners(s, cur_fid, info_w, info_h);
+                    uint16_t buf_w   = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_BUFW_OFF);
+                    uint16_t buf_h   = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_BUFH_OFF);
+                    uint64_t info_va = *(const volatile uint64_t *)(const volatile void *)(req + FW_PB_DEC_REQ_IMGINFO_OFF);
+
+                    if (buf_w == 1024u && buf_h == 682u &&
+                        (info_va & 3ULL) == 0ULL &&
+                        z52_mem_to_pa((uintptr_t)info_va, FW_PB_IMGINFO_PREVH_OFF + 2ULL) != 0ULL) {
+                        const volatile uint8_t *ii = (const volatile uint8_t *)(uintptr_t)info_va;
+                        uint16_t prev_w = *(const volatile uint16_t *)(const volatile void *)(ii + FW_PB_IMGINFO_PREVW_OFF);
+                        uint16_t prev_h = *(const volatile uint16_t *)(const volatile void *)(ii + FW_PB_IMGINFO_PREVH_OFF);
+                        /* Accept both NCM2 (1920x1080) and NCM1 (640x360) 16:9 anamorphic previews. */
+                        if ((prev_w == 1920u && prev_h == 1080u) ||
+                            (prev_w == 640u  && prev_h == 360u)) {
+                            uint16_t cand_x = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTX_OFF);
+                            uint16_t cand_y = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTY_OFF);
+                            uint16_t cand_w = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTW_OFF);
+                            uint16_t cand_h = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTH_OFF);
+                            /* Dry-run rect check first so already-3:2/zoomed/non-16:9 rects do zero NCTG work. */
+                            if (z52_mp_disp_patch_pb_cover_rect(buf_w, buf_h, &cand_x, &cand_y, &cand_w, &cand_h)) {
+                                (void)__atomic_add_fetch(&s->pb_cover_hits, 1u, __ATOMIC_RELAXED);
+                                uint16_t info_w = *(const volatile uint16_t *)(const volatile void *)(ii + FW_PB_IMGINFO_ORIGW_OFF);
+                                uint16_t info_h = *(const volatile uint16_t *)(const volatile void *)(ii + FW_PB_IMGINFO_ORIGH_OFF);
+
+                                uint32_t is_3_2 = mp_disp_query_owners(s, cur_fid, info_w, info_h);
+                                if (!is_3_2 &&
+                                    z52_mem_to_pa(FW_NCTG_CACHE_FID_VA, 4ULL) != 0ULL &&
+                                    *(const volatile uint32_t *)(uintptr_t)FW_NCTG_CACHE_FID_VA != cur_fid) {
+                                    /* Fast-browse NCTG cache miss: populate via stock mutex-safe NCTH loader once. */
+                                    uint16_t tmp_wh[2] = { 0u, 0u };
+                                    if (MP_DISP_NCTG_LOAD(FW_NCTG_LOAD_KIND_NCTH, ext, cur_fid, tmp_wh) != 0) {
+                                        is_3_2 = mp_disp_query_owners(s, cur_fid, info_w, info_h);
+                                    }
                                 }
-                            }
 
-                            if (is_3_2) {
-                                *(volatile uint16_t *)(volatile void *)(req + FW_PB_DEC_REQ_DSTX_OFF) = cand_x;
-                                *(volatile uint16_t *)(volatile void *)(req + FW_PB_DEC_REQ_DSTY_OFF) = cand_y;
-                                *(volatile uint16_t *)(volatile void *)(req + FW_PB_DEC_REQ_DSTW_OFF) = cand_w;
-                                *(volatile uint16_t *)(volatile void *)(req + FW_PB_DEC_REQ_DSTH_OFF) = cand_h;
-                                z52_mem_wmb();
-                                (void)__atomic_add_fetch(&s->pb_cover_patches, 1u, __ATOMIC_RELAXED);
+                                if (is_3_2) {
+                                    *(volatile uint16_t *)(volatile void *)(req + FW_PB_DEC_REQ_DSTX_OFF) = cand_x;
+                                    *(volatile uint16_t *)(volatile void *)(req + FW_PB_DEC_REQ_DSTY_OFF) = cand_y;
+                                    *(volatile uint16_t *)(volatile void *)(req + FW_PB_DEC_REQ_DSTW_OFF) = cand_w;
+                                    *(volatile uint16_t *)(volatile void *)(req + FW_PB_DEC_REQ_DSTH_OFF) = cand_h;
+                                    z52_mem_wmb();
+                                    (void)__atomic_add_fetch(&s->pb_cover_patches, 1u, __ATOMIC_RELAXED);
+                                }
                             }
                         }
                     }
@@ -353,6 +467,10 @@ static void z52_mp_disp_pb_dec_dispatch(void *msg) {
     }
 
     MP_DISP_CALL_PB_DEC_ORIG(msg);
+
+    if (post_lut_ok) {
+        mp_disp_grade_pb_cover_post(s, post_req, post_fid, post_ext);
+    }
 }
 
 int z52_mp_disp_set(uint32_t owner, z52_mp_disp_query_fn_t fn) {
@@ -475,7 +593,8 @@ void z52_mp_disp_clear(uint32_t owner) {
                         slot2, &exp2, FW_MP_TASK2_CB_ORIG_VA, 0,
                         __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
                 }
-                if (z52_mem_to_pa(FW_PB_DEC_CB_SLOT_VA, 8ULL) != 0ULL) {
+                if (__atomic_load_n(&s->pb_lut_owner, __ATOMIC_ACQUIRE) == 0u &&
+                    z52_mem_to_pa(FW_PB_DEC_CB_SLOT_VA, 8ULL) != 0ULL) {
                     uint64_t exp3 = (uint64_t)(uintptr_t)&z52_mp_disp_pb_dec_dispatch;
                     volatile uint64_t *slot3 =
                         (volatile uint64_t *)(uintptr_t)FW_PB_DEC_CB_SLOT_VA;
@@ -487,6 +606,70 @@ void z52_mp_disp_clear(uint32_t owner) {
         }
     }
     mp_disp_unlock(s);
+}
+
+int z52_mp_disp_set_pb_lut_owner(int enable) {
+    volatile z52_mp_disp_state_t *s = mp_disp_state();
+    uint64_t d3 = (uint64_t)(uintptr_t)&z52_mp_disp_pb_dec_dispatch;
+
+    if (enable) {
+        if (z52_mem_to_pa(FW_PB_DEC_CB_SLOT_VA, 8ULL) == 0ULL) {
+            return 0;
+        }
+        volatile uint64_t *slot3 = (volatile uint64_t *)(uintptr_t)FW_PB_DEC_CB_SLOT_VA;
+        if (__atomic_load_n(&s->magic, __ATOMIC_ACQUIRE) == Z52_MP_DISP_MAGIC &&
+            __atomic_load_n(&s->pb_lut_owner, __ATOMIC_ACQUIRE) != 0u &&
+            __atomic_load_n(slot3, __ATOMIC_ACQUIRE) == d3) {
+            return 1;
+        }
+
+        mp_disp_lock(s);
+        mp_disp_init_locked(s);
+        uint8_t prev = __atomic_load_n(&s->pb_lut_owner, __ATOMIC_RELAXED);
+        __atomic_store_n(&s->pb_lut_owner, 1u, __ATOMIC_RELEASE);
+        z52_mem_wmb();
+
+        uint64_t exp3 = FW_PB_DEC_CB_ORIG_VA;
+        int cas3 = __atomic_compare_exchange_n(
+            slot3, &exp3, d3, 0, __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+        int ok3 = (cas3 || exp3 == d3) ? 1 : 0;
+        if (!ok3) {
+            __atomic_store_n(&s->pb_lut_owner, prev, __ATOMIC_RELEASE);
+        }
+        mp_disp_unlock(s);
+        return ok3;
+    }
+
+    if (__atomic_load_n(&s->magic, __ATOMIC_ACQUIRE) != Z52_MP_DISP_MAGIC) {
+        return 1;
+    }
+    mp_disp_lock(s);
+    if (__atomic_load_n(&s->magic, __ATOMIC_ACQUIRE) == Z52_MP_DISP_MAGIC) {
+        __atomic_store_n(&s->pb_lut_owner, 0u, __ATOMIC_RELEASE);
+        uint32_t any = 0u;
+        for (uint32_t i = 0u; i < Z52_MP_DISP_OWNER_MAX; i++) {
+            if (__atomic_load_n(&s->owners[i], __ATOMIC_ACQUIRE) != 0ULL) {
+                any = 1u;
+                break;
+            }
+        }
+        if (!any) {
+            uint8_t mp_act = 1u;
+            if (z52_mem_to_pa(FW_PB_MOVIEPLAY_ACTIVE_VA, 1ULL) != 0ULL) {
+                mp_act = *(const volatile uint8_t *)(uintptr_t)FW_PB_MOVIEPLAY_ACTIVE_VA;
+            }
+            if (mp_act == 0u && z52_mem_to_pa(FW_PB_DEC_CB_SLOT_VA, 8ULL) != 0ULL) {
+                uint64_t exp3 = d3;
+                volatile uint64_t *slot3 =
+                    (volatile uint64_t *)(uintptr_t)FW_PB_DEC_CB_SLOT_VA;
+                (void)__atomic_compare_exchange_n(
+                    slot3, &exp3, FW_PB_DEC_CB_ORIG_VA, 0,
+                    __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE);
+            }
+        }
+    }
+    mp_disp_unlock(s);
+    return 1;
 }
 
 uint32_t z52_mp_disp_active_mask(void) {
@@ -509,7 +692,7 @@ int z52_mp_disp_read_nctg_snapshot(uint32_t cur_fid, z52_mp_disp_nctg_t *out) {
     }
     if (z52_mem_to_pa(FW_NCTG_MUTEX_VA, 8ULL) == 0ULL ||
         z52_mem_to_pa(FW_NCTG_CACHE_FID_VA, 4ULL) == 0ULL ||
-        z52_mem_to_pa(FW_NCTG_PARSED_VA, FW_NCTG_PROXY_VALID_OFF + 1ULL) == 0ULL) {
+        z52_mem_to_pa(FW_NCTG_PARSED_VA, FW_NCTG_PC_NAME_OFF + 20ULL) == 0ULL) {
         return 0;
     }
 
@@ -521,14 +704,16 @@ int z52_mp_disp_read_nctg_snapshot(uint32_t cur_fid, z52_mp_disp_nctg_t *out) {
     if (cached_fid == cur_fid) {
         const volatile uint8_t *base =
             (const volatile uint8_t *)(uintptr_t)FW_NCTG_PARSED_VA;
+        uint32_t tone_tag = *(const volatile uint32_t *)(const volatile void *)(base + FW_NCTG_TONE_TAG_OFF);
         out->tag101_wh   = *(const volatile uint32_t *)(const volatile void *)(base + FW_NCTG_TAG101_WH_OFF);
+        out->tone_tag    = tone_tag;
         out->main_w      = *(const volatile uint16_t *)(const volatile void *)(base + FW_NCTG_MAIN_W_OFF);
         out->main_h      = *(const volatile uint16_t *)(const volatile void *)(base + FW_NCTG_MAIN_H_OFF);
         out->proxy_flag  = *(const volatile uint16_t *)(const volatile void *)(base + FW_NCTG_PROXY_FLAG_OFF);
         out->orig_w      = *(const volatile uint16_t *)(const volatile void *)(base + FW_NCTG_PROXY_ORIG_W_OFF);
         out->orig_h      = *(const volatile uint16_t *)(const volatile void *)(base + FW_NCTG_PROXY_ORIG_H_OFF);
         out->proxy_valid = base[FW_NCTG_PROXY_VALID_OFF];
-        out->pad         = 0u;
+        out->is_log      = (uint8_t)z52_nctg_is_log_clip_raw(tone_tag, base + FW_NCTG_PC_NAME_OFF);
         hit = 1;
     }
     MP_DISP_NCTG_UNLOCK(mtx);

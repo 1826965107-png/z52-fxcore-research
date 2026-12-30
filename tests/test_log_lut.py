@@ -393,6 +393,15 @@ static inline void z52_lv_pipe_clear_video_3dlut(void) { g_mock_lv_v3d = NULL; }
 """,
                 encoding="utf-8",
             )
+            (mock_inc / "z52_mp_disp.h").write_text(
+                r"""
+#ifndef Z52_MP_DISP_H
+#define Z52_MP_DISP_H
+static inline int z52_mp_disp_set_pb_lut_owner(int enable) { (void)enable; return 1; }
+#endif
+""",
+                encoding="utf-8",
+            )
             (mock_inc / "z52_disp_va.h").write_text(
                 r"""
 #ifndef Z52_DISP_VA_H
@@ -1176,6 +1185,15 @@ static inline uint32_t z52_lv_pipe_bump_lut_gen(void) { return ++z52_core_ram()-
 static inline int z52_lv_pipe_fc_active(void) { return 0; }
 static inline int z52_lv_pipe_set_video_3dlut(const z52_video_3dlut_t *lut) { g_mock_lv_v3d = lut; return 1; }
 static inline void z52_lv_pipe_clear_video_3dlut(void) { g_mock_lv_v3d = NULL; }
+#endif
+""",
+                encoding="utf-8",
+            )
+            (mock_inc / "z52_mp_disp.h").write_text(
+                r"""
+#ifndef Z52_MP_DISP_H
+#define Z52_MP_DISP_H
+static inline int z52_mp_disp_set_pb_lut_owner(int enable) { (void)enable; return 1; }
 #endif
 """,
                 encoding="utf-8",

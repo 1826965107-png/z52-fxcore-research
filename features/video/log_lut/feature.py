@@ -47,6 +47,7 @@ class VideoLogLutFeature(Feature):
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_log_lut_tick"
     uses_asset_svc = True
+    uses_mp_disp = True
     ram_bytes = 1024
 
     def menu_items(self) -> list[PageSpec]:

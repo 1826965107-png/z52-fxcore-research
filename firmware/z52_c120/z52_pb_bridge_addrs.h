@@ -62,11 +62,16 @@
 #define FW_NCTG_PARSED_VA             0x0A047397E0ULL /* 0x1850 B parsed NCTG metadata cache */
 #define FW_NCTG_MAIN_W_OFF            0x0A4u          /* uint16_t: NCTG main width  (e.g. 4032 / 6048) */
 #define FW_NCTG_MAIN_H_OFF            0x0A6u          /* uint16_t: NCTG main height (e.g. 2688 / 4032) */
+#define FW_NCTG_TONE_TAG_OFF          0x0B0u          /* uint32_t: 1=SDR, 2=N-Log, 3=HLG (0x406DB6DC table 0x43F57114) */
+#define FW_NCTG_TONE_SDR              1u
+#define FW_NCTG_TONE_NLOG             2u
+#define FW_NCTG_TONE_HLG              3u
 #define FW_NCTG_TAG101_WH_OFF         0x0C4u          /* uint32_t: 0x0A000F00=3840x2560, 0x08700F00=3840x2160 */
 #define FW_NCTG_PROXY_FLAG_OFF        0x0FAu          /* uint16_t: 1=proxy, 0=main */
 #define FW_NCTG_PROXY_ORIG_W_OFF      0x102u          /* uint16_t: 4032 or 6048 */
 #define FW_NCTG_PROXY_ORIG_H_OFF      0x104u          /* uint16_t: 2688/4032 (3:2) or 2268/3402 (16:9) */
 #define FW_NCTG_PROXY_VALID_OFF       0x106u          /* uint8_t:  1 when tag 0x1015 parsed */
+#define FW_NCTG_PC_NAME_OFF           0x300u          /* char[20]: Picture Control name parsed by 0x406E9214 ("S-LOG3"/"LOG3G10") */
 #define FW_NCTG_LOAD_PREVIEW_DIMS_VA  0x406C6254ULL   /* int32_t (*)(u32 kind, u32 ext, u32 fid, u16 wh[2]); locks NCTG mutex */
 #define FW_NCTG_LOAD_KIND_NCTH        2u              /* 0x43F55C40[1]=0 (NCTH 160x120); kind=1 (NCVW) rejects 3840x2560 & wipes cache */
 
@@ -86,12 +91,16 @@
 #define FW_PB_DEC_REQ_FID_OFF         0x00u           /* uint32_t file_id */
 #define FW_PB_DEC_REQ_MODE_OFF        0x04u           /* uint32_t mode (2 = zoomed/cropped on 0x040E000A) */
 #define FW_PB_DEC_REQ_EXT_OFF         0x0Cu           /* uint32_t ext (5=MOV, 6=NEV, 7=MP4) */
+#define FW_PB_DEC_REQ_ERR_OFF         0x18u           /* uint8_t  err (0 = decode succeeded) */
+#define FW_PB_DEC_REQ_YBUF_OFF        0x20u           /* uint64_t decoded NV12 Y plane VA */
+#define FW_PB_DEC_REQ_UVBUF_OFF       0x28u           /* uint64_t decoded NV12 UV plane VA */
 #define FW_PB_DEC_REQ_DSTX_OFF        0x30u           /* uint16_t dst_x */
 #define FW_PB_DEC_REQ_DSTY_OFF        0x32u           /* uint16_t dst_y */
 #define FW_PB_DEC_REQ_BUFW_OFF        0x3Cu           /* uint16_t buf_w (1024 on LCD) */
 #define FW_PB_DEC_REQ_BUFH_OFF        0x3Eu           /* uint16_t buf_h (682 on LCD) */
 #define FW_PB_DEC_REQ_DSTW_OFF        0x40u           /* uint16_t dst_w */
 #define FW_PB_DEC_REQ_DSTH_OFF        0x42u           /* uint16_t dst_h */
+#define FW_PB_DEC_REQ_PIXFMT_OFF      0x4Cu           /* uint32_t pixfmt (0=8-bit NV12, 1/2=10/12-bit packed) */
 #define FW_PB_DEC_REQ_IMGINFO_OFF     0x58u           /* void *img_info */
 #define FW_PB_IMGINFO_ORIGW_OFF       0x396u          /* uint16_t DCF/main width */
 #define FW_PB_IMGINFO_ORIGH_OFF       0x398u          /* uint16_t DCF/main height */

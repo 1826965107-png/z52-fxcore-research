@@ -16,6 +16,7 @@ from z52patch.target import load_target
 
 FW_DIR = ROOT / "firmware" / "z52_c120"
 MP_DISP_C = ROOT / "runtime" / "drivers" / "z52_mp_disp.c"
+LV_LUT3D_C = ROOT / "runtime" / "drivers" / "z52_lv_lut3d.c"
 STOCK_MAIN_BI = ROOT / "local" / "unpacked_z52" / "eg2270_0120i0.bi"
 
 
@@ -23,10 +24,15 @@ class TestMpDispDriver(unittest.TestCase):
     def test_build_plan_ram_allocation_on_demand_linking_and_resident_isolation(self) -> None:
         target = load_target("z52_c120")
 
-        for feat_name in ("live_photo", "h265_opengate", "nraw_opengate"):
+        for feats in (
+            ["gate", "live_photo"],
+            ["gate", "h265_opengate"],
+            ["gate", "nraw_opengate"],
+            ["gate", "log", "log_lut"],
+        ):
             for mode in ("dynamic", "static"):
-                with self.subTest(feature=feat_name, mode=mode):
-                    plan = plan_build(["gate", feat_name], mode=mode, profile="release", target=target)
+                with self.subTest(features=feats, mode=mode):
+                    plan = plan_build(feats, mode=mode, profile="release", target=target)
                     ram_owners = {slot.owner: slot for slot in plan.ram_layout}
                     self.assertIn("mp_disp", ram_owners)
                     self.assertEqual(ram_owners["mp_disp"].size, 64)
@@ -38,9 +44,9 @@ class TestMpDispDriver(unittest.TestCase):
                     linked = [s.path.name for s in plan.sources if s.status == "linked"]
                     self.assertEqual(linked.count("z52_mp_disp.c"), 1)
 
-        # Combined build with all 3 consumers links z52_mp_disp.c exactly once
+        # Combined build with all 4 consumers links z52_mp_disp.c exactly once
         plan_all = plan_build(
-            ["gate", "live_photo", "h265_opengate", "nraw_opengate"],
+            ["gate", "live_photo", "h265_opengate", "nraw_opengate", "log", "log_lut"],
             mode="dynamic",
             profile="debug",
             target=target,
@@ -89,6 +95,7 @@ class TestMpDispDriver(unittest.TestCase):
 #include <sys/mman.h>
 
 #include "z52_mp_disp.h"
+#include "z52_lv_pipe.h"
 #include "z52_pb_bridge_addrs.h"
 #include "z52_mem.h"
 
@@ -105,9 +112,13 @@ static void    *g_nctg_last_mtx   = (void *)0;
 static uint32_t g_nctg_load_calls = 0u;
 static uint32_t g_nctg_load_fill_fid = 0u;
 static uint32_t g_nctg_load_tag101   = 0u;
+static uint32_t g_nctg_load_tone     = FW_NCTG_TONE_SDR;
 static uint16_t g_nctg_load_main_w   = 0u;
 static uint16_t g_nctg_load_main_h   = 0u;
 static uint16_t g_nctg_load_proxy    = 0u;
+static uint8_t  g_pb_post_align_54   = 0u;
+static uint8_t  g_pb_post_err        = 0u;
+static uint32_t g_pb_post_pixfmt     = 0u;
 
 static void wr8(uint64_t va, uint8_t v)   { *(volatile uint8_t  *)(uintptr_t)va = v; }
 static void wr16(uint64_t va, uint16_t v) { *(volatile uint16_t *)(uintptr_t)va = v; }
@@ -134,6 +145,13 @@ void z52_mp_disp_host_pb_dec_orig(void *msg) {
     g_pb_seen_y = rd16(req + FW_PB_DEC_REQ_DSTY_OFF);
     g_pb_seen_w = rd16(req + FW_PB_DEC_REQ_DSTW_OFF);
     g_pb_seen_h = rd16(req + FW_PB_DEC_REQ_DSTH_OFF);
+    /* Mimic stock 0x407F7F9C odd-rect alignment in place when enabled */
+    if (g_pb_post_align_54 && g_pb_seen_y == 53u && g_pb_seen_h == 576u) {
+        wr16(req + FW_PB_DEC_REQ_DSTY_OFF, 54u);
+        wr16(req + FW_PB_DEC_REQ_DSTH_OFF, 574u);
+    }
+    wr8(req + FW_PB_DEC_REQ_ERR_OFF, g_pb_post_err);
+    wr32(req + FW_PB_DEC_REQ_PIXFMT_OFF, g_pb_post_pixfmt);
 }
 
 void z52_mp_disp_host_nctg_lock(void *mtx) {
@@ -156,10 +174,12 @@ int32_t z52_mp_disp_host_nctg_load(uint32_t kind, uint32_t ext, uint32_t fid, ui
     g_nctg_load_calls++;
     if (fid == g_nctg_load_fill_fid) {
         wr32(FW_NCTG_CACHE_FID_VA, fid);
+        wr32(FW_NCTG_PARSED_VA + FW_NCTG_TONE_TAG_OFF, g_nctg_load_tone);
         wr32(FW_NCTG_PARSED_VA + FW_NCTG_TAG101_WH_OFF, g_nctg_load_tag101);
         wr16(FW_NCTG_PARSED_VA + FW_NCTG_MAIN_W_OFF,    g_nctg_load_main_w);
         wr16(FW_NCTG_PARSED_VA + FW_NCTG_MAIN_H_OFF,    g_nctg_load_main_h);
         wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_FLAG_OFF, g_nctg_load_proxy);
+        memset((void *)(uintptr_t)(FW_NCTG_PARSED_VA + FW_NCTG_PC_NAME_OFF), 0, 20u);
         wh[0] = 1920u; wh[1] = 1080u;
         return 1;
     }
@@ -259,10 +279,33 @@ static void invoke_pb_dec(void *msg) {
     fn(msg);
 }
 
-/* Helper to populate synthetic PB decode worker msg/req/img_info inside mapped DRAM */
-static const uint64_t k_msg_va  = FW_MMU_SYS_PA_BASE + 0x05000000ULL;
-static const uint64_t k_req_va  = FW_MMU_SYS_PA_BASE + 0x05000100ULL;
-static const uint64_t k_info_va = FW_MMU_SYS_PA_BASE + 0x05001000ULL;
+/* Helper to populate synthetic PB decode worker msg/req/img_info/NV12 inside mapped DRAM */
+static const uint64_t k_msg_va   = FW_MMU_SYS_PA_BASE + 0x05000000ULL;
+static const uint64_t k_req_va   = FW_MMU_SYS_PA_BASE + 0x05000100ULL;
+static const uint64_t k_info_va  = FW_MMU_SYS_PA_BASE + 0x05001000ULL;
+static const uint64_t k_ybuf_va  = FW_MMU_SYS_PA_BASE + 0x05100000ULL;
+static const uint64_t k_v3d_va   = FW_MMU_SYS_PA_BASE + 0x05400000ULL;
+static const uint64_t k_fclut_va = FW_MMU_SYS_PA_BASE + 0x05420000ULL;
+
+static void fill_cover_nv12(uint16_t buf_w, uint16_t buf_h,
+                            uint16_t dst_y, uint16_t dst_h,
+                            uint8_t active_y, uint8_t active_uv) {
+    uint32_t stride = ((uint32_t)buf_w + 63u) & ~63u;
+    uint64_t uv_va  = k_ybuf_va + (uint64_t)stride * (uint64_t)buf_h;
+    uint8_t *y  = (uint8_t *)(uintptr_t)k_ybuf_va;
+    uint8_t *uv = (uint8_t *)(uintptr_t)uv_va;
+    /* Fill entire frame with pure black letterbox (Y=0x00, UV=0x80) */
+    memset(y,  0x00, (size_t)stride * (size_t)buf_h);
+    memset(uv, 0x80, (size_t)stride * (size_t)(buf_h / 2u));
+    /* Fill active destination rows with raw Log pixel pattern */
+    for (uint32_t r = dst_y; r < (uint32_t)dst_y + (uint32_t)dst_h && r < (uint32_t)buf_h; r++) {
+        memset(y + (size_t)r * stride, active_y, buf_w);
+    }
+    for (uint32_t r = (uint32_t)dst_y / 2u;
+         r < ((uint32_t)dst_y + (uint32_t)dst_h) / 2u && r < (uint32_t)buf_h / 2u; r++) {
+        memset(uv + (size_t)r * stride, active_uv, buf_w);
+    }
+}
 
 static void setup_pb_msg(
     uint32_t msg_id, uint32_t mode, uint32_t fid, uint32_t req_ext,
@@ -273,12 +316,17 @@ static void setup_pb_msg(
     memset((void *)(uintptr_t)k_req_va,  0, 0x100u);
     memset((void *)(uintptr_t)k_info_va, 0, 0x400u);
 
+    uint32_t stride = ((uint32_t)buf_w + 63u) & ~63u;
+    uint64_t uv_va  = k_ybuf_va + (uint64_t)stride * (uint64_t)buf_h;
+
     wr32(k_msg_va + FW_PB_DEC_MSG_ID_OFF,  msg_id);
     wr64(k_msg_va + FW_PB_DEC_MSG_REQ_OFF, k_req_va);
 
     wr32(k_req_va + FW_PB_DEC_REQ_FID_OFF,     fid);
     wr32(k_req_va + FW_PB_DEC_REQ_MODE_OFF,    mode);
     wr32(k_req_va + FW_PB_DEC_REQ_EXT_OFF,     req_ext);
+    wr64(k_req_va + FW_PB_DEC_REQ_YBUF_OFF,    k_ybuf_va);
+    wr64(k_req_va + FW_PB_DEC_REQ_UVBUF_OFF,   uv_va);
     wr16(k_req_va + FW_PB_DEC_REQ_DSTX_OFF,    dst_x);
     wr16(k_req_va + FW_PB_DEC_REQ_DSTY_OFF,    dst_y);
     wr16(k_req_va + FW_PB_DEC_REQ_BUFW_OFF,    buf_w);
@@ -542,7 +590,139 @@ int main(void) {
     invoke_pb_dec((void *)(uintptr_t)k_msg_va);
     assert(g_pb_seen_y == 0u && g_pb_seen_h == 682u);
 
-    /* ---- 7. Clear & P-PB-01 MoviePlay active guard restores all 3 slots ---- */
+    /* ---- 7. Post-call Single-Image Cover Preview Custom Video 3D LUT ---- */
+    z52_video_3dlut_t *v3d = (z52_video_3dlut_t *)(uintptr_t)k_v3d_va;
+    memset(v3d, 0, sizeof(*v3d));
+    v3d->magic = Z52_V3D_MAGIC;
+    v3d->grid  = Z52_V3D_GRID;
+    v3d->c_lo  = Z52_V3D_LOG_C_LO;
+    v3d->c_hi  = Z52_V3D_LOG_C_HI;
+    for (uint32_t i = 0u; i < 256u; i++) v3d->y1d[i] = 0x55u;
+    for (uint32_t i = 0u; i < Z52_V3D_ENTRIES; i++) {
+        v3d->table[i][0] = 128u; v3d->table[i][1] = 0x77u; v3d->table[i][2] = 0x88u;
+    }
+    wr32(FW_SHOOT_MODE_VA, 1u); /* Video mode */
+    assert(z52_lv_pipe_set_video_3dlut(v3d) == 1);
+    assert(z52_mp_disp_set_pb_lut_owner(1) == 1);
+
+    uint8_t *y_plane  = (uint8_t *)(uintptr_t)k_ybuf_va;
+    uint8_t *uv_plane = (uint8_t *)(uintptr_t)(k_ybuf_va + 1024ULL * 682ULL);
+
+    /* 7a. N-Log 3:2 OpenGate .MOV -> patched to (0,0,1024,682) AND full frame graded! */
+    wr32(FW_NCTG_CACHE_FID_VA, h265_fid);
+    wr32(FW_NCTG_PARSED_VA + FW_NCTG_TONE_TAG_OFF, FW_NCTG_TONE_NLOG);
+    wr32(FW_NCTG_PARSED_VA + FW_NCTG_TAG101_WH_OFF, 0x0A000F00u);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_FLAG_OFF, 0u);
+    fill_cover_nv12(1024u, 682u, 0u, 682u, 0x20u, 0x80u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, h265_fid, FW_DCF_EXT_MOV,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 3840u, 2160u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 0u && g_pb_seen_h == 682u);
+    assert(y_plane[0] == 0x55u && y_plane[681u * 1024u + 1023u] == 0x55u);
+    assert(uv_plane[0] == 0x77u && uv_plane[1] == 0x88u);
+
+    /* 7b. Stock 16:9 N-Log .MOV -> active dst (y=54..627) GRADED, black letterbox bars UNTOUCHED! */
+    wr32(FW_NCTG_PARSED_VA + FW_NCTG_TAG101_WH_OFF, 0x08700F00u);
+    g_pb_post_align_54 = 1u;
+    fill_cover_nv12(1024u, 682u, 54u, 574u, 0x20u, 0x80u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, h265_fid, FW_DCF_EXT_MOV,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 3840u, 2160u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    g_pb_post_align_54 = 0u;
+    assert(g_pb_seen_y == 53u && g_pb_seen_h == 576u);
+    assert(y_plane[0] == 0x00u && y_plane[53u * 1024u] == 0x00u);         /* top black bar untouched */
+    assert(y_plane[54u * 1024u] == 0x55u && y_plane[627u * 1024u] == 0x55u); /* active 16:9 graded */
+    assert(y_plane[628u * 1024u] == 0x00u && y_plane[681u * 1024u] == 0x00u); /* bottom bar untouched */
+    assert(uv_plane[0] == 0x80u && uv_plane[27u * 1024u] == 0x77u && uv_plane[314u * 1024u] == 0x80u);
+
+    /* 7c. Multi-Log S-Log3 & Log3G10 .MOV (+0xB0==1 + PC name) -> GRADED */
+    wr32(FW_NCTG_PARSED_VA + FW_NCTG_TONE_TAG_OFF, FW_NCTG_TONE_SDR);
+    memset((void *)(uintptr_t)(FW_NCTG_PARSED_VA + FW_NCTG_PC_NAME_OFF), 0, 20u);
+    memcpy((void *)(uintptr_t)(FW_NCTG_PARSED_VA + FW_NCTG_PC_NAME_OFF), "S-LOG3", 6u);
+    fill_cover_nv12(1024u, 682u, 54u, 574u, 0x20u, 0x80u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, h265_fid, FW_DCF_EXT_MOV,
+                 1024u, 682u, 0u, 54u, 1024u, 574u, 3840u, 2160u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(y_plane[54u * 1024u] == 0x55u && y_plane[0] == 0x00u);
+
+    memcpy((void *)(uintptr_t)(FW_NCTG_PARSED_VA + FW_NCTG_PC_NAME_OFF), "LOG3G10", 7u);
+    fill_cover_nv12(1024u, 682u, 54u, 574u, 0x20u, 0x80u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(y_plane[54u * 1024u] == 0x55u);
+
+    /* 7d. N-RAW 3:2 .MP4 proxy N-Log cover -> 3:2 patched AND graded */
+    wr32(FW_NCTG_CACHE_FID_VA, mp4_fid);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_MAIN_W_OFF, 1920u);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_MAIN_H_OFF, 1080u);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_FLAG_OFF, 1u);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_W_OFF, 6048u);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_H_OFF, 4032u);
+    wr8(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_VALID_OFF, 1u);
+    wr32(FW_NCTG_PARSED_VA + FW_NCTG_TONE_TAG_OFF, FW_NCTG_TONE_NLOG);
+    fill_cover_nv12(1024u, 682u, 0u, 682u, 0x20u, 0x80u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, mp4_fid, FW_DCF_EXT_MP4,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 6048u, 4032u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 0u && g_pb_seen_h == 682u && y_plane[0] == 0x55u);
+
+    /* 7e. Strict cover LUT bypasses: SDR .MOV, HLG .MOV, Still .JPG/.NEF, Live Photo inhibit, FC, err, 10-bit */
+    wr32(FW_NCTG_CACHE_FID_VA, h265_fid);
+    wr32(FW_NCTG_PARSED_VA + FW_NCTG_TONE_TAG_OFF, FW_NCTG_TONE_SDR);
+    memcpy((void *)(uintptr_t)(FW_NCTG_PARSED_VA + FW_NCTG_PC_NAME_OFF), "STANDARD", 8u);
+    fill_cover_nv12(1024u, 682u, 54u, 574u, 0x20u, 0x80u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, h265_fid, FW_DCF_EXT_MOV,
+                 1024u, 682u, 0u, 54u, 1024u, 574u, 3840u, 2160u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(y_plane[54u * 1024u] == 0x20u);
+
+    wr32(FW_NCTG_PARSED_VA + FW_NCTG_TONE_TAG_OFF, FW_NCTG_TONE_HLG);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(y_plane[54u * 1024u] == 0x20u);
+
+    /* Still .JPG & .NEF -> bypassed */
+    fill_cover_nv12(1024u, 682u, 0u, 682u, 0x20u, 0x80u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, 0x00200040u, 0u,
+                 1024u, 682u, 0u, 0u, 1024u, 682u, 6048u, 4032u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(y_plane[0] == 0x20u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, 0x00200042u, 2u,
+                 1024u, 682u, 0u, 0u, 1024u, 682u, 6048u, 4032u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(y_plane[0] == 0x20u);
+
+    /* Live Photo inhibit -> bypassed even on N-Log .MOV */
+    wr32(FW_NCTG_PARSED_VA + FW_NCTG_TONE_TAG_OFF, FW_NCTG_TONE_NLOG);
+    z52_lv_pipe_set_pb_lut_inhibit(Z52_LV_PB_INHIBIT_LIVE_PHOTO);
+    fill_cover_nv12(1024u, 682u, 54u, 574u, 0x20u, 0x80u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, h265_fid, FW_DCF_EXT_MOV,
+                 1024u, 682u, 0u, 54u, 1024u, 574u, 3840u, 2160u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(y_plane[54u * 1024u] == 0x20u);
+    z52_lv_pipe_clear_pb_lut_inhibit(Z52_LV_PB_INHIBIT_LIVE_PHOTO);
+
+    /* False Color active -> bypassed */
+    assert(z52_lv_pipe_set_fc_lut((const uint32_t *)(uintptr_t)k_fclut_va) == 1);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(y_plane[54u * 1024u] == 0x20u);
+    assert(z52_lv_pipe_clear_fc_lut() == 1);
+
+    /* Photo shoot mode -> bypassed */
+    wr32(FW_SHOOT_MODE_VA, 0u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(y_plane[54u * 1024u] == 0x20u);
+    wr32(FW_SHOOT_MODE_VA, 1u);
+
+    /* Decode err != 0 & 10-bit pixfmt != 0 -> bypassed */
+    g_pb_post_err = 1u;
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(y_plane[54u * 1024u] == 0x20u);
+    g_pb_post_err = 0u;
+    g_pb_post_pixfmt = 1u;
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(y_plane[54u * 1024u] == 0x20u);
+    g_pb_post_pixfmt = 0u;
+
+    /* ---- 8. Clear & coexistence: 3:2 owners vs pb_lut_owner + P-PB-01 guard ---- */
     wr8(FW_PB_MOVIEPLAY_ACTIVE_VA, 1u);
     z52_mp_disp_clear(Z52_MP_DISP_OWNER_LIVE_PHOTO);
     z52_mp_disp_clear(Z52_MP_DISP_OWNER_H265_OG);
@@ -552,11 +732,26 @@ int main(void) {
     assert(rd64(FW_MP_TASK2_CB_SLOT_VA) != FW_MP_TASK2_CB_ORIG_VA);
     assert(rd64(FW_PB_DEC_CB_SLOT_VA)   != FW_PB_DEC_CB_ORIG_VA);
 
+    /* MoviePlay exits: clearing 3:2 restores Task 1/2, but keeps slot 3 alive while pb_lut_owner==1! */
     wr8(FW_PB_MOVIEPLAY_ACTIVE_VA, 0u);
     z52_mp_disp_clear(Z52_MP_DISP_OWNER_NRAW_OG);
     assert(rd64(FW_MP_TASK1_CB_SLOT_VA) == FW_MP_TASK1_CB_ORIG_VA);
     assert(rd64(FW_MP_TASK2_CB_SLOT_VA) == FW_MP_TASK2_CB_ORIG_VA);
+    assert(rd64(FW_PB_DEC_CB_SLOT_VA)   != FW_PB_DEC_CB_ORIG_VA);
+
+    /* Disarming pb_lut_owner restores slot 3 cleanly */
+    assert(z52_mp_disp_set_pb_lut_owner(0) == 1);
     assert(rd64(FW_PB_DEC_CB_SLOT_VA)   == FW_PB_DEC_CB_ORIG_VA);
+
+    /* Standalone pb_lut_owner(1) installs ONLY slot 3, leaving Task 1/2 untouched */
+    assert(z52_mp_disp_set_pb_lut_owner(1) == 1);
+    assert(rd64(FW_MP_TASK1_CB_SLOT_VA) == FW_MP_TASK1_CB_ORIG_VA);
+    assert(rd64(FW_MP_TASK2_CB_SLOT_VA) == FW_MP_TASK2_CB_ORIG_VA);
+    assert(rd64(FW_PB_DEC_CB_SLOT_VA)   != FW_PB_DEC_CB_ORIG_VA);
+    assert(z52_mp_disp_set_pb_lut_owner(0) == 1);
+    assert(rd64(FW_PB_DEC_CB_SLOT_VA)   == FW_PB_DEC_CB_ORIG_VA);
+
+    z52_lv_pipe_clear_video_3dlut();
     assert(g_nctg_lock_calls > 0u && g_nctg_lock_depth == 0);
 
     printf("MP_DISP_HOST_ALL_OK\n");
@@ -569,9 +764,12 @@ int main(void) {
             hpath.write_text(harness, encoding="utf-8")
             res = compile_and_run_host_c(
                 self,
-                [hpath, MP_DISP_C],
+                [hpath, MP_DISP_C, LV_LUT3D_C],
                 include_dirs=[gen_dir, FW_DIR, *RUNTIME_INCLUDE_DIRS],
-                ram_slots={"mp_disp": (0x0A165F9440, 64)},
+                ram_slots={
+                    "gate": (0x0A165F0100, 0x640),
+                    "mp_disp": (0x0A165F9440, 64),
+                },
                 extra_flags=["-DZ52_MP_DISP_HOST_HOOKS=1"],
                 compiler=cc,
                 exe_name="test_mp_disp_host",

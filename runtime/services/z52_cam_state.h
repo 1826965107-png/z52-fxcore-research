@@ -85,6 +85,19 @@ static inline int z52_cam_is_playback_active(void) {
 #endif
 }
 
+/* Return 1 iff native MoviePlay session is actively running (FW_CAM_MOVIEPLAY_ACTIVE_VA != 0). */
+static inline int z52_cam_is_movieplay_active(void) {
+#ifdef Z52_CAM_STATE_HOST_HOOKS
+    return 0;
+#elif defined(__aarch64__) && defined(FW_CAM_MOVIEPLAY_ACTIVE_VA)
+    return (*(const volatile uint8_t *)(uintptr_t)FW_CAM_MOVIEPLAY_ACTIVE_VA != 0u) ? 1 : 0;
+#elif defined(Z52_CAM_STATE_TEST_MP_VA)
+    return (*(const volatile uint32_t *)(uintptr_t)Z52_CAM_STATE_TEST_MP_VA != 0u) ? 1 : 0;
+#else
+    return 0;
+#endif
+}
+
 static inline int z52_cam_is_recording(void) {
 #ifdef Z52_CAM_STATE_HOST_HOOKS
     return z52_cam_host_is_recording();
