@@ -77,6 +77,7 @@ class LivePhotoFeature(Feature):
     include_dirs = (FEAT_DIR,)
     tick_fn = "z52_live_photo_tick"
     uses_w5_dec_cb = True
+    uses_mp_disp = True
     ram_bytes = 16384
     ram_align = 64
     ram_arena = "patch_ext"

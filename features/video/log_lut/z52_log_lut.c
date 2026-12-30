@@ -12,6 +12,7 @@
 #include "z52_hud_addrs.h"
 #include "z52_i18n.h"
 #include "z52_lv_pipe.h"
+#include "z52_mp_disp.h"
 #include "z52_osd.h"
 #include "z52_settings.h"
 #include "z52_ui_kit.h"
@@ -366,6 +367,7 @@ static int log_lut_verify_active_or_invalidate(volatile z52_log_lut_state_t *st)
         st->scan_done          = 0u;
         st->pending_preview    = 0u;
         z52_lv_pipe_clear_video_3dlut();
+        (void)z52_mp_disp_set_pb_lut_owner(0);
         log_lut_hw_va_teardown(st);
         uint32_t fc_active = ((z52_core_ram()->osd.active_mask & Z52_OSD_OWNER_FC) != 0u ||
                               z52_lv_pipe_fc_active()) ? 1u : 0u;
@@ -577,9 +579,11 @@ void z52_log_lut_tick(void) {
                     (st->force_preview != 0u || (in_video && !hdr_flag && is_log_tone != 0u)));
     if (want_v3d && log_lut_ensure_v3d_ready(st, mode) &&
         z52_lv_pipe_set_video_3dlut((const z52_video_3dlut_t *)(uintptr_t)Z52_LUT_VIDEO_3D_VA)) {
-        /* Armed via Layer-2 LV pipeline driver */
+        /* Armed via Layer-2 LV pipeline driver + Playback static cover preview worker */
+        (void)z52_mp_disp_set_pb_lut_owner(1);
     } else {
         z52_lv_pipe_clear_video_3dlut();
+        (void)z52_mp_disp_set_pb_lut_owner(0);
         if (target == Z52_LOG_LUT_HW_VA_PASSTHROUGH) {
             target = Z52_LOG_LUT_HW_VA_NONE;
         }
@@ -664,6 +668,7 @@ int z52_log_lut_pick_slot(uint32_t slot) {
         st->hw_va_slot         = 0u;
         log_lut_update_active_va(st);
         z52_lv_pipe_clear_video_3dlut();
+        (void)z52_mp_disp_set_pb_lut_owner(0);
         z52_core_ram()->osd.active_mask &= ~Z52_OSD_OWNER_LOG_LUT;
         z52_mem_wmb();
 
@@ -754,6 +759,7 @@ int z52_log_lut_pick_slot(uint32_t slot) {
 
     /* 3. Detach live LV 3D LUT pointer before decoding validated 17^3 LUT into VIDEO_3D_VA */
     z52_lv_pipe_clear_video_3dlut();
+    (void)z52_mp_disp_set_pb_lut_owner(0);
     z52_video_3dlut_t *v3d = (z52_video_3dlut_t *)(uintptr_t)Z52_LUT_VIDEO_3D_VA;
     int32_t drc = z52_zvl_validate_and_decode(stage, meta.file_size, slot, NULL, v3d);
     z52_lut_scratch_unlock();

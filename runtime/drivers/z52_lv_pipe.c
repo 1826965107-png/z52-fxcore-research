@@ -1,6 +1,7 @@
 #include "z52_lv_pipe.h"
 #include "z52_gate.h"
 #include "z52_mem.h"
+#include "z52_pb_bridge_addrs.h"
 
 #if defined(__aarch64__) && defined(__ARM_NEON)
 #include <arm_neon.h>
@@ -782,6 +783,28 @@ static void lv_fc_reset_pair(z52_lv_pipe_cache_t *cache) {
     }
 }
 
+/* Lock-free check whether the active MoviePlay clip is a verified Log video
+ * (N-Log, S-Log3, or Log3G10). Fails closed (0) on cache miss or SDR/HLG. */
+static int lv_pipe_movieplay_is_log_clip(void) {
+    if (z52_mem_to_pa(FW_PB_CUR_FID_VA, 4ULL) == 0ULL ||
+        z52_mem_to_pa(FW_NCTG_CACHE_FID_VA, 4ULL) == 0ULL ||
+        z52_mem_to_pa(FW_NCTG_PARSED_VA, FW_NCTG_PC_NAME_OFF + 20ULL) == 0ULL) {
+        return 0;
+    }
+    uint32_t cur_fid = *(const volatile uint32_t *)(uintptr_t)FW_PB_CUR_FID_VA;
+    uint32_t ext = cur_fid & 0xFu;
+    if (cur_fid == 0u ||
+        (ext != FW_DCF_EXT_MOV && ext != FW_DCF_EXT_NEV && ext != FW_DCF_EXT_MP4)) {
+        return 0;
+    }
+    if (*(const volatile uint32_t *)(uintptr_t)FW_NCTG_CACHE_FID_VA != cur_fid) {
+        return 0;
+    }
+    const volatile uint8_t *base = (const volatile uint8_t *)(uintptr_t)FW_NCTG_PARSED_VA;
+    uint32_t tone_tag = *(const volatile uint32_t *)(const volatile void *)(base + FW_NCTG_TONE_TAG_OFF);
+    return z52_nctg_is_log_clip_raw(tone_tag, base + FW_NCTG_PC_NAME_OFF);
+}
+
 static int lv_pipe_grade_frame(
     uint64_t desc,
     uint64_t *disp_regs,
@@ -813,14 +836,23 @@ static int lv_pipe_grade_frame(
         return 0;
     }
 
-    /* Never grade Playback / MoviePlay frames (including Live Photo SDR playback
-     * when shoot_mode == 1 with Video 3D LUT or False Color armed). */
+    /* Playback / MoviePlay gating:
+     *   - False Color & non-MoviePlay Playback are 100% bypassed.
+     *   - Live Photo borrowed-shell MoviePlay (pb_lut_inhibit_mask != 0) is 100% bypassed.
+     *   - Video 3D LUT in active MoviePlay grades ONLY verified Log clips
+     *     (N-Log / S-Log3 / Log3G10); SDR and HLG clips are bypassed. */
     if (z52_cam_is_playback_active()) {
-        z52_lv_pipe_note_bypass(owner, Z52_LV_BYPASS_DISP_STATE);
-        if (task_submit) {
-            lv_fc_reset_pair(cache);
+        int allow_mp_lut = (owner == Z52_LV_OWNER_LOG_LUT &&
+                            !z52_lv_pipe_pb_lut_inhibited() &&
+                            z52_cam_is_movieplay_active() &&
+                            lv_pipe_movieplay_is_log_clip());
+        if (!allow_mp_lut) {
+            z52_lv_pipe_note_bypass(owner, Z52_LV_BYPASS_DISP_STATE);
+            if (task_submit) {
+                lv_fc_reset_pair(cache);
+            }
+            return 0;
         }
-        return 0;
     }
 
     /* Require active LiveView (disp_state <= 1) and Video shoot mode (1).

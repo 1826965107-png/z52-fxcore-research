@@ -133,7 +133,8 @@ typedef struct z52_lv_pipe_cache {
     uint32_t frame_seq;                         /* +0x628: monotonic frame evaluation sequence */
     uint32_t last_owner;                        /* +0x62C: last resolved Z52_LV_OWNER_* */
     uint32_t last_bypass_reason;                /* +0x630: Z52_LV_BYPASS_* for latest frame */
-    uint32_t _reserved[3];                      /* +0x634..+0x63F: pad to 1,600 B (0x640) */
+    uint32_t pb_lut_inhibit_mask;               /* +0x634: bitmask suppressing Playback/MoviePlay LUT (e.g. Live Photo) */
+    uint32_t _reserved[2];                      /* +0x638..+0x63F: pad to 1,600 B (0x640) */
 } z52_lv_pipe_cache_t;
 
 _Static_assert(sizeof(z52_lv_pipe_cache_t) == 1600u, "z52_lv_pipe_cache_t must be 1600 bytes");
@@ -347,8 +348,68 @@ static inline void z52_lv_guard_init(z52_lv_pipe_cache_t *c) {
     c->frame_seq           = 0u;
     c->last_owner          = Z52_LV_OWNER_NONE;
     c->last_bypass_reason  = Z52_LV_BYPASS_NONE;
+    c->pb_lut_inhibit_mask = 0u;
     z52_mem_wmb();
     c->magic = Z52_LV_CACHE_MAGIC;
+}
+
+/* Playback/MoviePlay Video 3D LUT inhibit bitmask (e.g. Live Photo borrowed-shell playback). */
+#define Z52_LV_PB_INHIBIT_LIVE_PHOTO (1u << 0)
+
+static inline void z52_lv_pipe_set_pb_lut_inhibit(uint32_t mask) {
+    if (mask == 0u) return;
+    z52_lv_pipe_cache_t *c = z52_lv_pipe_cache();
+    z52_lv_guard_init(c);
+    (void)__atomic_or_fetch(&c->pb_lut_inhibit_mask, mask, __ATOMIC_ACQ_REL);
+}
+
+static inline void z52_lv_pipe_clear_pb_lut_inhibit(uint32_t mask) {
+    if (mask == 0u) return;
+    z52_lv_pipe_cache_t *c = z52_lv_pipe_cache();
+    if (c->magic == Z52_LV_CACHE_MAGIC) {
+        (void)__atomic_and_fetch(&c->pb_lut_inhibit_mask, ~mask, __ATOMIC_ACQ_REL);
+    }
+}
+
+static inline int z52_lv_pipe_pb_lut_inhibited(void) {
+    const z52_lv_pipe_cache_t *c = z52_lv_pipe_cache();
+    if (c->magic != Z52_LV_CACHE_MAGIC) {
+        return 0;
+    }
+    return (__atomic_load_n(&c->pb_lut_inhibit_mask, __ATOMIC_ACQUIRE) != 0u) ? 1 : 0;
+}
+
+/* Pure Layer-2 NCTG Log clip classifier (shared by z52_lv_pipe & z52_mp_disp):
+ *   - tone_tag == 2 (N-Log): native N-Log (.MOV / .NEV / .MP4 proxy)
+ *   - tone_tag == 1 (SDR) AND Picture Control name starts with "S-LOG3" or "LOG3G10":
+ *     Multi-Log H.265 .MOV (whose +0xB0 was written as 1 by z52_nctg_tone_tag)
+ *   - All other SDR (1), HLG (3), or unknown clips return 0 (bypass). */
+static inline int z52_nctg_is_log_clip_raw(
+    uint32_t tone_tag, const volatile uint8_t *pc_name_20) {
+    if (tone_tag == 2u) {
+        return 1;
+    }
+    if (tone_tag == 1u && pc_name_20 != (const volatile uint8_t *)0) {
+        uint8_t c0 = pc_name_20[0];
+        if (c0 == (uint8_t)'S' &&
+            pc_name_20[1] == (uint8_t)'-' &&
+            pc_name_20[2] == (uint8_t)'L' &&
+            pc_name_20[3] == (uint8_t)'O' &&
+            pc_name_20[4] == (uint8_t)'G' &&
+            pc_name_20[5] == (uint8_t)'3') {
+            return 1;
+        }
+        if (c0 == (uint8_t)'L' &&
+            pc_name_20[1] == (uint8_t)'O' &&
+            pc_name_20[2] == (uint8_t)'G' &&
+            pc_name_20[3] == (uint8_t)'3' &&
+            pc_name_20[4] == (uint8_t)'G' &&
+            pc_name_20[5] == (uint8_t)'1' &&
+            pc_name_20[6] == (uint8_t)'0') {
+            return 1;
+        }
+    }
+    return 0;
 }
 
 /* ---- Public Layer-2 Request, Statistics, Borrow & Guard APIs (Layer-3 features use ONLY these) ---- */

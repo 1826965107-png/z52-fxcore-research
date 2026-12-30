@@ -1,4 +1,6 @@
 #include "nraw_internal.h"
+#include "z52_mp_disp.h"
+#include "z52_pb_bridge_addrs.h"
 
 typedef uint64_t (*nctg_fn_t)(
     uint64_t a0, uint64_t a1, uint64_t a2, uint64_t a3,
@@ -60,8 +62,53 @@ void z52_nraw_og_init_if_needed(volatile z52_nraw_opengate_state_t *st) {
     st->magic = Z52_NRAW_OG_MAGIC;
 }
 
+static inline int og_is_3_2_raw_dims(uint16_t w, uint16_t h) {
+    return ((w == 4032u && h == 2688u) || (w == 6048u && h == 4032u)) ? 1 : 0;
+}
+
+static int og_mp_disp_is_3_2(uint32_t cur_fid, uint16_t info_w, uint16_t info_h) {
+    if (!z52_feature_enabled(Z52_FEAT_OPENGATE_NRAW)) {
+        return 0;
+    }
+    uint32_t ext = cur_fid & 0xFu;
+    if (ext == FW_DCF_EXT_NEV) {
+        /* Single-image cover preview of .NEV: check DCF/img_info first, then NCTG +0xA4/+0xA6. */
+        if (og_is_3_2_raw_dims(info_w, info_h)) {
+            return 1;
+        }
+        z52_mp_disp_nctg_t nctg;
+        if (!z52_mp_disp_read_nctg_snapshot(cur_fid, &nctg)) {
+            return 0;
+        }
+        return og_is_3_2_raw_dims(nctg.main_w, nctg.main_h);
+    }
+    if (ext == FW_DCF_EXT_MP4) {
+        /* Validate directly against NCTG: MoviePlay passes 1920x1080 while Cover Preview
+         * img_info[+0x396/+0x398] carries the paired NEV's 6048x4032 / 4032x2688 dims. */
+        z52_mp_disp_nctg_t nctg;
+        if (!z52_mp_disp_read_nctg_snapshot(cur_fid, &nctg)) {
+            return 0;
+        }
+        if (nctg.proxy_valid != 1u || nctg.proxy_flag != 1u ||
+            nctg.main_w != 1920u || nctg.main_h != 1080u) {
+            return 0;
+        }
+        return og_is_3_2_raw_dims(nctg.orig_w, nctg.orig_h);
+    }
+    return 0;
+}
+
+static void og_sync_mp_disp(void) {
+    if (z52_feature_enabled(Z52_FEAT_OPENGATE_NRAW)) {
+        (void)z52_mp_disp_set(Z52_MP_DISP_OWNER_NRAW_OG, og_mp_disp_is_3_2);
+    } else {
+        z52_mp_disp_clear(Z52_MP_DISP_OWNER_NRAW_OG);
+    }
+}
+
 void z52_nraw_opengate_init(void) {
     z52_nraw_og_init_if_needed(z52_nraw_og_state());
+    og_sync_mp_disp();
 }
 
 void z52_nraw_og_sync_from_persist(volatile z52_nraw_opengate_state_t *st) {
@@ -581,6 +628,7 @@ void z52_nraw_opengate_tick(void) {
     volatile z52_nraw_opengate_state_t *st = z52_nraw_og_state();
     z52_nraw_og_init_if_needed(st);
     z52_nraw_og_sync_from_persist(st);
+    og_sync_mp_disp();
     uint32_t q = z52_feature_enabled(Z52_FEAT_NRAW_TIERS) ? st->quality_mode : 0u;
     uint32_t factor = og_in_movie_nraw(st) ? quality_to_tenc_factor(q) : 15u;
     uint32_t prev_factor = st->applied_tenc_factor;

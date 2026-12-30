@@ -222,11 +222,16 @@ class TestLvPipelineRuntimeAndPureRo(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 #include "fw_api.h"
+#include "z52_pb_bridge_addrs.h"
 
 static uint8_t  g_ram[4096];
 static uint32_t g_shoot_mode = 1u;
 static uint32_t g_disp_state = 1u;
 static uint32_t g_pb_active  = 0u;
+static uint32_t g_mp_active  = 0u;
+static uint32_t g_cur_fid    = 0u;
+static uint32_t g_nctg_fid   = 0u;
+static uint8_t  g_nctg_buf[0x400];
 static uint32_t g_drv_dim    = (64u << 16) | 64u;
 static uint16_t g_drv_ystr   = 64u;
 static uint16_t g_drv_uvstr  = 64u;
@@ -251,6 +256,9 @@ static uint64_t g_queue[4 * FW_LV_QUEUE_STRIDE / 8];
 #undef FW_DISP0_BASE
 #undef FW_DISP1_BASE
 #undef FW_LV_QUEUE_VA
+#undef FW_PB_CUR_FID_VA
+#undef FW_NCTG_CACHE_FID_VA
+#undef FW_NCTG_PARSED_VA
 
 #define Z52_STATE_RAM_VA          ((uint64_t)(uintptr_t)g_ram)
 #define Z52_RAM_GATE_VA           (Z52_STATE_RAM_VA + 0x200ULL)
@@ -258,6 +266,10 @@ static uint64_t g_queue[4 * FW_LV_QUEUE_STRIDE / 8];
 #define FW_SHOOT_MODE_VA          ((uint64_t)(uintptr_t)&g_shoot_mode)
 #define FW_DISP_VA_STATE_VA       ((uint64_t)(uintptr_t)&g_disp_state)
 #define Z52_CAM_STATE_TEST_PB_VA  ((uint64_t)(uintptr_t)&g_pb_active)
+#define Z52_CAM_STATE_TEST_MP_VA  ((uint64_t)(uintptr_t)&g_mp_active)
+#define FW_PB_CUR_FID_VA          ((uint64_t)(uintptr_t)&g_cur_fid)
+#define FW_NCTG_CACHE_FID_VA      ((uint64_t)(uintptr_t)&g_nctg_fid)
+#define FW_NCTG_PARSED_VA         ((uint64_t)(uintptr_t)g_nctg_buf)
 #define FW_DISP_DRV_DIM_VA        ((uint64_t)(uintptr_t)&g_drv_dim)
 #define FW_DISP_DRV_Y_STRIDE_VA   ((uint64_t)(uintptr_t)&g_drv_ystr)
 #define FW_DISP_DRV_UV_STRIDE_VA  ((uint64_t)(uintptr_t)&g_drv_uvstr)
@@ -403,17 +415,93 @@ int main(void) {
     assert(borrowed->fc_input_y == prev_in_y);
     z52_lv_pipe_release_borrow();
 
-    /* 3b. Playback / MoviePlay bypasses Video 3D LUT even when disp_state==0 & shoot_mode==1 */
+    /* 3b. Non-MoviePlay Playback bypasses Video 3D LUT even when disp_state==0 & shoot_mode==1 */
     g_pb_active = 1u;
+    g_mp_active = 0u;
     memset(ybuf[2], 0x20, sizeof(ybuf[2]));
     memset(uvbuf[2], 0x80, sizeof(uvbuf[2]));
-    set_retained((uint64_t)(uintptr_t)ybuf[2], (uint64_t)(uintptr_t)uvbuf[2], FW_LV_FMT_NV12_8BIT);
+    memset(g_queue, 0, sizeof(g_queue)); /* Playback/MoviePlay does not use ISP LV queue */
     fill_req(req, FW_LV_FMT_NV12_8BIT, ybuf[2], uvbuf[2], 0u);
     z52_lv_pipe_task_submit_before(r53);
     z52_lv_pipe_get_stats(&st);
     assert(st.log_lut_frames == 1u);
     assert(st.last_bypass_reason == Z52_LV_BYPASS_DISP_STATE);
     assert(ybuf[2][0] == 0x20u);
+
+    /* 3c. Active MoviePlay Log LUT grading & strict bypasses:
+     *     N-Log / S-Log3 / Log3G10 graded; Live Photo inhibit, SDR, HLG, and False Color bypassed. */
+    g_mp_active = 1u;
+    g_cur_fid   = 0x00100005u; /* .MOV */
+    g_nctg_fid  = g_cur_fid;
+
+    /* N-Log (+0xB0 == 2) -> GRADED */
+    memset(g_nctg_buf, 0, sizeof(g_nctg_buf));
+    *(uint32_t *)(g_nctg_buf + FW_NCTG_TONE_TAG_OFF) = FW_NCTG_TONE_NLOG;
+    memset(ybuf[2], 0x20, sizeof(ybuf[2]));
+    memset(uvbuf[2], 0x80, sizeof(uvbuf[2]));
+    z52_lv_pipe_task_submit_before(r53);
+    z52_lv_pipe_get_stats(&st);
+    assert(st.log_lut_frames == 2u && st.last_bypass_reason == Z52_LV_BYPASS_NONE);
+    assert(ybuf[2][0] == 0x55u);
+
+    /* S-Log3 (+0xB0 == 1, +0x300 == "S-LOG3") -> GRADED */
+    memset(g_nctg_buf, 0, sizeof(g_nctg_buf));
+    *(uint32_t *)(g_nctg_buf + FW_NCTG_TONE_TAG_OFF) = FW_NCTG_TONE_SDR;
+    memcpy(g_nctg_buf + FW_NCTG_PC_NAME_OFF, "S-LOG3", 6u);
+    memset(ybuf[2], 0x20, sizeof(ybuf[2]));
+    memset(uvbuf[2], 0x80, sizeof(uvbuf[2]));
+    z52_lv_pipe_task_submit_before(r53);
+    z52_lv_pipe_get_stats(&st);
+    assert(st.log_lut_frames == 3u && ybuf[2][0] == 0x55u);
+
+    /* Log3G10 (+0xB0 == 1, +0x300 == "LOG3G10") -> GRADED */
+    memset(g_nctg_buf, 0, sizeof(g_nctg_buf));
+    *(uint32_t *)(g_nctg_buf + FW_NCTG_TONE_TAG_OFF) = FW_NCTG_TONE_SDR;
+    memcpy(g_nctg_buf + FW_NCTG_PC_NAME_OFF, "LOG3G10", 7u);
+    memset(ybuf[2], 0x20, sizeof(ybuf[2]));
+    memset(uvbuf[2], 0x80, sizeof(uvbuf[2]));
+    z52_lv_pipe_task_submit_before(r53);
+    z52_lv_pipe_get_stats(&st);
+    assert(st.log_lut_frames == 4u && ybuf[2][0] == 0x55u);
+
+    /* Live Photo inhibit -> 100% BYPASSED even if NCTG were N-Log */
+    *(uint32_t *)(g_nctg_buf + FW_NCTG_TONE_TAG_OFF) = FW_NCTG_TONE_NLOG;
+    z52_lv_pipe_set_pb_lut_inhibit(Z52_LV_PB_INHIBIT_LIVE_PHOTO);
+    assert(z52_lv_pipe_pb_lut_inhibited() == 1);
+    memset(ybuf[2], 0x20, sizeof(ybuf[2]));
+    z52_lv_pipe_task_submit_before(r53);
+    z52_lv_pipe_get_stats(&st);
+    assert(st.log_lut_frames == 4u && st.last_bypass_reason == Z52_LV_BYPASS_DISP_STATE);
+    assert(ybuf[2][0] == 0x20u);
+    z52_lv_pipe_clear_pb_lut_inhibit(Z52_LV_PB_INHIBIT_LIVE_PHOTO);
+    assert(z52_lv_pipe_pb_lut_inhibited() == 0);
+
+    /* SDR video (+0xB0 == 1, "STANDARD") -> BYPASSED */
+    memset(g_nctg_buf, 0, sizeof(g_nctg_buf));
+    *(uint32_t *)(g_nctg_buf + FW_NCTG_TONE_TAG_OFF) = FW_NCTG_TONE_SDR;
+    memcpy(g_nctg_buf + FW_NCTG_PC_NAME_OFF, "STANDARD", 8u);
+    memset(ybuf[2], 0x20, sizeof(ybuf[2]));
+    z52_lv_pipe_task_submit_before(r53);
+    z52_lv_pipe_get_stats(&st);
+    assert(st.log_lut_frames == 4u && ybuf[2][0] == 0x20u);
+
+    /* HLG video (+0xB0 == 3) -> BYPASSED */
+    *(uint32_t *)(g_nctg_buf + FW_NCTG_TONE_TAG_OFF) = FW_NCTG_TONE_HLG;
+    memset(ybuf[2], 0x20, sizeof(ybuf[2]));
+    z52_lv_pipe_task_submit_before(r53);
+    z52_lv_pipe_get_stats(&st);
+    assert(st.log_lut_frames == 4u && ybuf[2][0] == 0x20u);
+
+    /* False Color during N-Log MoviePlay -> 100% BYPASSED */
+    *(uint32_t *)(g_nctg_buf + FW_NCTG_TONE_TAG_OFF) = FW_NCTG_TONE_NLOG;
+    assert(z52_lv_pipe_set_fc_lut(fc_lut) == 1);
+    memset(ybuf[2], 0x20, sizeof(ybuf[2]));
+    z52_lv_pipe_task_submit_before(r53);
+    z52_lv_pipe_get_stats(&st);
+    assert(st.fc_frames == 1u && st.log_lut_frames == 4u && ybuf[2][0] == 0x20u);
+    assert(z52_lv_pipe_clear_fc_lut() == 1);
+
+    g_mp_active = 0u;
     g_pb_active = 0u;
 
     /* 4. Mode switch to Photo (shoot_mode=0) invalidates stale video frame pairing */
@@ -459,6 +547,7 @@ int main(void) {
             RUNTIME_DIR / "services" / "z52_crc32.c",
             RUNTIME_DIR / "drivers" / "z52_osd_badge.c",
             RUNTIME_DIR / "drivers" / "z52_w5_dec_cb.c",
+            RUNTIME_DIR / "drivers" / "z52_mp_disp.c",
             RUNTIME_DIR / "drivers" / "z52_lv_pipe.c",
             RUNTIME_DIR / "drivers" / "z52_lv_lut3d.c",
             RUNTIME_DIR / "drivers" / "z52_disp_va.c",
@@ -475,7 +564,11 @@ int main(void) {
             self,
             sources,
             include_dirs=[FW_DIR, *RUNTIME_INCLUDE_DIRS],
-            ram_slots={"gate": (0x0A165F0100, 0x640), "w5_dec_cb": (0x0A165F0800, 0x40)},
+            ram_slots={
+                "gate": (0x0A165F0100, 0x640),
+                "w5_dec_cb": (0x0A165F0800, 0x40),
+                "mp_disp": (0x0A165F0840, 0x40),
+            },
         )
 
     def test_z52_ctl_extracts_all_16_lut_slots(self) -> None:

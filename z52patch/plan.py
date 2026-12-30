@@ -58,6 +58,8 @@ if TYPE_CHECKING:
 VALID_BUILD_MODES: tuple[str, ...] = ("static", "dynamic")
 W5_DEC_CB_RAM_BYTES = 64
 W5_DEC_CB_RAM_ALIGN = 64
+MP_DISP_RAM_BYTES = 64
+MP_DISP_RAM_ALIGN = 64
 FILE_BROWSE_RAM_BYTES = 256
 FILE_BROWSE_RAM_ALIGN = 64
 ASSET_SVC_RAM_BYTES = 2048
@@ -769,6 +771,7 @@ def _stage_allocate_resources(
     has_png: bool,
     has_card_settings: bool,
     has_w5_dec_cb: bool = False,
+    has_mp_disp: bool = False,
 ) -> tuple[
     list[PlannedRamSlot],
     tuple[int, int, int],
@@ -918,6 +921,8 @@ def _stage_allocate_resources(
         _reserve_ram("card_cfg", CARD_CFG_RAM_BYTES, CARD_CFG_RAM_ALIGN)
     if has_w5_dec_cb:
         _reserve_ram("w5_dec_cb", W5_DEC_CB_RAM_BYTES, W5_DEC_CB_RAM_ALIGN)
+    if has_mp_disp:
+        _reserve_ram("mp_disp", MP_DISP_RAM_BYTES, MP_DISP_RAM_ALIGN)
     if has_file_browse:
         _reserve_ram("file_browse", FILE_BROWSE_RAM_BYTES, FILE_BROWSE_RAM_ALIGN)
     if has_asset_svc:
@@ -1054,6 +1059,7 @@ def _stage_collect_sources(
     has_settings: bool,
     has_card_settings: bool,
     has_w5_dec_cb: bool = False,
+    has_mp_disp: bool = False,
     has_file_browse: bool = False,
     has_asset_svc: bool = False,
 ) -> tuple[list[PlannedSource], list[Path]]:
@@ -1120,6 +1126,12 @@ def _stage_collect_sources(
                 RUNTIME_DRIVERS_DIR / "z52_w5_dec_cb.c",
                 "w5_dec_cb",
                 "Linked into WL.PATCH for shared Wave5 MoviePlay decoder CB arbitrator",
+            )
+        if has_mp_disp:
+            _add_linked(
+                RUNTIME_DRIVERS_DIR / "z52_mp_disp.c",
+                "mp_disp",
+                "Linked into WL.PATCH for shared MoviePlay LCD 3:2 display rect arbitrator",
             )
         if has_settings:
             _add_linked(
@@ -1206,6 +1218,12 @@ def _stage_collect_sources(
                 RUNTIME_DRIVERS_DIR / "z52_w5_dec_cb.c",
                 "w5_dec_cb",
                 "Linked into static image for shared Wave5 MoviePlay decoder CB arbitrator",
+            )
+        if has_mp_disp:
+            _add_linked(
+                RUNTIME_DRIVERS_DIR / "z52_mp_disp.c",
+                "mp_disp",
+                "Linked into static image for shared MoviePlay LCD 3:2 display rect arbitrator",
             )
         if has_settings:
             _add_linked(
@@ -1307,6 +1325,7 @@ def plan_build(
     )
     has_card_settings = any(r.spec.storage == "card" for r in resolved_settings)
     has_w5_dec_cb = any(getattr(f, "uses_w5_dec_cb", False) for f in active_for_hooks_png)
+    has_mp_disp = any(getattr(f, "uses_mp_disp", False) for f in active_for_hooks_png)
     (
         ram_slots_ordered,
         (ram_pri, ram_ext, ram_pext),
@@ -1325,6 +1344,7 @@ def plan_build(
         has_png=bool(resolved_png),
         has_card_settings=has_card_settings,
         has_w5_dec_cb=has_w5_dec_cb,
+        has_mp_disp=has_mp_disp,
     )
     has_file_browse = any(slot.owner == "file_browse" for slot in ram_slots_ordered)
     has_asset_svc = any(slot.owner == "asset_svc" for slot in ram_slots_ordered)
@@ -1337,6 +1357,7 @@ def plan_build(
         has_settings=bool(resolved_settings),
         has_card_settings=has_card_settings,
         has_w5_dec_cb=has_w5_dec_cb,
+        has_mp_disp=has_mp_disp,
         has_file_browse=has_file_browse,
         has_asset_svc=has_asset_svc,
     )
