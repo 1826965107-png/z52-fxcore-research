@@ -349,7 +349,7 @@ int32_t z52_asset_exec_delete(
 /* ---- Single-Owner card_cfg + Rolling Witness + 128-bit SD CID Recovery ---- */
 
 uint8_t z52_asset_next_witness(uint8_t prev_witness);
-int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io);
+int32_t z52_asset_cfg_flush_if_dirty(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io);
 
 int32_t z52_asset_confirm_selection(
     z52_asset_svc_ctx_t    *ctx,

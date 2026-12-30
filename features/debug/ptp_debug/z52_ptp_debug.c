@@ -32,15 +32,44 @@ static void ptp_refresh_gate(z52_ptp_debug_ram_t *st) {
         }
         if (mount_ok) {
 #ifndef Z52_PTP_HOST_TEST
-            /* M6: Avoid SD IPC polling during active movie recording; preserve last gate state */
-            if (z52_cam_is_recording()) {
+            uint32_t recheck = __atomic_exchange_n(&st->gate_recheck_req, 0u, __ATOMIC_ACQ_REL);
+            /* Physical SD ('A'/'B'): WL.DBG cannot change while mount_gen is unchanged unless
+             * explicitly re-checked (boot / USB session change). Caching avoids 20 Hz SD VFS
+             * IPC stalls during LiveView AF 30->60 fps transitions; card removal flips cur_gen
+             * immediately via passive mount_gen tracking with zero FS IPC. */
+            if (drv != 'Q' &&
+                recheck == 0u &&
+                st->dbg_gate_drive == (uint32_t)(uint8_t)drv &&
+                st->dbg_gate_checked_gen == locked_gen) {
                 active = __atomic_load_n(&st->dbg_gate_active, __ATOMIC_ACQUIRE);
-            } else
-#endif
+            } else if (z52_cam_is_recording()) {
+                /* M6: Avoid SD IPC polling during active movie recording; preserve last gate state */
+                active = __atomic_load_n(&st->dbg_gate_active, __ATOMIC_ACQUIRE);
+                if (recheck != 0u) {
+                    __atomic_store_n(&st->gate_recheck_req, 1u, __ATOMIC_RELEASE);
+                }
+            } else {
+                if (z52_fs_exists_on_drive(drv, "Z52\\WL.DBG")) {
+                    active = 1u;
+                }
+                if (drv != 'Q') {
+                    st->dbg_gate_checked_gen = locked_gen;
+                }
+            }
+#else
+            (void)__atomic_exchange_n(&st->gate_recheck_req, 0u, __ATOMIC_ACQ_REL);
             if (z52_fs_exists_on_drive(drv, "Z52\\WL.DBG")) {
                 active = 1u;
             }
+            if (drv != 'Q') {
+                st->dbg_gate_checked_gen = locked_gen;
+            }
+#endif
+        } else {
+            st->dbg_gate_checked_gen = 0u;
         }
+    } else {
+        st->dbg_gate_checked_gen = 0u;
     }
 
     uint32_t was_active = __atomic_load_n(&st->dbg_gate_active, __ATOMIC_ACQUIRE);
@@ -94,6 +123,7 @@ void z52_ptp_on_session_change(z52_ptp_debug_ram_t *st, uint32_t new_sid) {
     z52_ptp_wp_request_disarm(st);
     __atomic_store_n(&st->fs_close_pending, 1u, __ATOMIC_RELEASE);
     __atomic_store_n(&st->snap_release_pending, 1u, __ATOMIC_RELEASE);
+    __atomic_store_n(&st->gate_recheck_req, 1u, __ATOMIC_RELEASE);
     (void)z52_rtos_signal(z52_rtos_task_id(&st->task));
     z52_ptp_ext_session_fn_t sess_fn = __atomic_load_n(&st->ext_sess_fn, __ATOMIC_ACQUIRE);
     if (sess_fn) {
@@ -241,7 +271,8 @@ void z52_ptp_poll(void) {
     }
     st->task_ticks++;
     z52_ptp_vbar_ensure_local();
-    if (ptp_should_refresh_gate(st)) {
+    if (ptp_should_refresh_gate(st) ||
+        __atomic_load_n(&st->gate_recheck_req, __ATOMIC_ACQUIRE) != 0u) {
         ptp_refresh_gate(st);
     }
     /* C2: Complete pending SMP hardware watchpoint disarm & SD fd cleanup in RTOS task context */
@@ -360,6 +391,7 @@ static int z52_ptp_has_immediate_work(const z52_ptp_debug_ram_t *st) {
     if (__atomic_load_n(&st->fs_close_pending, __ATOMIC_ACQUIRE) != 0u) return 1;
     if (__atomic_load_n(&st->snap_release_pending, __ATOMIC_ACQUIRE) != 0u &&
         rq != Z52_PTP_REQ_READY) return 1;
+    if (__atomic_load_n(&st->gate_recheck_req, __ATOMIC_ACQUIRE) != 0u) return 1;
     if (z52_ptp_fs_pipe_has_work(st)) return 1;
     if (z52_ptp_fs_can_prefetch(st)) return 1;
     return 0;
@@ -377,7 +409,10 @@ static void z52_ptp_task_entry(uintptr_t exinf) {
          * Cap continuous non-sleeping bursts at 32 iterations (~8 MiB) so prio > 180 tasks never starve. */
         if (!z52_ptp_has_immediate_work(st)) {
             burst = 0u;
-            (void)z52_rtos_wait_signal_ms(2u);
+            /* Sleep 100 ms when USB is idle (10 Hz) vs 2 ms when a PTP session is open;
+             * z52_rtos_signal() still wakes this task in <10 us on session open / SUBMIT / FETCH. */
+            uint32_t idle_ms = (ptp_fw_session_id() == 0u) ? 100u : 2u;
+            (void)z52_rtos_wait_signal_ms(idle_ms);
         } else if (++burst >= 32u) {
             burst = 0u;
             z52_rtos_sleep_ms(1u);
@@ -421,7 +456,9 @@ void z52_ptp_debug_init(void) {
     /* Initialize 16 KiB rtos_printf ring buffer */
     z52_ptp_rtos_log_init();
 
+#ifdef Z52_PTP_HOST_TEST
     ptp_refresh_gate(st);
+#endif
 
     const z52_rtos_task_cfg_t cfg = {
         .entry       = z52_ptp_task_entry,

@@ -8,10 +8,21 @@
 
 | 项 | 值 |
 | --- | --- |
-| 日期 / 分支 | 2026-12-29 · `main` · **`pcnnp_af` 零 SNOR 双副本 SD 持久化、「启用自定义模型」总开关与按职责模块化拆分（双档常驻零漂移）** |
+| 日期 / 分支 | 2026-12-30 · `main` · **冷启首次 LiveView 半按对焦丢帧根因修复与公共层收口（双档常驻零漂移）** |
 | 常驻 Loader (`release` / `debug`) | FXCore / ABI v3：**双档常驻逐字节零漂移、免重刷 `.bi`**——`release` 维持 **`loader_id = 0x53f14b68`**（80 / 128 逻辑槽，167+9 点，cave `36,660 / 180,224 B`，`pre_backfill_sha256 = 4557f26d76fb...`，`eg_sha256 = e608d216d828...`）；`debug` 维持 **`loader_id = 0x751f5a4a`**（86 / 128 槽，179+9 点，cave `37,252 / 180,224 B`，`pre_backfill_sha256 = ace3f6c5e3ee...`，`eg_sha256 = c48375de2dae...`）。机身若尚未刷入本版 `loader_id`，须先按 [P-LDR-05](PITFALLS.md#p-ldr-05-已加载-debug-补丁时直接机内刷机卡死在-2030) 进入纯原厂态重刷匹配 `eg2270_loader.bi` 并同步替换 `WL.PATCH`（`WL.SKIP` 不可撤销常驻刷写，回退须重刷旧版或原厂包） |
-| 动态补丁 (`release full` / `debug full`) | `release full`（11 动态模块，含 `h265_opengate`、`pcnnp_af`）：`683,032 B`（`code = 682,968 B, data = 0 B, bss = 0 B`，`crc32 = 0x019c5df7`，`primary = 52,992 B, ext = 114,688 B, patch_ext = 70,400 / 294,912 B` + 1,520 KiB 共享暂存池），11 周期任务、11 菜单、142 挂点；`debug full`（+ `ptp_debug`, `observer`）：`761,224 B`（`code = 761,160 B, data = 0 B, bss = 0 B`，`crc32 = 0x70c3b78d`，`primary = 52,992 B, ext = 114,688 B, patch_ext = 173,824 / 294,912 B` + 1,520 KiB 共享暂存池），11 周期任务、11 菜单、153 挂点 |
-| 验证 | **宿主**：`selftest.py` 全 34 模块 258 用例全绿（含双副本 `PCNNP{0,1}.BIN` 交替写回读/单副本容错/双坏与未来版本只读锁死/录制与换卡拒写/中程录制 `-8` 归类/`seq` 溢出回绕/CRC 先于版本校验、冷启自动恢复 `HIGH_SENS`+Slot 9、切 `关` 即刻回滚原厂 ROM 保留 `已记忆`、切 `开` 即刻热恢复、关态手选模型联动开启、128-bit SD CID 不符 `卡不符`/文件篡改 `已修改`/缺失 `未找到`/B 槽晚就绪瞬态重试、并发提交不丢用户修改、非焦点行原地标脏刷新、8 个 `pcnnp_*.o` Pure-RO 与 `< 1 KiB` 栈帧审计、`pcnnp_af` 零 SNOR 占用与双档常驻零漂移）。**QEMU**：无头 `tools/qemu_ptp_e2e.py` 与动态注入全通。**实机**：Nikon Z5 II C1.20（`debug` `0x751f5a4a`）已实机全链验证双副本 `PCNNP{0,1}.BIN` 建档与回读、5 槽（`PCNNP700/740/750_CAL/744_V4/754`）+ `高敏` 暖待机零抖动认领（`commits=0`、`450/450`）、拔电池断电冷启全量闭门重刷（`commits=5`、`xm6_patch_cnt=1`、`last_copy_us=2.15 ms`、`429/429` 零丢作业）、总开关切 `关` 冷启仅恢灵敏度并保留 `saved_mask=0x319`（`live_mask=0`、`755/755`）、最新版（`0x70c3b78d`）总开关原地秒切秒刷、`高敏/5槽` 短标与 `mode_edit/auto_edit` 双副本零错落盘（`flush_gen=4`、`persist_error=0`、`1,783/1,783` 零丢作业，全程 `Blackbox=0`）。 |
+| 动态补丁 (`debug full`) | `debug full`（13 动态模块，含 `ptp_debug`, `observer`）：`761,256 B`（`code = 761,192 B, data = 0 B, bss = 0 B`，`crc32 = 0xbc1d68d3`，`primary = 52,992 B, ext = 114,688 B, patch_ext = 173,824 / 294,912 B` + 1,520 KiB 共享暂存池），11 周期任务、11 菜单、153 挂点（`release full` 同样零常驻漂移） |
+| 验证 | **宿主**：`selftest.py` 全 34 模块 259 用例全绿（新增 `test_no_blocking_asset_sd_io_in_liveview_ticks` 硬禁 LiveView `z52_*_tick()` 阻塞 SD I/O，Pure-RO `data=0 B, bss=0 B`，`check_docs` 25 文件 0 问题）。**QEMU**：本轮未重跑。**实机**：Nikon Z5 II C1.20（`debug` `0x751f5a4a`）经离线 `WL.OBS` 抓帧实证消除 `0x41013668` `233.9 ms` 卡死及冷启半按 `30→60 fps` 精确 `83.4 ms`（丢 4 帧）掉帧；最终版（`0xbc1d68d3`）拔 USB 冷启半按对焦、HUD 图标切换、资产管理菜单与 USB PTP 调试均实机核验通过。 |
+
+### 冷启首次 LiveView 半按对焦丢帧根因修复与公共层收口（双档常驻零漂移）
+
+- **消除 LiveView `0x41013668` 同步 SD 阻塞与架构硬门禁（[asset_mgr.c](../runtime/ui/widgets/asset_mgr.c) / [z52_asset_svc.h](../runtime/services/z52_asset_svc.h) / [z52_asset_svc.c](../runtime/services/z52_asset_svc.c) / [test_architecture_audit.py](../tests/test_architecture_audit.py) / [PITFALLS.md](PITFALLS.md#p-lv-09-liveview-tick-同步-sd-io-阻塞-0x41013668-导致半按丢帧)）**：
+  - `z52_asset_ensure_dirs()` 从 3 个资产功能 LiveView tick（`photo_lut` / `log_lut` / `shutter_sound`）统一收口至 [asset_mgr.c](../runtime/ui/widgets/asset_mgr.c) 菜单打开/切卡时按已有 `desc->import_dir` 执行（`lib_dir` 由 `z52_asset_svc.c` 导入时按需创建，零新增结构体字段）；
+  - 新增零 I/O 快路径 `z52_asset_cfg_flush_if_dirty()`（内置录像守卫，未脏直接返回），彻底消除冷启 `0x41013668` 约 `234 ms` SD VFS 阻塞引发的首次 LiveView 半按 `83.4 ms` 丢 4 帧问题；
+  - `test_architecture_audit.py` 新增 `test_no_blocking_asset_sd_io_in_liveview_ticks`，静态硬禁任何 `z52_*_tick()` 调用 `z52_asset_ensure_dirs(` 或无条件 `z52_asset_cfg_sync(`。
+- **HUD PNG 缓存一致性收口至公共驱动（[z52_png_service.h](../runtime/drivers/z52_png_service.h) / [z52_png_service.c](../runtime/drivers/z52_png_service.c) / [log.c](../features/video/log/log.c) / [z52_log_lut.c](../features/video/log_lut/z52_log_lut.c) / [photo_lut.c](../features/photo/photo_lut/photo_lut.c)）**：
+  - 利用 `z52_png_service_state_t` 既有保留位新增 `replaced_active_mask`（零结构体膨胀），由服务层统一在替换态穿透缓存、切回原厂时做单次穿透刷新、稳态原厂零穿透；业务选择器移除全部手动 `bypass_cache = 1u`。
+- **`ptp_debug` 空闲开销优化（[z52_ptp_debug.c](../features/debug/ptp_debug/z52_ptp_debug.c) / [z52_ptp_internal.h](../features/debug/ptp_debug/z52_ptp_internal.h) / [z52_ptp_mem.c](../features/debug/ptp_debug/z52_ptp_mem.c) / [DEBUG_TOOLING.md](DEBUG_TOOLING.md)）**：
+  - 物理 SD 卡（`'A'`/`'B'`）按 `(drive, mount_gen)` 缓存 `WL.DBG` 门控结果（消除 20 Hz 稳态 SD VFS 轮询，拔卡经被动 `mount_gen` 零 IPC 熔断，USB 会话变更自动复核，QEMU `'Q'` 盘保持不变）；USB 空闲无会话时后台任务睡眠由 `2 ms` 降至 `100 ms`（`z52_rtos_signal` 保持 `< 10 µs` 即时唤醒）；`z52_ptp_vbar_ensure_local()` 增加无锁只读快路径。
 
 ### `pcnnp_af` 零 SNOR 双副本 SD 持久化、「启用自定义模型」总开关与模块化拆分（双档常驻零漂移）
 

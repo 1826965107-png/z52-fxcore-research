@@ -1255,6 +1255,26 @@ int main(void) {{
             "Raw clang invocations found outside tests/helpers.py:\n  " + "\n  ".join(violations),
         )
 
+    def test_no_blocking_asset_sd_io_in_liveview_ticks(self) -> None:
+        """Hard LiveView gate: feature code must never call z52_asset_ensure_dirs() or z52_asset_cfg_sync().
+
+        Directory creation is centralized in runtime/ui/widgets/asset_mgr.c (menu context only);
+        z52_asset_cfg_sync() is private (static) to z52_asset_svc.c and ticks may only call
+        the zero-I/O fast path z52_asset_cfg_flush_if_dirty().
+        """
+        violations: list[str] = []
+        for c_file in sorted((ROOT / "features").rglob("*.c")):
+            src = c_file.read_text(encoding="utf-8")
+            rel = c_file.relative_to(ROOT)
+            for banned in ("z52_asset_ensure_dirs(", "z52_asset_cfg_sync("):
+                if banned in src:
+                    violations.append(f"{rel}: forbidden blocking SD asset call {banned!r} in features/")
+        self.assertEqual(
+            violations,
+            [],
+            "Blocking SD asset I/O found in features/:\n  " + "\n  ".join(violations),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

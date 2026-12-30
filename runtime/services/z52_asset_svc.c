@@ -1533,7 +1533,18 @@ static const z52_card_cfg_io_t *as_get_cfg_io(const z52_asset_io_t *io) {
     return io ? io->cfg_io : NULL;
 }
 
-int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io) {
+static int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io);
+
+int32_t z52_asset_cfg_flush_if_dirty(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io) {
+    if (!ctx || !ctx->cfg_loaded || aio_is_recording(io)) return Z52_ASSET_OK;
+    z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);
+    if (!cfg || cfg->magic != Z52_CARD_CFG_CTX_MAGIC || !cfg->dirty) {
+        return Z52_ASSET_OK;
+    }
+    return z52_asset_cfg_sync(ctx, io);
+}
+
+static int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *ctx, const z52_asset_io_t *io) {
     if (!ctx) return Z52_ASSET_ERR_ARG;
     z52_asset_svc_init(ctx);
     z52_card_cfg_ctx_t *cfg = as_get_cfg_ctx(io);

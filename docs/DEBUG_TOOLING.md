@@ -8,7 +8,7 @@
 
 | 组件 | 位置 | 职责 |
 | --- | --- | --- |
-| FXP2 调度与独立任务 | [z52_ptp_debug.c](../features/debug/ptp_debug/z52_ptp_debug.c) | `WL.DBG` 门控、会话生命周期、命令分发与独立低优先级 RTOS 任务（`prio=180`、`8 KiB` 栈，LiveView/菜单/回放全状态在线），`fw_tslp_tsk (0x40186F2C)` + `fw_wup_tsk (0x401870B8)` 即时唤醒（每 32 次连续忙循环让出 1 ms）与 `CNTPCT_EL0` 50 ms 真实时钟门控节拍；总 RAM 布局由 [z52_ptp_internal.h](../features/debug/ptp_debug/z52_ptp_internal.h) 中 `z52_ptp_ram_layout_t` + `_Static_assert` 统一约束 |
+| FXP2 调度与独立任务 | [z52_ptp_debug.c](../features/debug/ptp_debug/z52_ptp_debug.c) | `WL.DBG` 门控、会话生命周期、命令分发与独立低优先级 RTOS 任务（`prio=180`、`8 KiB` 栈，LiveView/菜单/回放全状态在线），`fw_tslp_tsk (0x40186F2C)` + `fw_wup_tsk (0x401870B8)` 即时唤醒（USB 活跃时 2 ms、空闲无会话时 100 ms，每 32 次连续忙循环让出 1 ms）；物理 SD 卡按 `(drive, mount_gen)` 缓存 `WL.DBG` 门控结果（拔卡经被动 `mount_gen` 零 IPC 熔断，USB 会话变更自动复核，QEMU `'Q'` 盘保持 50 ms 轮询）；总 RAM 布局由 [z52_ptp_internal.h](../features/debug/ptp_debug/z52_ptp_internal.h) 中 `z52_ptp_ram_layout_t` + `_Static_assert` 统一约束 |
 | USB/PTP 操作码与挂点 | [z52_ptp_usb.c](../features/debug/ptp_debug/z52_ptp_usb.c) | 注册 `0x95E0..0x95E3`（`HELLO`/`SUBMIT`/`FETCH`/`CONTROL`）只读描述符与槽 64..67 钩子；USB 回调仅校验/入队/回包 |
 | 访存、AT 与崩溃转储 | [z52_ptp_mem.c](../features/debug/ptp_debug/z52_ptp_mem.c) | 多核 `VBAR_EL1` 安装、`AT S1E1R/W` 地址翻译、Flash 硬禁写守卫、故障安全访存、`sysregs`、`native_call` 与 `crash_dump` |
 | `VBAR_EL1` 异常层 | [z52_vbar_vec.S](../features/debug/ptp_debug/z52_vbar_vec.S) / [z52_ptp_bb.h](../features/debug/ptp_debug/z52_ptp_bb.h) | 2 KiB 对齐 16 槽异常表（经语义符号 `fw_vbar_slot_000..780` 按目标 `stock_vbar_va` 链接直跳原厂向量）；8 个无栈叶探针捕获 Data Abort 返回 `ERR_FAULT`；意外崩溃写 5 KiB 黑匣子/快照区后转交原厂；`+0x080`/`+0x280` IRQ 入口无锁同步多核调试寄存器并为 `EL1t` 解屏蔽 `SPSR.D` |

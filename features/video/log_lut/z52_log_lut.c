@@ -520,10 +520,7 @@ void z52_log_lut_tick(void) {
     st->lv_frames = lv_st.log_lut_frames;
     st->tick_div  = 0u;
 
-    z52_asset_ensure_dirs(1u << 0, "IMPORT\\VIDEO", "Z52\\LIB\\VIDEO", NULL);
-    if (!z52_fs_is_recording_active()) {
-        (void)z52_asset_cfg_sync(z52_asset_svc_global(), NULL);
-    }
+    (void)z52_asset_cfg_flush_if_dirty(z52_asset_svc_global(), NULL);
 
     /* Consume explicit/external rescan requests (e.g. replaced slot or z52_ctl) safely when idle */
     if (st->rescan_req != 0u && !z52_fs_is_recording_active()) {
@@ -1078,7 +1075,6 @@ const z52_asset_mgr_desc_t z52_log_lut_mgr_desc = {
 
 void z52_log_lut_select_png(const z52_png_select_req_t *req, z52_png_select_res_t *res) {
     if (!req || !res) return;
-    res->bypass_cache = 1u;
     uint32_t hud_st = z52_disp_va_get_lut_hud_state();
     if (hud_st == Z52_LUT_HUD_STOCK) return;
     const uint8_t *png = NULL;

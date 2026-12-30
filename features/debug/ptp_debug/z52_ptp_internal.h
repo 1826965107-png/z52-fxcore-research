@@ -89,6 +89,8 @@ typedef struct z52_ptp_debug_ram {
     uint32_t dbg_gate_active;
     uint32_t dbg_gate_drive;
     uint32_t dbg_gate_mount_gen;
+    uint32_t dbg_gate_checked_gen;
+    uint32_t gate_recheck_req;
     uint32_t last_lookup_op;
 
     /* Session & security state */

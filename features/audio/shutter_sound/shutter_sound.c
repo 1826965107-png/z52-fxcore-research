@@ -661,10 +661,7 @@ void z52_shutter_sound_tick(void) {
     z52_shutter_sound_init_if_needed(ram);
     z52_shutter_sound_sync_from_persist();
 
-    z52_asset_ensure_dirs(1u << 2, "IMPORT\\SOUND", "Z52\\LIB\\SOUND", NULL);
-    if (!z52_fs_is_recording_active()) {
-        (void)z52_asset_cfg_sync(z52_asset_svc_global(), NULL);
-    }
+    (void)z52_asset_cfg_flush_if_dirty(z52_asset_svc_global(), NULL);
 
     uint32_t target = Z52_SHUTTER_MODE_STOCK;
     if (z52_feature_enabled(Z52_FEAT_SHUTTER_SOUND)) {

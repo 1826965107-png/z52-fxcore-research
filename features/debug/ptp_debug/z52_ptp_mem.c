@@ -43,6 +43,15 @@ void z52_ptp_vbar_ensure_local(void) {
     if ((target & 0x7FFULL) != 0ULL) {
         return; /* Refuse to install non-2KiB-aligned VBAR_EL1 */
     }
+    /* Fast path: if VBAR_EL1 is already installed on this core and recorded in mask,
+     * avoid masking DAIF IRQs or dirtying shared Blackbox cache lines. */
+    uint64_t fast_cur = 0ULL;
+    __asm__ volatile("mrs %0, vbar_el1\n" : "=r"(fast_cur) :: "memory");
+    if (fast_cur == target &&
+        (__atomic_load_n(&bb->vbar_installed_mask, __ATOMIC_ACQUIRE) &
+         (1u << z52_rtos_cpu_id())) != 0u) {
+        return;
+    }
     /* Mask DAIF so preemption/core-migration cannot split VBAR_EL1 install and MPIDR_EL1 mask update */
     z52_irq_flags_t saved_daif = z52_rtos_irq_save();
     uint64_t cur = 0ULL;

@@ -251,9 +251,6 @@ void z52_log_select_png(const z52_png_select_req_t *req, z52_png_select_res_t *r
     if (!req || !res) {
         return;
     }
-    /* Force 0x402fa424 (cmn w23, #1) to bypass Nikon's decoded-PNG cache so
-     * switching N-Log <-> S-Log3 <-> Log3G10 always decodes the active PNG fresh. */
-    res->bypass_cache = 1u;
     uint32_t mode = z52_log_active_mode();
     const uint8_t *png = NULL;
     uint32_t       sz  = 0u;

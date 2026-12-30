@@ -459,7 +459,7 @@ static const z52_browse_io_t k_mock_bio = {
     .now_us       = NULL,
     .user         = NULL,
 };
-int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *c, const z52_asset_io_t *io) { (void)c; (void)io; return Z52_ASSET_OK; }
+int32_t z52_asset_cfg_flush_if_dirty(z52_asset_svc_ctx_t *c, const z52_asset_io_t *io) { (void)c; (void)io; return Z52_ASSET_OK; }
 int z52_asset_is_slot_write_locked(const z52_asset_svc_ctx_t *c, uint8_t cls, uint32_t s, char d) {
     (void)c; (void)cls; (void)s; (void)d; return 0;
 }

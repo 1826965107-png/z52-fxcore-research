@@ -412,7 +412,7 @@ int z52_browse_read_cid(const z52_browse_io_t *io, char d, uint8_t cid[16]) { (v
 void z52_asset_ensure_dirs(uint32_t b, const char *p1, const char *p2, const z52_browse_io_t *io) { (void)b; (void)p1; (void)p2; (void)io; }
 int z52_asset_is_slot_write_locked(const z52_asset_svc_ctx_t *c, uint8_t cl, uint32_t s, char d) { (void)c; (void)cl; (void)s; (void)d; return 0; }
 uint32_t z52_asset_compute_name_hash(const char *n, const char *sn) { (void)n; (void)sn; return 1u; }
-int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *c, const z52_asset_io_t *io) { (void)c; (void)io; return 0; }
+int32_t z52_asset_cfg_flush_if_dirty(z52_asset_svc_ctx_t *c, const z52_asset_io_t *io) { (void)c; (void)io; return 0; }
 int32_t z52_asset_clear_selection(z52_asset_svc_ctx_t *c, const z52_asset_spec_t *sp, const z52_asset_io_t *io) { (void)c; (void)sp; (void)io; return 0; }
 int32_t z52_asset_read_slot_file(const z52_asset_spec_t *sp, char d, uint32_t g, uint32_t s, const z52_asset_io_t *io, uint8_t *dst, uint32_t cap, uint32_t *ol, z52_asset_file_meta_t *om) {
     (void)sp; (void)d; (void)g; (void)s; (void)io; (void)dst; (void)cap; (void)ol; (void)om; return Z52_ASSET_ERR_NOT_FOUND;

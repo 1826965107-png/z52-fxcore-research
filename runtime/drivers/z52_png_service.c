@@ -35,9 +35,10 @@ static volatile z52_png_service_state_t *png_service_ensure_init(void) {
         st->passthru_after = 0u;
         st->overflow_skips = 0u;
         st->invalid_before = 0u;
-        st->active_count   = 0u;
-        st->max_depth_seen = 0u;
-        st->version        = Z52_PNG_SERVICE_VERSION;
+        st->active_count         = 0u;
+        st->max_depth_seen       = 0u;
+        st->replaced_active_mask = 0u;
+        st->version              = Z52_PNG_SERVICE_VERSION;
         __atomic_store_n(&st->magic, Z52_PNG_SERVICE_MAGIC, __ATOMIC_RELEASE);
         return st;
     }
@@ -280,10 +281,27 @@ void z52_png_service_after(uint64_t *regs) {
 
     desc->select_fn(&req, &res);
 
-    if (res.bypass_cache != 0u && idx_va != 0ULL) {
+    int do_replace = (res.replace != 0u && res.png_data != (const uint8_t *)0 && res.png_size != 0u);
+    int do_bypass  = (res.bypass_cache != 0u) ? 1 : 0;
+    uint32_t bit   = (desc_idx < 32u) ? (1u << desc_idx) : 0u;
+    if (do_replace) {
+        /* Active replacement bypasses Nikon's decoded-PNG cache automatically so selectors
+         * never need to manage bypass_cache or eviction state per feature. */
+        do_bypass = 1;
+        if (bit != 0u) {
+            __atomic_fetch_or(&st->replaced_active_mask, bit, __ATOMIC_RELEASE);
+        }
+    } else if (bit != 0u &&
+               (__atomic_load_n(&st->replaced_active_mask, __ATOMIC_ACQUIRE) & bit) != 0u) {
+        /* 1-shot cache bypass when transitioning from custom PNG back to stock PNG. */
+        __atomic_fetch_and(&st->replaced_active_mask, ~bit, __ATOMIC_RELEASE);
+        do_bypass = 1;
+    }
+
+    if (do_bypass && idx_va != 0ULL) {
         *(volatile int32_t *)(uintptr_t)idx_va = -1;
     }
-    if (res.replace != 0u && res.png_data != (const uint8_t *)0 && res.png_size != 0u) {
+    if (do_replace) {
         *(volatile uint16_t *)(uintptr_t)(out_va + 0x00u) = res.flags;
         *(volatile uint32_t *)(uintptr_t)(out_va + 0x04u) = res.png_size;
         *(volatile uint64_t *)(uintptr_t)(out_va + 0x10u) = (uint64_t)(uintptr_t)res.png_data;

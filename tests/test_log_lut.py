@@ -542,7 +542,7 @@ static const z52_browse_io_t k_mock_bio = {
     .user         = NULL,
 };
 
-int32_t z52_asset_cfg_sync(z52_asset_svc_ctx_t *c, const z52_asset_io_t *io) { (void)c; (void)io; return Z52_ASSET_OK; }
+int32_t z52_asset_cfg_flush_if_dirty(z52_asset_svc_ctx_t *c, const z52_asset_io_t *io) { (void)c; (void)io; return Z52_ASSET_OK; }
 int z52_asset_is_slot_write_locked(const z52_asset_svc_ctx_t *c, uint8_t cls, uint32_t s, char d) {
     (void)c; (void)cls; (void)s; (void)d; return 0;
 }
@@ -706,8 +706,16 @@ int main(void) {
     z52_png_select_res_t res;
     memset(&res, 0, sizeof(res));
     z52_log_lut_select_png(&req, &res);
-    assert(res.replace == 1u);
+    assert(res.replace == 1u && res.bypass_cache == 0u);
     const uint8_t *lut_png = res.png_data;
+
+    /* Stock HUD state must NOT replace or force bypass_cache (z52_png_service owns cache coherence) */
+    uint32_t saved_hud = g_mock_hud_state;
+    g_mock_hud_state = Z52_LUT_HUD_STOCK;
+    memset(&res, 0, sizeof(res));
+    z52_log_lut_select_png(&req, &res);
+    assert(res.replace == 0u && res.bypass_cache == 0u);
+    g_mock_hud_state = saved_hud;
 
     g_mock_fc_active = 1;
     z52_log_lut_tick();

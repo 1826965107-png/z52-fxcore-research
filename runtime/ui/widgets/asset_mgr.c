@@ -215,6 +215,13 @@ static void amw_refresh_drives_and_prepare(z52_view_stack_t *vs, z52_am_home_ins
     }
     z52_ui_ram()->am_drive = am->managed_drive;
 
+    if (am->desc->import_dir) {
+        z52_asset_ensure_dirs(
+            1u << (uint32_t)(am->desc->asset_class & 31u),
+            am->desc->import_dir,
+            NULL,
+            NULL);
+    }
     if (am->desc->on_prepare_drive) {
         am->desc->on_prepare_drive(am->managed_drive, am->managed_mount_gen);
     }
@@ -421,6 +428,13 @@ static z52_view_result_t amw_home_on_event(
             vs->bound_drive       = (uint8_t)am->managed_drive;
             vs->bound_mount_gen   = am->managed_mount_gen;
             r->am_drive           = am->managed_drive;
+            if (am->desc->import_dir) {
+                z52_asset_ensure_dirs(
+                    1u << (uint32_t)(am->desc->asset_class & 31u),
+                    am->desc->import_dir,
+                    NULL,
+                    NULL);
+            }
             if (am->desc->on_prepare_drive) {
                 am->desc->on_prepare_drive(am->managed_drive, am->managed_mount_gen);
             }

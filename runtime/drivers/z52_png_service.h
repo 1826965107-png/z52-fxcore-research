@@ -88,9 +88,10 @@ typedef struct z52_png_service_state {
     uint32_t            passthru_after; /* +0x1C: after calls with no active match (passthrough) */
     uint32_t            overflow_skips; /* +0x20: matched calls dropped due to full slot table */
     uint32_t            invalid_before; /* +0x24: before calls with NULL regs/idx_ptr/out_ptr */
-    uint32_t            active_count;   /* +0x28: currently active paired captures */
-    uint32_t            max_depth_seen; /* +0x2C: high-water mark of simultaneous active calls */
-    uint32_t            _reserved[4];   /* +0x30..+0x3F: pad header to 64 bytes */
+    uint32_t            active_count;         /* +0x28: currently active paired captures */
+    uint32_t            max_depth_seen;       /* +0x2C: high-water mark of simultaneous active calls */
+    uint32_t            replaced_active_mask; /* +0x30: bit[desc_idx]=1 while group is actively replacing */
+    uint32_t            _reserved[3];         /* +0x34..+0x3F: pad header to 64 bytes */
     z52_png_call_slot_t slots[Z52_PNG_MAX_ACTIVE_CALLS]; /* +0x40..+0x17F (320 B) */
 } z52_png_service_state_t;
 

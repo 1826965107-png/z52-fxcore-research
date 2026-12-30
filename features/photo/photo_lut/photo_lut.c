@@ -481,10 +481,7 @@ void z52_photo_lut_tick(void) {
         return;
     }
 
-    z52_asset_ensure_dirs(1u << 1, "IMPORT\\PHOTO", "Z52\\LIB\\PHOTO", NULL);
-    if (!z52_fs_is_recording_active()) {
-        (void)z52_asset_cfg_sync(z52_asset_svc_global(), NULL);
-    }
+    (void)z52_asset_cfg_flush_if_dirty(z52_asset_svc_global(), NULL);
 
     if (st->mode > Z52_PHOTO_LUT_MODE_MAX) {
         st->mode = Z52_PHOTO_LUT_MODE_OFF;
@@ -1097,7 +1094,6 @@ const z52_asset_mgr_desc_t z52_photo_lut_mgr_desc = {
 
 void z52_photo_lut_select_png(const z52_png_select_req_t *req, z52_png_select_res_t *res) {
     if (!req || !res) return;
-    res->bypass_cache = 1u;
 
     if (!z52_cam_is_photo_mode()) return;
     volatile z52_photo_lut_state_t *st = z52_photo_lut_state();
