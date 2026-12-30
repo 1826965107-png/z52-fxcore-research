@@ -534,13 +534,12 @@ static void hv_pb_tick_sync(volatile z52_h265_og_state_t *st) {
 }
 
 static int hv_mp_disp_is_3_2(uint32_t cur_fid, uint16_t info_w, uint16_t info_h) {
+    (void)info_w;
+    (void)info_h;
     if (!z52_feature_enabled(Z52_FEAT_OPENGATE_H265)) {
         return 0;
     }
     if ((cur_fid & 0xFu) != FW_DCF_EXT_MOV) {
-        return 0;
-    }
-    if (info_w != 3840u || (info_h != 2160u && info_h != 2560u)) {
         return 0;
     }
     z52_mp_disp_nctg_t nctg;

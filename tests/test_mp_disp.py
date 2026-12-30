@@ -223,9 +223,10 @@ static int query_lp(uint32_t fid, uint16_t w, uint16_t h) {
 }
 
 static int query_h265(uint32_t fid, uint16_t w, uint16_t h) {
+    (void)w; (void)h;
     g_q1_calls++;
     if (g_q1_ret >= 0) return g_q1_ret;
-    if ((fid & 0xFu) != FW_DCF_EXT_MOV || w != 3840u || (h != 2160u && h != 2560u)) return 0;
+    if ((fid & 0xFu) != FW_DCF_EXT_MOV) return 0;
     z52_mp_disp_nctg_t nctg;
     if (!z52_mp_disp_read_nctg_snapshot(fid, &nctg)) return 0;
     return (nctg.tag101_wh == 0x0A000F00u && nctg.proxy_flag == 0u) ? 1 : 0;
@@ -243,10 +244,10 @@ static int query_nraw(uint32_t fid, uint16_t w, uint16_t h) {
                 (nctg.main_w == 6048u && nctg.main_h == 4032u)) ? 1 : 0;
     }
     if (ext == FW_DCF_EXT_MP4) {
-        if (w != 1920u || h != 1080u) return 0;
         z52_mp_disp_nctg_t nctg;
         if (!z52_mp_disp_read_nctg_snapshot(fid, &nctg)) return 0;
         return (nctg.proxy_valid == 1u && nctg.proxy_flag == 1u &&
+                nctg.main_w == 1920u && nctg.main_h == 1080u &&
                 ((nctg.orig_w == 4032u && nctg.orig_h == 2688u) ||
                  (nctg.orig_w == 6048u && nctg.orig_h == 4032u))) ? 1 : 0;
     }
@@ -337,8 +338,12 @@ int main(void) {
     /* Already 3:2 -> idempotent 0 */
     assert(z52_mp_disp_patch_pb_cover_rect(1024u, 682u, &dx, &dy, &dw, &dh) == 0);
 
-    /* Full-screen LCD y=52 -> (0,0,1024,682) */
+    /* Full-screen LCD y=52 -> (0,0,1024,682) and post-align (0,54,1024,574) -> (0,0,1024,682) */
     dx = 0u; dy = 52u; dw = 1024u; dh = 576u;
+    assert(z52_mp_disp_patch_pb_cover_rect(1024u, 682u, &dx, &dy, &dw, &dh) == 1);
+    assert(dx == 0u && dy == 0u && dw == 1024u && dh == 682u);
+
+    dx = 0u; dy = 54u; dw = 1024u; dh = 574u;
     assert(z52_mp_disp_patch_pb_cover_rect(1024u, 682u, &dx, &dy, &dw, &dh) == 1);
     assert(dx == 0u && dy == 0u && dw == 1024u && dh == 682u);
 
@@ -418,19 +423,27 @@ int main(void) {
     assert(g_t1_seen_lcd_h == 576u);
 
     /* ---- 6. Static Cover Preview (0x0A049AE978 -> 0x407E9468) ---- */
-    /* 6a. H.265 3:2 OpenGate .MOV with warm NCTG cache -> (0,0,1024,682) */
+    /* 6a. H.265 3:2 OpenGate .MOV with warm NCTG cache & non-3840 img_info -> (0,0,1024,682) */
     wr32(FW_NCTG_CACHE_FID_VA, h265_fid);
     wr32(FW_NCTG_PARSED_VA + FW_NCTG_TAG101_WH_OFF, 0x0A000F00u);
     wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_FLAG_OFF, 0u);
     g_nctg_load_calls = 0u;
     setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, h265_fid, FW_DCF_EXT_MOV,
-                 1024u, 682u, 0u, 53u, 1024u, 576u, 3840u, 2160u, 1920u, 1080u);
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 1920u, 1080u, 1920u, 1080u);
     invoke_pb_dec((void *)(uintptr_t)k_msg_va);
     assert(g_pb_seen_x == 0u && g_pb_seen_y == 0u && g_pb_seen_w == 1024u && g_pb_seen_h == 682u);
     assert(g_nctg_load_calls == 0u);
     /* [img_info + 0x39A/0x39C] MUST remain 1920x1080 untouched */
     assert(rd16(k_info_va + FW_PB_IMGINFO_PREVW_OFF) == 1920u);
     assert(rd16(k_info_va + FW_PB_IMGINFO_PREVH_OFF) == 1080u);
+
+    /* 6a2. H.265 3:2 .MOV with NCM1 (640x360) preview & post-align (0,54,1024,574) -> (0,0,1024,682) */
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, h265_fid, FW_DCF_EXT_MOV,
+                 1024u, 682u, 0u, 54u, 1024u, 574u, 3840u, 2160u, 640u, 360u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_x == 0u && g_pb_seen_y == 0u && g_pb_seen_w == 1024u && g_pb_seen_h == 682u);
+    assert(rd16(k_info_va + FW_PB_IMGINFO_PREVW_OFF) == 640u);
+    assert(rd16(k_info_va + FW_PB_IMGINFO_PREVH_OFF) == 360u);
 
     /* 6b. H.265 3:2 .MOV on fast-browse NCTG cache miss -> loads via 0x406C6254 & patches */
     uint32_t h265_miss_fid = 0x00200025u;
@@ -480,17 +493,38 @@ int main(void) {
     invoke_pb_dec((void *)(uintptr_t)k_msg_va);
     assert(g_pb_seen_y == 53u && g_pb_seen_h == 576u);
 
-    /* 6g. N-RAW 3:2 .MP4 proxy cover preview -> patched via NCTG tag 0x1015 */
-    uint32_t mp4_fid = 0x00200037u;
+    /* 6g. N-RAW 3:2 .MP4 proxy cover preview: real-HW img_info has 6048x4032 / 4032x2688
+     * while NCTG main_w/h is 1920x1080 (MoviePlay also passes info=1920x1080). */
+    uint32_t mp4_fid = 0x03AB36C7u;
     wr32(FW_NCTG_CACHE_FID_VA, mp4_fid);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_MAIN_W_OFF, 1920u);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_MAIN_H_OFF, 1080u);
     wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_FLAG_OFF, 1u);
-    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_W_OFF, 4032u);
-    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_H_OFF, 2688u);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_W_OFF, 6048u);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_H_OFF, 4032u);
     wr8(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_VALID_OFF, 1u);
     setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, mp4_fid, FW_DCF_EXT_MP4,
-                 1024u, 682u, 0u, 53u, 1024u, 576u, 1920u, 1080u, 1920u, 1080u);
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 6048u, 4032u, 1920u, 1080u);
     invoke_pb_dec((void *)(uintptr_t)k_msg_va);
     assert(g_pb_seen_y == 0u && g_pb_seen_h == 682u);
+
+    /* 4K 3:2 .MP4 proxy cover preview with img_info 4032x2688 */
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_W_OFF, 4032u);
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_H_OFF, 2688u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, mp4_fid, FW_DCF_EXT_MP4,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 4032u, 2688u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 0u && g_pb_seen_h == 682u);
+
+    /* Stock 16:9 N-RAW .MP4 proxy (orig 4032x2268) -> untouched */
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_H_OFF, 2268u);
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, mp4_fid, FW_DCF_EXT_MP4,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 4032u, 2268u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_y == 53u && g_pb_seen_h == 576u);
+
+    /* Restore 3:2 MP4 proxy NCTG for remaining 6i tests */
+    wr16(FW_NCTG_PARSED_VA + FW_NCTG_PROXY_ORIG_H_OFF, 2688u);
 
     /* 6h. Still photo .JPG / .NEF -> zero queries, zero NCTG loads, untouched */
     uint32_t q_before = g_q0_calls + g_q1_calls + g_q2_calls;

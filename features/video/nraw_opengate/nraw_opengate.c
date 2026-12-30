@@ -83,14 +83,14 @@ static int og_mp_disp_is_3_2(uint32_t cur_fid, uint16_t info_w, uint16_t info_h)
         return og_is_3_2_raw_dims(nctg.main_w, nctg.main_h);
     }
     if (ext == FW_DCF_EXT_MP4) {
-        if (info_w != 1920u || info_h != 1080u) {
-            return 0;
-        }
+        /* Validate directly against NCTG: MoviePlay passes 1920x1080 while Cover Preview
+         * img_info[+0x396/+0x398] carries the paired NEV's 6048x4032 / 4032x2688 dims. */
         z52_mp_disp_nctg_t nctg;
         if (!z52_mp_disp_read_nctg_snapshot(cur_fid, &nctg)) {
             return 0;
         }
-        if (nctg.proxy_valid != 1u || nctg.proxy_flag != 1u) {
+        if (nctg.proxy_valid != 1u || nctg.proxy_flag != 1u ||
+            nctg.main_w != 1920u || nctg.main_h != 1080u) {
             return 0;
         }
         return og_is_3_2_raw_dims(nctg.orig_w, nctg.orig_h);

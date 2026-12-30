@@ -68,9 +68,9 @@ int z52_mp_disp_patch_pb_cover_rect(
     uint16_t w = *dst_w;
     uint16_t h = *dst_h;
 
-    /* Full-screen LCD 16:9 letterbox (0, 52|53, 1024, 576) -> (0, 0, 1024, 682).
-     * 0x407F7F9C IMPRSZ rounds dst_w/dst_h to 2-px even alignment (matching 3:2 stills). */
-    if (x == 0u && w == 1024u && h == 576u && (y == 52u || y == 53u)) {
+    /* Full-screen LCD 16:9 letterbox (0, 52..54, 1024, 574|576) -> (0, 0, 1024, 682).
+     * Handles both pre-align (y=52/53, h=576) and post-0x407F7F9C (y=54, h=574). */
+    if (x == 0u && w == 1024u && (h == 574u || h == 576u) && y >= 52u && y <= 54u) {
         *dst_x = 0u;
         *dst_y = 0u;
         *dst_w = 1024u;
@@ -87,7 +87,7 @@ int z52_mp_disp_patch_pb_cover_rect(
         if (diff < 0) {
             diff = -diff;
         }
-        if (diff > 24) {
+        if (diff > 48) {
             return 0;
         }
         uint32_t new_h = (((uint32_t)w * 2u + 1u) / 3u) & ~1u;
@@ -319,7 +319,9 @@ static void z52_mp_disp_pb_dec_dispatch(void *msg) {
                     const volatile uint8_t *ii = (const volatile uint8_t *)(uintptr_t)info_va;
                     uint16_t prev_w = *(const volatile uint16_t *)(const volatile void *)(ii + FW_PB_IMGINFO_PREVW_OFF);
                     uint16_t prev_h = *(const volatile uint16_t *)(const volatile void *)(ii + FW_PB_IMGINFO_PREVH_OFF);
-                    if (prev_w == 1920u && prev_h == 1080u) {
+                    /* Accept both NCM2 (1920x1080) and NCM1 (640x360) 16:9 anamorphic previews. */
+                    if ((prev_w == 1920u && prev_h == 1080u) ||
+                        (prev_w == 640u  && prev_h == 360u)) {
                         uint16_t cand_x = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTX_OFF);
                         uint16_t cand_y = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTY_OFF);
                         uint16_t cand_w = *(const volatile uint16_t *)(const volatile void *)(req + FW_PB_DEC_REQ_DSTW_OFF);
