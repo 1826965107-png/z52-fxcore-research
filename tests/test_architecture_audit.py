@@ -1246,14 +1246,14 @@ int main(void) {{
         for banned in ("z52_asset_svc.c", "asset_mgr.c", "z52_card_cfg.c"):
             self.assertNotIn(banned, pcn_srcs)
 
-        # 4. Full preset menu counts: release=12, debug=12 (includes h265_opengate + h265_bitrate + pcnnp_af)
+        # 4. Full preset menu counts: release=13, debug=13 (includes h265_opengate + h265_bitrate + pcnnp_af + safe_wipe)
         p_rel = plan_build(list(PRESETS["full"]), mode="dynamic", profile="release", target=Z52_C120_PROFILE)
-        self.assertEqual(len(p_rel.menus), 12)
+        self.assertEqual(len(p_rel.menus), 13)
         p_dbg = plan_build(
             [*PRESETS["full"], "ptp_debug", "observer"],
             mode="dynamic", profile="debug", target=Z52_C120_PROFILE,
         )
-        self.assertEqual(len(p_dbg.menus), 12)
+        self.assertEqual(len(p_dbg.menus), 13)
 
     def test_zero_raw_clang_invocations_in_tests_outside_helpers(self) -> None:
         """Hard AGENTS.md gate: tests/ must use tests.helpers.{compile_and_run_host_c,assert_aarch64_pure_ro}, never raw clang."""

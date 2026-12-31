@@ -15,6 +15,7 @@ from .photo.pcnnp_af.feature import PcnnpAfFeature
 from .photo.photo_fx.feature import PhotoFxFeature
 from .photo.photo_lut.feature import PhotoLutFeature
 from .photo.raw_precapture.feature import RawPrecaptureFeature
+from .storage.safe_wipe.feature import SafeWipeFeature
 from .video.log.feature import LogFeature
 from .video.log_lut.feature import VideoLogLutFeature
 from .video.h265_opengate.feature import H265OpengateFeature
@@ -40,6 +41,7 @@ ALL_FEATURES: tuple[type[Feature], ...] = (
     LivePhotoFeature,
     PcnnpAfFeature,
     DesqueezeFeature,
+    SafeWipeFeature,
     PtpDebugFeature,
     ObserverFeature,
 )
@@ -51,7 +53,7 @@ PRESETS: dict[str, tuple[str, ...]] = {
     "base":    ("gate",),
     "log":     ("gate", "log"),
     "default": ("gate", "log", "ui_zh"),
-    "full":    ("gate", "log", "false_color", "log_lut", "ui_zh", "shutter_sound", "photo_lut", "photo_fx", "live_photo", "nraw_opengate", "h265_opengate", "h265_bitrate", "raw_precapture", "pcnnp_af"),
+    "full":    ("gate", "log", "false_color", "log_lut", "ui_zh", "shutter_sound", "photo_lut", "photo_fx", "live_photo", "nraw_opengate", "h265_opengate", "h265_bitrate", "raw_precapture", "pcnnp_af", "safe_wipe"),
 }
 
 

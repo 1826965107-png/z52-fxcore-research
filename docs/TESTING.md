@@ -135,6 +135,20 @@ TCG 按键参考时长（完成条件始终以状态变化为准）：
 - QSD2 端到端回归：向 `IMPORT/PCNNP/` 放入含 NaN FP16 权重的 `BADFP16.PCN`（有效 Z8M1 CRC32）与合法改权重跨机型 `FURRY754.PCN`（`slot=4, tag=754`）。选中 `BADFP16.PCN` 应报 `last_error=15 (FP16_INVALID)`、`last_fail_offset` 命中精确字节偏移、`live_mask=0x0`；选中 `FURRY754.PCN` 应路由至 Slot 9、闭门提交并回读匹配（`live_mask=0x200`、`commit_count=1`、UI 示 `(LIVE)`）；选中 `内置默认` 应闭门回滚 ROM（`live_mask=0x0`、`rollback_count=1`、`live_crc32[9]==rom_crc32[9]`、UI 复原 `Stock`）。
 - 实机用同版 manifest 的 `tools/z52_ptp.py` 观测 `ram.pcnnp_af`（`z52_pcnnp_af_state_t` v5）与 `disp`/`rtos`。对比同一主体的识别框，检查冷启/暖唤醒、照片↔视频切换、活跃 AF 追焦期热切与回滚、拔卡自动回滚及 H.265/N-RAW 实录回放。A53 读回无法证明 XM6 已使用新阈值。
 
+### 安全清卡（`safe_wipe`）
+
+宿主定向回归：
+
+```bash
+PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_safe_wipe -v
+```
+
+`tests/test_safe_wipe.py` 包含声明/菜单/双模式构建合约及一个宿主 C 测试。后者把真实 `safe_wipe.c`、`safe_wipe_menu.c` 与注入式 A/B 文件系统链接，只允许 `fw_fs_unlink` 命中 `A:\DCIM\` 或 `B:\DCIM\`，同时记录意外枚举路径，验证：跨 32 项批次与嵌套目录、NEF/JPG/MOV/NEV/MP4/HIF、大小写后缀、FAT32 短名回退、非媒体与 `Z52/IMPORT` 保留、双卡隔离、空卡/无卡/部分扫描禁用、旧预览拒绝删除、录像/退出菜单/挂载代变化时中止、删除期出现不可打开项时报告部分失败。测试中的 RTOS hooks 同步调用 `z52_safe_wipe_service_once()`，不仿真真实延迟。
+
+QEMU 只验证加载路径与 UI/worker 接线：用 release Loader 启动，经 QMP/GDB `inject_mailbox` 注入最终 `WL.PATCH`，等待 `status=OK`；`menu`→照片页下移到第 11 行→`right`，页号应由 `0x01A` 变为 `0x0BC`、6 行；`ok` 触发第一个可聚焦行“扫描两张卡”。无真实 SD 时 A/B summary state 均为 `2=UNMOUNTED`，面板从 `Not scanned` 变 `No card`；`safe_wipe` RAM 的 magic/version 为 `0x5a355357/1`，worker state `2=RUNNING`、busy `0`。截图和日志见 [安全清卡](plans/safe-wipe.md#6-验证记录)。QEMU 的 A/B 槽没有真实 SD 文件系统，不将宿主 `unlink` 用例冒充实卡删除。
+
+受控实机验证必须先备份整卡与旧补丁，用可牺牲测试媒体，从“只扫描核对数量”开始，再执行一次清理、冷启检查回放和重新拍摄，并在电脑端核对 `Z52` 保护文件哈希及空间。完整步骤、预期失败表现和回退方式见[安全清卡·受控上机步骤](plans/safe-wipe.md#7-受控上机步骤)。截至本记录，实机删除尚未执行。
+
 ## QEMU 自动化与原始启动参数
 
 日常使用 [qemu/run_z52.sh](../qemu/run_z52.sh)（硬件差异见 [FIRMWARE_FORMAT](reference/FIRMWARE_FORMAT.md#qemu-机型适配与硬件差异)）。启动前确保无其他 QEMU 实例；仅缺副本或传 `--reset-settings` 时覆盖 `snor_run.bin`。手工启动判据：`z52_run.log` 出现 `"direct input (live view)"` 后再等约 `3.5s`。

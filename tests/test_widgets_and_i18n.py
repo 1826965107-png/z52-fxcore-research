@@ -34,12 +34,13 @@ class TestUiSchemaAndBilingualValidation(unittest.TestCase):
                 all_specs.append(spec)
                 owners.append(name)
 
-        self.assertEqual(len([s for s in all_specs if s.id != "desqueeze"]), 12)
+        self.assertEqual(len([s for s in all_specs if s.id != "desqueeze"]), 13)
         self.assertEqual(owners.count("desqueeze"), 1)
         alloc = allocate_menu_items(all_specs, feature_owners=owners)
-        self.assertEqual(len(alloc), 13)
-        self.assertEqual(len({a["id"] for a in alloc}), 13)
+        self.assertEqual(len(alloc), 14)
+        self.assertEqual(len({a["id"] for a in alloc}), 14)
         self.assertIn("desqueeze", {a["id"] for a in alloc})
+        self.assertIn("safe_wipe", {a["id"] for a in alloc})
         for removed in ("photo_lut_strength", "photo_lut_mgr", "log_lut_mgr", "shutter_sound_mgr"):
             self.assertNotIn(removed, {a["id"] for a in alloc})
 

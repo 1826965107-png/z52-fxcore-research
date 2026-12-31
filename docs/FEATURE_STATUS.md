@@ -29,14 +29,20 @@
 | `ptp_debug` (`debug`) | FXP2 USB/PTP 调试、`VBAR_EL1` 兜底/黑匣子、日志流、3 核 HW WP/BP、2×256 KiB 异步 SD I/O、`disp` 只读显示诊断、`screenshot` V1（LCD 静态菜单 PNG 与 SD 槽互斥）、`rtos` 白名单诊断、`shell` 与 GDB RSP | 通过 | 通过（含 `--usbip` 中英文菜单 `screenshot` V1 与 QMP `screendump` 100% 像素一致、暂存槽互斥及 `rtos` 白名单回归） | 部分通过（`--wpd` `shell`/GDB/8 MiB 吞吐、热拔卡 FXP2 熔断，及 `G1` 实机 `disp`、6 项 `rtos` 白名单自动复锁、`screenshot` V1 静态菜单 5 连拍 `P-DBG-04` 已验；录像态写拒绝与无 `WL.DBG` 130 操作码透传留 `G2` 复核） | [调试工具链](DEBUG_TOOLING.md) |
 | `observer` (`debug`) | EventTrace 事件追踪、LiveView NV12 ROI FrameSample 与 16 路运行时热探针 | 通过 | 通过 | 通过（FXCore 重构后实机全通零故障） | [调试工具链](DEBUG_TOOLING.md) |
 
+| `safe_wipe` | 安全清卡：照片菜单六行面板（A/B 卡只读扫描摘要、扫描两张卡、清空 A/B、保留 Z52 提示）；仅删除 `A:\DCIM` / `B:\DCIM` 下白名单照片视频（NEF/NRW/JPG/JPEG/HIF/HEIF/TIF/TIFF/DNG/MOV/MP4/NEV/MTS/M2TS/AVI），保留 `Z52\` 补丁及 LUT/快门声/模型/配置和 `IMPORT\`；确认后后台按 32 项批次处理，删除前复算数量与字节拒绝旧预览，录像/写入忙、离开菜单或 `mount_gen` 变化即中止，部分失败如实报告并提示冷启。零 SNOR、零新常驻槽位、`patch_ext` 12 KiB（含 8 KiB 任务栈） | 通过（合约、故障注入、完整构建配对、Pure-RO） | 通过（最终 release 候选加载、照片菜单第 11 行进入、未插卡双行显示、扫描动作与后台 worker/RAM 回写；无真实 SD 文件系统，不执行真实删除） | 待实机（受控上机步骤与回退见[安全清卡](plans/safe-wipe.md#7-受控上机步骤)） | [设计验证](plans/safe-wipe.md) |
+
 已知限制：
 - MP4 代理仅修正 SPS SAR（`27:32`），编码仍为 `1920×1080`，见[代理限制](reference/SENSOR_VIDEO.md#mp4-代理的限制与验证方法)。
 - RAW 预拍仅支持 HE 压缩，C30 RAW+JPEG 长连拍受 SD 写速限制，见[带宽估算](reference/STILL_CAPTURE.md#内存池与带宽)。
 - 连续实况照片（`live_photo`）已知局限：流水线双线程下每张仍需约 `1.5 s` 后卷窗口（开机首秒缓冲未满 `12 帧` 前或 `1.5 s` 间隔内快连拍会跳过）；Apple `trak(mebx)` 内存裁剪依赖 `moov` 8 字节头未跨块读边界；纯 Android `LVP_####.JPG` 机内回放 `pb_fs_stat` 仍返回整文件长度（依赖 `MOVFS_P` 经虚表 `SEEK_END`/`+0x10`/`+0x18` 截断）。
 
+- 安全清卡（`safe_wipe`）目前仅有宿主注入与 QEMU 菜单/worker 证据，真实 SD 删除、空间回收、重启后的回放/拍摄与 DCF 缓存行为仍待受控实机验证；它不是原厂格式化的替代品，也不会跨越其 `DCIM` 媒体白名单清除其他内容。
+
 ### 可选实验模块
 
 本研究分支的 [变形镜头还原](reference/SENSOR_VIDEO.md#变形宽银幕反挤压与高速视频) 通过显式选择 `desqueeze` 启用，未加入 `full` 预设。宿主几何测试与 QEMU 七档倍率交叉验收已通过（16:9 视频监看）；H.265 3:2 OpenGate + 1.50× 的显示几何已用隔离放宽模型通过；LCD MoviePlay 与全屏视频封面预览的 16:9/3:2 反挤压几何已通过宿主行为测试，QEMU 已确认回放调度器安装。范围最窄的实机试验候选为仅含 `gate,h265_opengate,nraw_opengate,desqueeze` 的 `minimal` 构建（159,824 B，SHA-256 `5954ded7…`）。用户已在该候选的实机测试中反馈宽幅、普通 16:9 与回放能够正常还原；随后全功能备份加 `desqueeze` 的 `merged-full`（691,568 B，SHA-256 `2c766000…`）也经用户实机反馈正常，未观察到与原功能集合的共存冲突。但倍率开启时，旧普通视频回放也会套用当前比例。原因是倍率仅为会话显示状态，文件未记录拍摄时关联。仍需检查旧片区分、对焦框、触控、录像输出、EVF/HDMI 与长期稳定性。仅作可恢复实机试验，不可作为正式固件。
+
+安全清卡（`safe_wipe`）已加入 `full` 预设，是一个不带常驻槽位的动态功能。最终研究候选为 `full + desqueeze`（706,828 B，SHA-256 `1853c18a…`），明确标记仅可受控实机试验，真实删除尚未验收，详见[安全清卡设计与上机步骤](plans/safe-wipe.md)。
 
 ## 二、待开发功能
 
@@ -73,7 +79,7 @@
 | Loader 状态页（`+0xF000`）与工作栈（`+0xB000`） | 4,096 B + 8,192 B | 状态 `2,512 B`；工作栈实机峰值 `3,664 B`（QEMU `1,200–1,256 B`） | 状态 `1,584 B`；栈实机余 `4,528 B` | `st`/`ticks`/`hooks[128][2]`/`api`/`mount_gen`/异步工作任务状态（`+0x9B0..+0x9CF`）+ 8 KiB 低优先级任务栈（冷启/暖唤醒由 `early_reset` 清零） |
 | 主功能区 State RAM（`+0x0100..+0xAFFF`） | 44,800 B | `release`: 23,552 B；`debug`: 23,552 B | 21,248 B | 业务小状态块（含 `pcnnp_af` 8 KiB 工作栈）与公共服务槽（`png_service`/`card_cfg`/`w5_dec_cb`/`mp_disp`/`file_browse`/`asset_svc`/`staging_arb`）；禁入常驻工作栈 `+0xB000..+0xCFFF`（8 KiB）与驱动专属区 `+0xD000..+0xEFFF`（8 KiB） |
 | 扩展功能区 RAM（`0x0A16580000..0x0A1659BFFF`） | 114,688 B | `release`: 0 B；`debug`: 103,424 B | 11,264–114,688 B | `debug` 显式存放 `ptp_debug`（37 KiB）+ `observer`（64 KiB）；顶 16 KiB（`0x0A1659C000`）为 UI 共享区与 ViewStack |
-| 补丁扩容 RAM（`0x0A16C80000..0x0A16FFFFFF`） | 3,584 KiB | 非暂存区 `359,808 B`（`351 KiB`：`ui_pool 64 KiB` + `shutter_sound 192 KiB` + `photo_fx_scratch 12 KiB` + `nraw_opengate 32 KiB` + `raw_precapture 25 KiB` + `live_photo 24 KiB`）+ 共享暂存池 2,048 KiB | 功能区 1,185 KiB | 独立部署在实机验证未用 `cave_secondary`（下留 36 KiB 护栏），`WL.PATCH` 代码窗恢复满额 `2,560 KiB`（`2,621,440 B`）、静态上限恢复 `0x40B80000`；顶 `2,048 KiB`（`0x0A16E00000..0x0A16FFFFFF`）由 `z52_staging_pool.h` 与 BuildPlan `staging_owners` 原子仲裁供 `shutter_sound`（224 KiB 分片）/ `pcnnp_af` / `ptp_debug` 复用 |
+| 补丁扩容 RAM（`0x0A16C80000..0x0A16FFFFFF`） | 3,584 KiB | 非暂存区 `372,096 B`（`ui_pool 64 KiB` + `shutter_sound 192 KiB` + `photo_fx_scratch 12 KiB` + `nraw_opengate 32 KiB` + `raw_precapture 25 KiB` + `live_photo 24 KiB` + `safe_wipe 12 KiB`）+ 共享暂存池 2,048 KiB | 功能区 1,173 KiB | 独立部署在实机验证未用 `cave_secondary`（下留 36 KiB 护栏），`WL.PATCH` 代码窗恢复满额 `2,560 KiB`（`2,621,440 B`）、静态上限恢复 `0x40B80000`；顶 `2,048 KiB`（`0x0A16E00000..0x0A16FFFFFF`）由 `z52_staging_pool.h` 与 BuildPlan `staging_owners` 原子仲裁供 `shutter_sound`（224 KiB 分片）/ `pcnnp_af` / `ptp_debug` 复用 |
 | 共享 LUT 池（`0x0A165A0000..0x0A165DFFFF`） | 256 KiB | 192 KiB | 64 KiB | 照片 16 槽 + 拟合区 + 视频当前槽/暂存 + 临时区 |
 | SNOR Word 1..4（`0x0F0B/20/2C/4B`） | 52 bit | `release`: 47 bit；`debug`: 47 bit | 5 bit | 均为 u8 宿主项（含 C5 三类资产 3×2-bit 见证位；`pcnnp_af` 迁至零 SNOR 双副本卡配释放 Word 2 bits 3–4），见[持久化](ARCHITECTURE.md#断电持久化) |
 
@@ -92,4 +98,5 @@
 | `h265_opengate` | 512 | 70–77 + 共享槽 5/16/18/20/25/26/28/45/47/54–56/59/60 | W2 2 | 视频 `0x105` 首屏 |
 | `h265_bitrate` | 64 | 共享槽 77（`hv_rate_0..3`，`priority=40`） | —（零 SNOR，双副本 `Z52/CFG0/1.BIN` `0x0B01`） | 视频 `0x105` 首屏 |
 | `pcnnp_af` | 10,496（含 v5 IPU 遥测、8 KiB 任务栈、10 槽元数据与 SD 配置状态） | 78–87 | —（零 SNOR，双副本 `Z52/LIB/PCNNP{0,1}.BIN`） | 照片 `0x01A → 0x0BC`（`AI识别增强` 5 行面板 + `加载SD模型`/`模型槽位`/`模型加载失败` 3 子页） |
+| `safe_wipe` | 12,288（`patch_ext`，含 8 KiB 低优先级任务栈与 32 项名表） | — | — | 照片 `0x01A → 0x0BC`（`安全清卡` 6 行面板，无子页） |
 | `raw_precapture` | 25,600（`patch_ext`，256 槽在途帧表） | 30–42（含共享槽 37） | — | 原生 `0x01A`、`0x02D` |

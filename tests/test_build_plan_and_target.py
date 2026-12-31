@@ -239,6 +239,7 @@ class TestBuildPlanDeterminismAndParity(unittest.TestCase):
             "h265_bitrate",
             "h265_opengate",
             "pcnnp_af",
+            "safe_wipe",
             "raw_precapture",
         ]
         for mode in ("static", "dynamic"):

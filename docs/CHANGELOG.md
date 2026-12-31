@@ -13,6 +13,13 @@
 | 动态补丁 (`debug full` / `release full`) | `debug full`（14 模块，含 `ptp_debug`, `observer`）：`759,912 B`（`code = 759,848 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0x63c686d8`，`primary = 23,552 / 44,800 B, ext = 103,424 / 114,688 B, patch_ext = 359,808 / 1,572,864 B` + 2,048 KiB 共享暂存池）；`release full`（12 动态模块）：`685,624 B`（`code = 685,560 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0xd6f36fc4`，`primary = 23,552 / 44,800 B, ext = 0 B`）。 |
 | 验证 | **宿主**：`selftest.py` 278 项全量通过（36 模块，含照片/视频 LUT 去断层、S-Log3/Log3G10 回放偏移、离线 HTML 还原器与 `check_docs` 0 问题）；双档 `.fxpatch` 经 `z52_patcher.py` 逐字节还原校验通过。**QEMU**：无头 QEMU 中英文验证 FXCore UI v4、`h265_bitrate` 5 格指示条、`pcnnp_af` 闭门读写回滚与 `debug` 档 USB/IP 调试。**实机**：`release`/`debug` 核心功能全链已实机确认，全程 `Blackbox = 0`。 |
 
+### 2027-01-01 安全清卡动态模块（可受控实机试验候选，未做实机删除）
+
+- **只删 `DCIM` 媒体，保留动态补丁资源**：新增 `features/storage/safe_wipe/` 并加入 `full`；照片菜单第 11 行进入六行 `PanelWidget`（`A卡影像` / `B卡影像` / `扫描两张卡` / `清空A卡影像` / `清空B卡影像` / `保留Z52其他内容`）。只对 `A:\DCIM`、`B:\DCIM` 递归子树内白名单照片视频（NEF/NRW/JPG/JPEG/HIF/HEIF/TIF/TIFF/DNG/MOV/MP4/NEV/MTS/M2TS/AVI）调用 `fw_fs_unlink`；`Z52\`、`IMPORT\`、非媒体文件与目录本身不碰。原厂设定菜单及原厂格式化保持原样。
+- **按需后台 worker 与多层中止**：补丁初始化只清零 12 KiB `patch_ext` 私有 RAM；动作首次执行才创建 8 KiB 栈低优先级任务。单 worker、单在途命令、32 项枚举批次；扫描只读。清理行仅在完整扫描且媒体数大于零时可用，经原厂 `0x021` 确认默认“否”。删除前再次统计数量和总字节，预览后内容变化直接要求重扫且零删除；每次枚举/删除前复核录像/静帧忙、离开菜单、`mount_gen`，任一变化即停止后续文件。部分失败如实报告“已删 N 项/中断”或“部分失败”；成功完成后摘要提示“请重启”，由重启后的原厂重新建立 DCF 索引。
+- **零常驻漂移与资源**：不修改 Loader、ABI、槽位表、SNOR、暂存池或原厂包；新增 RAM 仅 `patch_ext` 12,288 B（`0xa16cd7380`），release 全功能实验候选代码/数据 `706,764 / 0 / 0 B`。
+- **产物与验证**：最终研究候选为 `full + desqueeze + safe_wipe`，`WL.PATCH` 706,828 B、SHA-256 `1853c18a64306320b3f5b99f661ea6a16e7ed5333953d828c77684848b296660`、CRC32 `0x2eca18db`，配对既有 `release 0xa1ded303` Loader。宿主注入式文件系统测试通过保护边界、跨批次/FAT32、旧预览拒绝、录像/离页/换卡中止与部分失败；QEMU 注入最终候选后确认 Loader OK、照片菜单进入 `0x0BC` 面板、扫描前后摘要由 `Not scanned` 变为 `No card`、worker `0x139` 进入运行态且 `busy=0`。真实 SD 删除/空间回收/重启拍摄仍待受控上机，详见[安全清卡](plans/safe-wipe.md)。
+
 ### 2026-12-30 新增视频品质 (H.265) 自定义码率（0 新增常驻槽位，免重刷 `.bi`）
 
 - **复用槽 77 的 Wave5 VBV-VBR 5 档缩放（[features/video/h265_bitrate/](../features/video/h265_bitrate/feature.py) / [SENSOR_VIDEO.md](reference/SENSOR_VIDEO.md#h265-自定义码率)）**：
