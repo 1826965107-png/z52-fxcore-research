@@ -47,7 +47,7 @@ C1.20 在 0x40FE6AB8 调用 0x40D6F958 保存设置。槽 62 为通用挂点。�
 
 ### 3:2 机内满屏回放与封面预览（LCD）
 
-共享驱动 [z52_mp_disp.c](../../runtime/drivers/z52_mp_disp.c) 以 **0 新增常驻槽位**与 64 B 主状态 RAM 统一仲裁 `live_photo` > `h265_opengate` > `nraw_opengate` 的 3:2 LCD 满屏显示（EVF、HDMI 与 16:9 片段保持原厂透传）：
+共享驱动 [z52_mp_disp.c](../../runtime/drivers/z52_mp_disp.c) 以 **0 新增常驻槽位**与 128 B 主状态 RAM（研究分支由 64 B 扩容，容纳反挤压倍率回调与计数）统一仲裁 `live_photo` > `h265_opengate` > `nraw_opengate` 的 3:2 LCD 满屏显示（EVF、HDMI 与 16:9 片段保持原厂透传）：
 
 - **MoviePlay 满屏（`1024×680`）**：CAS 包装 Task 1（`0x0A047C4358 → 0x4072309C`，pending 掩码 `0x0A047C4388` bit 0/24）与 Task 2（`0x0A047C9EA0 → 0x40728470`，封堵 `0x40726874..0x407268E4` 显示切换竞态），仅把 `0x0A047C0DC4` `entry[0]`（LCD）由 `1024×576 @ y=52..628` 改写为 `1024×680 @ y=0..680`。8-bit NV12 占 `1,044,480 B ≤ 0x151800`（`1,382,400 B` IMPRSZ 单槽上限），EVF `entry[1]`（`1280×720`）因越界与策略边界保持原厂。
 - **单图静态封面预览（`1024×682` 与概览/直方图子视口）**：CAS 包装单图解码/缩放工作线程邮箱回调（`0x0A049AE978 → 0x407E9468`，请求结构 `0x0A0499DC40`），在 `0x040E0001` / 非缩放 `0x040E000A` 且 `buf = 1024×682` 时将 16:9 目标矩形（`y=52..54, h=574/576` 或子视口）改写为 2 px 偶对齐 3:2（`0x407F7F9C` IMPRSZ 原生支持 `682`，`0x407D5318` 自动回拷给调用方）。快翻 NCTG 缓存未命中时仅调 `0x406C6254(kind=2)`（`NCTH 160×120`）填充 `0x0A047397E0`（`kind=1` `NCVW` 会拒收 `3840×2560` 并清空缓存）。
@@ -226,6 +226,41 @@ N-RAW 码率复制 `0x40D2167C`（调用点 `0x40D20214/0x40D215E0/0x40D2444C`�
 追踪 VFT 4/5、`0x113`（0–11、104–126 行）、5.4K 码率表与 `BProResCodecService`；硬件编码器是否响应尚未证实。参考 [prores.c](https://github.com/RdWing/z63patch/blob/bf6874f/native/arm_time/groups/prores.c)。
 
 ### 变形宽银幕反挤压与高速视频
+本地研究分支新增可选 [desqueeze](../../features/display/desqueeze/feature.py)。视频菜单的“变形镜头还原”默认为关，可选 1.25、1.30、1.33、1.50、1.60、1.80、2.00 倍。设置仅在当前会话有效，录制中拒绝改倍率。未修改原版预设、加载器、编码或录制文件像素；机内 LCD 回放通过现有 `z52_mp_disp` 仲裁器扩展应用同一倍率。
+
+槽 5、56 至 58 在两套 OpenGate 回调之后记录输出编号和画幅类别。原厂函数返回后，使用同一调用栈的寄存器记录核对输出矩形。只改变内部输出 0 至 2 的上下边界，水平范围保持不变。高度除以倍率后取最近偶数行，起点对齐偶数行，中心偏移最多一行。槽 59、60 在倍率变化时沿用 OpenGate 的刷新标记。菜单里的倍率不代表触摸和 AF 框映射已同步。
+
+**机内 LCD 回放**：
+
+- `desqueeze` 选中非零倍率时向 `z52_mp_disp_set_desqueeze()` 注册只读倍率回调；选择关闭时清除。MoviePlay Task 1/Task 2 与单图回放解码 Worker 使用现有回调槽，不新增 Loader 槽位；`mp_disp` 状态预留由 64 B 扩为 128 B。
+- 回放倍率回调只在视频档且功能门控已启用时返回非零倍率，避免照片档回放实况照片时误套反挤压。
+- MoviePlay LCD：普通 16:9 片段以原版 `1024×576 @ y=52..628` 为基准；3:2 OpenGate 片段以现有 owner 扩展后的 `1024×680 @ y=0..680` 为基准。再按倍率缩小高度并在基准窗口内居中（偶数对齐）：1.50× 时 16:9 为 `1024×384 @ y=148..532`，3:2 为 `1024×454 @ y=112..566`；2.00× 时分别为 `1024×288 @ y=196..484` 与 `1024×340 @ y=170..510`。
+- 单图视频封面预览（LCD `1024×682` 全屏）：倍率开启时，普通 16:9 片段按基准高 576 缩为居中高度（1.50× 为 `1024×384 @ y=148..532`）；3:2 OpenGate 片段按基准高 682 缩为居中高度（1.50× 为 `1024×454 @ y=114..568`）。概览/直方图等子视口不应用反挤压，仍保持原版 16:9 目标矩形。
+- EVF 与 HDMI 的窗口/回放矩形不匹配 LCD 1024 宽或 682 高守卫，保持原版。录制的 N-RAW / H.265 / MP4 像素与 SAR 不变；导出到外部软件时仍需自行设置镜头反挤压。
+
+离线验证（宿主 + QEMU TCG）：
+
+- 16:9 视频取景，未选倍率时 DISP1 Direct Input 为 `1024×576`、`y=54`（`+0x208=0x2400400`，`+0x800=0x360000`）。七档倍率均由 `desqueeze_matrix.py` 与编译自生产头的宿主 `dsq_oracle.c` 逐一核对通过，例如 1.50× 为 `1024×384`、`y=150`（`0x1800400`、`0x960000`），2.00× 为 `1024×288`、`y=198`（`0x1200400`、`0xc60000`）；选关闭后恢复 `1024×576`、`y=54`，状态中的 `selected/applied` 归零。截图与寄存器值一致。
+- 选 1.50× 后切到照片模式，功能状态立即归零；模拟器约 5 秒后把 Direct Input 恢复为照片的 `1024×682`、`y=0`（`0x2aa0400`、`0x0`）。切模式在 TCG 下较慢，原版补丁切回视频也会触发 `wait_liveview` 超时；这是模拟器时序现象，不是本功能修改照片取景的证据。
+- H.265 3:2 OpenGate 单独开启时 Direct Input 为 `1024×682`、`y=0`。现有 47cfbed 的严格 video engine 1543 模型会拒绝 OpenGate 所需的新视频程序（`0x15432004`），标准模拟器因此停机。使用仅用于几何研究的隔离变体（`qemu_disp_origin.py --out build/disp-origin-og --test-replan-1543` 并设置 `Z52_TEST_ALLOW_VIDEO_REPLAN=1`）后，OpenGate + 1.50× 在 QEMU 中实测 `1024×454`、`y=114`（`+0x208=0x1c60400`、`+0x800=0x720000`，状态 `last_native=0x02aa0000`、`last_shown=0x02380072`），与宿主预测一致。该放宽仅用于验证显示窗口几何，不代表模拟器或实机验证了 OpenGate 编码、码流或 RAW 输出。
+- 回放几何由宿主 `tests/test_mp_disp.py` 验证（16:9 与 3:2 的 MoviePlay、封面预览、关闭恢复、EVF 未改写）；QEMU 运行时探针 `desqueeze_register_probe.py` 验证选择 1.50× 后 `mp_disp` 的 `desq_fn` 由 0 变为有效回调、反挤压状态 `mp_ready=1`、三个回放调度入口保持安装。最小上机候选 `minimal`（`gate,h265_opengate,nraw_opengate,desqueeze`，SHA-256 `5954ded7…`）也通过同一注册探针；用户实机反馈宽幅、普通 16:9 与回放均能正常还原。**已知边界**：倍率是会话显示状态，没有写入视频文件；开启后旧普通视频也会按当前倍率回放，关闭倍率即恢复原厂显示。自动按片区分需要另加拍摄标记。
+- 未实现或未验证：AF 框、触摸、对焦峰值/取景辅助、放大导航、录像中切换、EVF 与 HDMI 输出、外部软件自动识别、实机显示。只做机内监看/回放几何，不修改录制的 N-RAW / H.265 / MP4 文件像素与 SAR。
+
+离线复现使用 C1.20 含 CRC 尾的未修改组件、Clang 21.1.8、release 配置。QEMU 运行目录须独立并具备同版模拟器输入、MCU 与 NAND 镜像。`desqueeze_smoke.py` 可用 `--row` 指定菜单行，`minimal` 的反挤压在第 12 行；旧的矩阵与 OpenGate 探针默认仍使用全功能实验构建的菜单顺序。运行 `python3 -m tools.research.qemu_disp_origin` 可从现有 47cfbed 构建目录生成独立显示实验版（只处理 `build/disp-origin` 副本），随后仅为本次测试将 `Z52_QEMU_DIR` 指向 `$PWD/build/disp-origin`。该版本按 DISP 的位置寄存器绘制取景图层，未写入固定的倍率或边框。详见[实验记录](../plans/desqueeze-research.md)。
+
+```sh
+python3 -B patch.py --build-loader --profile release --eg-only --out-dir build/loader
+python3 -B patch.py --build-patch --profile release --features gate,log,false_color,log_lut,ui_zh,shutter_sound,photo_lut,photo_fx,live_photo,nraw_opengate,h265_opengate,h265_bitrate,raw_precapture,pcnnp_af,desqueeze --loader-manifest build/loader/loader_manifest.json --out-dir build/full
+python3 -B patch.py --build-patch --profile release --features gate,h265_opengate,nraw_opengate,desqueeze --loader-manifest build/loader/loader_manifest.json --out-dir build/minimal
+python3 -B tools/selftest.py
+python3 -B -m tools.research.qemu_disp_origin
+export Z52_QEMU_DIR="$PWD/build/disp-origin" Z52_RUN_DIR="$PWD/run"
+python3 -B -m tools.research.desqueeze_smoke build/full build/new-run
+python3 -B -m tools.research.desqueeze_smoke build/minimal build/new-min-run --row 12
+python3 -B -m tools.research.desqueeze_matrix
+python3 -B -m tools.research.desqueeze_register_probe
+```
+
 - **反挤压**：1.33×–2.0× DISP 窗口/遮罩，参考 [desqueeze.c](https://github.com/RdWing/z63patch/blob/bf6874f/native/arm_time/groups/desqueeze.c) 与 [ISP 专题](ISP_COLOR.md#后续可开发功能)。
 - **1080p 200/240p**：`0x428D07B8`/`0x428D0B18` 含 240p 行，但传感器仅 `2020×672` 抽行（`2020×1138` 对应 100/120p）。
 

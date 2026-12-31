@@ -34,6 +34,10 @@
 - RAW 预拍仅支持 HE 压缩，C30 RAW+JPEG 长连拍受 SD 写速限制，见[带宽估算](reference/STILL_CAPTURE.md#内存池与带宽)。
 - 连续实况照片（`live_photo`）已知局限：流水线双线程下每张仍需约 `1.5 s` 后卷窗口（开机首秒缓冲未满 `12 帧` 前或 `1.5 s` 间隔内快连拍会跳过）；Apple `trak(mebx)` 内存裁剪依赖 `moov` 8 字节头未跨块读边界；纯 Android `LVP_####.JPG` 机内回放 `pb_fs_stat` 仍返回整文件长度（依赖 `MOVFS_P` 经虚表 `SEEK_END`/`+0x10`/`+0x18` 截断）。
 
+### 可选实验模块
+
+本研究分支的 [变形镜头还原](reference/SENSOR_VIDEO.md#变形宽银幕反挤压与高速视频) 通过显式选择 `desqueeze` 启用，未加入 `full` 预设。宿主几何测试与 QEMU 七档倍率交叉验收已通过（16:9 视频监看）；H.265 3:2 OpenGate + 1.50× 的显示几何已用隔离放宽模型通过；LCD MoviePlay 与全屏视频封面预览的 16:9/3:2 反挤压几何已通过宿主行为测试，QEMU 已确认回放调度器安装。范围最窄的实机试验候选为仅含 `gate,h265_opengate,nraw_opengate,desqueeze` 的 `minimal` 构建（159,824 B，SHA-256 `5954ded7…`）。用户已在该候选的实机测试中反馈宽幅、普通 16:9 与回放能够正常还原；随后全功能备份加 `desqueeze` 的 `merged-full`（691,568 B，SHA-256 `2c766000…`）也经用户实机反馈正常，未观察到与原功能集合的共存冲突。但倍率开启时，旧普通视频回放也会套用当前比例。原因是倍率仅为会话显示状态，文件未记录拍摄时关联。仍需检查旧片区分、对焦框、触控、录像输出、EVF/HDMI 与长期稳定性。仅作可恢复实机试验，不可作为正式固件。
+
 ## 二、待开发功能
 
 以下方向仅有 ROM 线索，尚未实现；未经同意不新增常驻挂点。
@@ -42,7 +46,7 @@
 | --- | --- | --- | --- | --- |
 | H.265 4.8K 3:2 OpenGate | `video` | 中 | `4800×3200` 24–30p（`3840×2560` 已转正进 `release`），待解更高分辨率 Pool 0x49/0x50 预算与 Wave5 码率上限 | [传感器](reference/SENSOR_VIDEO.md#h265-32-opengate) |
 | 原生 3:2 方形像素 MP4 代理 | `video` | 中 | 需先比对实机 NEV/MP4 同帧裁剪，再追 ISP 缩放与编码输入 | [代理限制](reference/SENSOR_VIDEO.md#mp4-代理的限制与验证方法) |
-| 变形宽银幕反挤压监看 | `display` | 中 | 1.33×–2.0× DISP Direct Input 窗口投影；待解 LCD/EVF/回放一致性 | [传感器](reference/SENSOR_VIDEO.md#变形宽银幕反挤压与高速视频) |
+| 变形宽银幕监看联动 | `display` | 中 | 取景框、触摸坐标、放大导航、回放与 LCD/EVF 一致性 | [传感器](reference/SENSOR_VIDEO.md#变形宽银幕反挤压与高速视频) |
 | 高级 Picture Control / 黑白滤镜 | `photo` | 中 | 复用 `MIPU_LV`，需与 Still ISP 和 `photo_lut` 隔离 | [ISP](reference/ISP_COLOR.md#后续可开发功能) |
 | HDR PQ/HLG 转 SDR 监看 | `display` | 中 | DISP Curve A + 3×3 矩阵 + Curve B，待校准高光压缩与 EVF | [ISP](reference/ISP_COLOR.md#后续可开发功能) |
 | 示波器 / 波形 / 直方图 / 斑马纹 | `display` | 中高 | WB 别名 + `z52_osd` 1/4 下采样，需满足 60 fps / ≤0.4 ms 预算 | [ISP](reference/ISP_COLOR.md#后续可开发功能) |
