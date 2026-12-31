@@ -35,7 +35,7 @@ class TestMpDispDriver(unittest.TestCase):
                     plan = plan_build(feats, mode=mode, profile="release", target=target)
                     ram_owners = {slot.owner: slot for slot in plan.ram_layout}
                     self.assertIn("mp_disp", ram_owners)
-                    self.assertEqual(ram_owners["mp_disp"].size, 64)
+                    self.assertEqual(ram_owners["mp_disp"].size, 128)
                     self.assertEqual(ram_owners["mp_disp"].arena, "primary")
                     self.assertLessEqual(
                         ram_owners["mp_disp"].va + ram_owners["mp_disp"].size,
@@ -234,6 +234,9 @@ static void assert_evf_untouched(void) {
 
 static uint32_t g_q0_calls = 0u, g_q1_calls = 0u, g_q2_calls = 0u;
 static int g_q0_ret = 0, g_q1_ret = 0, g_q2_ret = 0;
+static uint32_t g_desq_ratio = 0u;
+
+static uint32_t query_desq(void) { return g_desq_ratio; }
 
 static int query_lp(uint32_t fid, uint16_t w, uint16_t h) {
     (void)fid; (void)w; (void)h;
@@ -376,6 +379,26 @@ int main(void) {
     assert(z52_mp_disp_patch_lcd_rect(lcd) == 1);
     assert(lcd[FW_MP_DISP_OFF_ENABLE] == 0u);
 
+    /* Desqueeze-aware reversible MoviePlay LCD geometry. */
+    init_stock_rects(1u);
+    assert(z52_mp_disp_patch_lcd_rect_ex(lcd, 0u, 4u) == 1);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H) == 384u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y0) == 148u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y1) == 532u);
+    assert(z52_mp_disp_patch_lcd_rect_ex(lcd, 0u, 4u) == 0);
+    assert_evf_untouched();
+    assert(z52_mp_disp_patch_lcd_rect_ex(lcd, 1u, 4u) == 1);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H) == 454u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y0) == 112u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y1) == 566u);
+    assert(z52_mp_disp_patch_lcd_rect_ex(lcd, 1u, 0u) == 1);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H) == 680u);
+    assert(z52_mp_disp_patch_lcd_rect_ex(lcd, 0u, 0u) == 1);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H) == 576u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y0) == 52u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y1) == 628u);
+    assert_evf_untouched();
+
     /* ---- 2. Pure z52_mp_disp_patch_pb_cover_rect (Static Cover Preview) ---- */
     uint16_t dx, dy, dw, dh;
     /* Full-screen LCD y=53 -> (0,0,1024,682) */
@@ -409,6 +432,23 @@ int main(void) {
     assert(z52_mp_disp_patch_pb_cover_rect(1280u, 960u, &dx, &dy, &dw, &dh) == 0);
     assert(dy == 120u && dh == 720u);
 
+    /* Desqueeze-aware static cover geometry. */
+    dx = 0u; dy = 53u; dw = 1024u; dh = 576u;
+    assert(z52_mp_disp_patch_pb_cover_rect_ex(
+        1024u, 682u, &dx, &dy, &dw, &dh, 0u, 4u) == 1);
+    assert(dx == 0u && dy == 148u && dw == 1024u && dh == 384u);
+    dx = 0u; dy = 53u; dw = 1024u; dh = 576u;
+    assert(z52_mp_disp_patch_pb_cover_rect_ex(
+        1024u, 682u, &dx, &dy, &dw, &dh, 1u, 4u) == 1);
+    assert(dx == 0u && dy == 114u && dw == 1024u && dh == 454u);
+    dx = 0u; dy = 53u; dw = 1024u; dh = 576u;
+    assert(z52_mp_disp_patch_pb_cover_rect_ex(
+        1024u, 682u, &dx, &dy, &dw, &dh, 0u, 0u) == 0);
+    dx = 0u; dy = 53u; dw = 1024u; dh = 576u;
+    assert(z52_mp_disp_patch_pb_cover_rect_ex(
+        1024u, 682u, &dx, &dy, &dw, &dh, 1u, 0u) == 1);
+    assert(dx == 0u && dy == 0u && dw == 1024u && dh == 682u);
+
     /* ---- 3. CAS install & 3-slot rollback ---- */
     wr64(FW_MP_TASK1_CB_SLOT_VA, FW_MP_TASK1_CB_ORIG_VA);
     wr64(FW_MP_TASK2_CB_SLOT_VA, FW_MP_TASK2_CB_ORIG_VA);
@@ -424,6 +464,7 @@ int main(void) {
     assert(z52_mp_disp_set(Z52_MP_DISP_OWNER_H265_OG, query_h265) == 1);
     assert(z52_mp_disp_set(Z52_MP_DISP_OWNER_NRAW_OG, query_nraw) == 1);
     assert(z52_mp_disp_active_mask() == 0x7u);
+    assert(z52_mp_disp_set_desqueeze(query_desq) == 1);
 
     /* ---- 4. MoviePlay priority arbitration + bit 24 + Task 2 race closing ---- */
     wr32(FW_PB_CUR_FID_VA, 0x00100005u);
@@ -732,6 +773,50 @@ int main(void) {
     g_pb_post_pixfmt = 0u;
 
     /* ---- 8. Clear & coexistence: 3:2 owners vs pb_lut_owner + P-PB-01 guard ---- */
+    /* Desqueeze MoviePlay / cover behavior with 16:9 and 3:2 clips. */
+    g_q0_ret = 0; g_q1_ret = 0; g_q2_ret = 0;
+    g_desq_ratio = 4u; /* 1.50x */
+    wr32(FW_PB_CUR_FID_VA, 0x00100005u);
+    wr16(FW_MP_MOVIE_INFO_VA + FW_MP_MOVIE_INFO_W_OFF, 1920u);
+    wr16(FW_MP_MOVIE_INFO_VA + FW_MP_MOVIE_INFO_H_OFF, 1080u);
+    init_stock_rects(1u);
+    wr32(FW_MP_TASK1_PENDING_VA, FW_MP_TASK1_BIT_OPEN);
+    invoke_task1(0u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H) == 384u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y0) == 148u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y1) == 532u);
+    init_stock_rects(1u);
+    invoke_task2(0u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H) == 384u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y0) == 148u);
+    assert_evf_untouched();
+
+    g_q0_ret = 1; g_q1_ret = 0; g_q2_ret = 0;
+    init_stock_rects(1u);
+    wr32(FW_MP_TASK1_PENDING_VA, FW_MP_TASK1_BIT_OPEN);
+    invoke_task1(0u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_BUF_H) == 454u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y0) == 112u);
+    assert(rd16(FW_MP_DISP_RECTS_VA + FW_MP_DISP_OFF_Y1) == 566u);
+    assert_evf_untouched();
+
+    /* 16:9 clip cover preview -> 1024x384 at y=148; 3:2 clip -> 1024x454 at y=114. */
+    g_q0_ret = 0; g_q1_ret = 0; g_q2_ret = 0;
+    g_desq_ratio = 4u;
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, 0x00100005u, FW_DCF_EXT_MOV,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 1920u, 1080u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_x == 0u && g_pb_seen_y == 148u && g_pb_seen_w == 1024u && g_pb_seen_h == 384u);
+    g_q0_ret = 1; g_q1_ret = 0; g_q2_ret = 0;
+    setup_pb_msg(FW_PB_DEC_MSG_RENDER, 0u, 0x00100005u, FW_DCF_EXT_MOV,
+                 1024u, 682u, 0u, 53u, 1024u, 576u, 1920u, 1080u, 1920u, 1080u);
+    invoke_pb_dec((void *)(uintptr_t)k_msg_va);
+    assert(g_pb_seen_x == 0u && g_pb_seen_y == 114u && g_pb_seen_w == 1024u && g_pb_seen_h == 454u);
+
+    g_desq_ratio = 0u;
+    z52_mp_disp_clear_desqueeze();
+    assert(z52_mp_disp_active_mask() == 0x7u);
+
     wr8(FW_PB_MOVIEPLAY_ACTIVE_VA, 1u);
     z52_mp_disp_clear(Z52_MP_DISP_OWNER_LIVE_PHOTO);
     z52_mp_disp_clear(Z52_MP_DISP_OWNER_H265_OG);
@@ -777,7 +862,7 @@ int main(void) {
                 include_dirs=[gen_dir, FW_DIR, *RUNTIME_INCLUDE_DIRS],
                 ram_slots={
                     "gate": (0x0A165F0100, 0x640),
-                    "mp_disp": (0x0A165F9440, 64),
+                    "mp_disp": (0x0A165F9440, 128),
                 },
                 extra_flags=["-DZ52_MP_DISP_HOST_HOOKS=1"],
                 compiler=cc,

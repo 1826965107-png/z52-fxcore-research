@@ -23,6 +23,9 @@
  */
 
 typedef int (*z52_mp_disp_query_fn_t)(uint32_t cur_fid, uint16_t info_w, uint16_t info_h);
+/* Optional desqueeze ratio callback: returns 0 (off) or 1..7 matching the
+ * monitor presets (1.25, 1.30, 1.33, 1.50, 1.60, 1.80, 2.00). */
+typedef uint32_t (*z52_mp_disp_ratio_fn_t)(void);
 
 enum {
     Z52_MP_DISP_OWNER_LIVE_PHOTO = 0u,
@@ -48,6 +51,13 @@ typedef struct z52_mp_disp_nctg {
  * buf_h=680, y0=0, y1=680 in place. Returns 1 if patched, 0 otherwise. */
 int z52_mp_disp_patch_lcd_rect(uint8_t rect[28]);
 
+/* Desqueeze-aware forms used by the MoviePlay and cover-preview dispatchers.
+ * is_3_2 selects the 3:2 base (1024x680 MoviePlay / 1024x682 cover) or the
+ * stock 16:9 base; ratio_idx selects the display squeeze reversal. The
+ * original functions above remain the ratio=0, is_3_2=1 behavior. */
+int z52_mp_disp_patch_lcd_rect_ex(
+    uint8_t rect[28], uint32_t is_3_2, uint32_t ratio_idx);
+
 /* Pure helper (Single-image Playback cover): validate LCD buffer (1024x682)
  * and 16:9 letterboxed destination rect (full-screen 1024x574/576 @ y=52..54
  * or Overview/Histogram sub-viewport), expanding vertically centered to 3:2
@@ -57,10 +67,22 @@ int z52_mp_disp_patch_pb_cover_rect(
     uint16_t *dst_x, uint16_t *dst_y,
     uint16_t *dst_w, uint16_t *dst_h);
 
+int z52_mp_disp_patch_pb_cover_rect_ex(
+    uint16_t buf_w, uint16_t buf_h,
+    uint16_t *dst_x, uint16_t *dst_y,
+    uint16_t *dst_w, uint16_t *dst_h,
+    uint32_t is_3_2, uint32_t ratio_idx);
+
 /* Register an owner 3:2 query callback and CAS-install MoviePlay Task 1/2
  * and Playback Decode Worker dispatchers (rolling back cleanly on any failure).
  * Returns 1 on success, 0 on invalid arguments or foreign slot contents. */
 int z52_mp_disp_set(uint32_t owner, z52_mp_disp_query_fn_t fn);
+
+/* Register/clear the optional desqueeze ratio callback. Slot 1..3 wrappers
+ * stay installed while this callback is registered; with ratio 0 every path
+ * retains the stock / 3:2-owner behavior. */
+int z52_mp_disp_set_desqueeze(z52_mp_disp_ratio_fn_t fn);
+void z52_mp_disp_clear_desqueeze(void);
 
 /* Clear an owner callback. Restores stock callback pointers only when all
  * owners (and pb_lut_owner for slot 3) are cleared AND FW_PB_MOVIEPLAY_ACTIVE_VA == 0. */

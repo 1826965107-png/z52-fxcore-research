@@ -596,7 +596,7 @@ class TestPngServiceAArch64AndFourthConsumer(unittest.TestCase):
                 ram.reserve("asset_svc", 2048, align=64)
             uses_mp_disp = any(getattr(f, "uses_mp_disp", False) for f in feats)
             if uses_mp_disp:
-                ram.reserve("mp_disp", 64, align=64)
+                ram.reserve("mp_disp", 128, align=64)
             write_ram_slots_header(ram.slots, gen_dir / "z52_ram_slots.h")
 
             if resolved_png:

@@ -9,6 +9,7 @@ from .core.ui_zh.feature import UiZhFeature
 from .debug.observer.feature import ObserverFeature
 from .debug.ptp_debug.feature import PtpDebugFeature
 from .display.false_color.feature import FalseColorFeature
+from .display.desqueeze.feature import DesqueezeFeature
 from .photo.live_photo.feature import LivePhotoFeature
 from .photo.pcnnp_af.feature import PcnnpAfFeature
 from .photo.photo_fx.feature import PhotoFxFeature
@@ -38,6 +39,7 @@ ALL_FEATURES: tuple[type[Feature], ...] = (
     RawPrecaptureFeature,
     LivePhotoFeature,
     PcnnpAfFeature,
+    DesqueezeFeature,
     PtpDebugFeature,
     ObserverFeature,
 )
