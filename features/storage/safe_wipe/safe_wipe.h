@@ -24,7 +24,7 @@
  */
 
 #define Z52_SAFE_WIPE_MAGIC          0x5A355357u /* "Z5SW" */
-#define Z52_SAFE_WIPE_VERSION        2u
+#define Z52_SAFE_WIPE_VERSION        3u
 #define Z52_SAFE_WIPE_DRIVES         2u
 #define Z52_SAFE_WIPE_MAX_DEPTH      8u
 #define Z52_SAFE_WIPE_NAME_CAP       64u
@@ -76,6 +76,8 @@ typedef struct sw_list {
     uint64_t page;
     uint32_t used;
     uint8_t cid[16];
+    uint8_t cid_valid;
+    uint8_t pad[3];
     uint8_t records[Z52_SAFE_WIPE_LIST_BYTES];
 } sw_list_t;
 

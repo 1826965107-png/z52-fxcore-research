@@ -7,8 +7,11 @@
  * are allowed here; media deletion always runs on safe_wipe's own worker.
  */
 
-/* The same root frame survives the native confirmation dialog. Its
- * generation changes on exit/re-entry, even for another photo panel. */
+/* One non-zero token identifies this visit to the custom photo page. The
+ * ViewStack session generation survives the native confirmation dialog and
+ * advances on close or re-entry, including when another custom page opened.
+ * Do not require a particular stack depth here: hardware can still be in the
+ * native menu while its display state changes during layout transitions. */
 uint64_t z52_safe_wipe_page(void) {
 #ifdef Z52_SW_HOST_TEST
     extern z52_view_stack_t sw_host_stack;
@@ -17,10 +20,7 @@ uint64_t z52_safe_wipe_page(void) {
     const z52_view_stack_t *vs = z52_ui_view_stack();
 #endif
     const uint32_t session = __atomic_load_n(&vs->session_gen, __ATOMIC_ACQUIRE);
-    const uint32_t page = __atomic_load_n(&vs->frames[0].page_gen, __ATOMIC_ACQUIRE);
-    if (!session || !page || __atomic_load_n(&vs->depth, __ATOMIC_ACQUIRE) != 1u ||
-        __atomic_load_n(&vs->session_gen, __ATOMIC_ACQUIRE) != session) return 0;
-    return ((uint64_t)session << 32) | page;
+    return session;
 }
 
 static void sw_buf_putc(char *buf, uint32_t cap, uint32_t *pos, char c) {

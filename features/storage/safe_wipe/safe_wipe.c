@@ -154,7 +154,18 @@ int z52_safe_wipe_current(uint32_t idx) {
     const sw_list_t *list = &z52_safe_wipe_ram()->lists[idx];
     uint8_t cid[16];
     return list->page && z52_safe_wipe_page() == list->page &&
-           sw_cid(idx ? 'B' : 'A', cid) && sw_equal(list->cid, cid, sizeof(cid));
+           (!list->cid_valid ||
+            (sw_cid(idx ? 'B' : 'A', cid) && sw_equal(list->cid, cid, sizeof(cid))));
+}
+
+static uint32_t sw_card_guard(char drive, uint32_t gen, const sw_list_t *list) {
+    uint8_t cid[16];
+    if (!(gen & 1u) || z52_fs_mount_gen(drive) != gen)
+        return Z52_SAFE_WIPE_ERR_CHANGED;
+    if (list->cid_valid &&
+        (!sw_cid(drive, cid) || !sw_equal(cid, list->cid, sizeof(cid))))
+        return Z52_SAFE_WIPE_ERR_CHANGED;
+    return Z52_SAFE_WIPE_OK;
 }
 
 static uint32_t sw_guard(char drive, uint32_t gen, const sw_list_t *list) {
@@ -164,13 +175,18 @@ static uint32_t sw_guard(char drive, uint32_t gen, const sw_list_t *list) {
 #endif
     if (z52_cam_is_recording() || z52_cam_is_still_be_active()) return Z52_SAFE_WIPE_ERR_RECORDING;
     if (!list->page || z52_safe_wipe_page() != list->page ||
-        z52_cam_disp_state() != 2u || z52_cam_is_playback_active())
+        !z52_cam_is_menu_or_pb() || z52_cam_is_playback_active())
         return Z52_SAFE_WIPE_ERR_LEFT_MENU;
-    uint8_t cid[16];
-    if (!(gen & 1u) || z52_fs_mount_gen(drive) != gen ||
-        !sw_cid(drive, cid) || !sw_equal(cid, list->cid, sizeof(cid)))
-        return Z52_SAFE_WIPE_ERR_CHANGED;
-    return Z52_SAFE_WIPE_OK;
+    return sw_card_guard(drive, gen, list);
+}
+
+/* Read-only preview may finish after the operator leaves the page. During
+ * compare/verify, every directory read also observes the full transaction
+ * guard and aborts if the page visit, CID, mount or camera state changes. */
+static uint32_t sw_scan_guard(char drive, uint32_t gen, const sw_list_t *list) {
+    const z52_safe_wipe_cb_ctx_t *c = &z52_safe_wipe_ram()->cb;
+    return (c->phase == SW_PREVIEW) ?
+        sw_card_guard(drive, gen, list) : sw_guard(drive, gen, list);
 }
 
 static uint32_t sw_record(z52_safe_wipe_cb_ctx_t *c, const char *name, const uint8_t *entry) {
@@ -234,7 +250,7 @@ static int32_t sw_subdir_cb(const void *entry) {
 static uint32_t sw_scan_dir(char drive, uint32_t gen, const char *dir, uint32_t depth) {
     z52_safe_wipe_cb_ctx_t *c = &z52_safe_wipe_ram()->cb;
     if (depth > Z52_SAFE_WIPE_MAX_DEPTH) return Z52_SAFE_WIPE_ERR_PARTIAL;
-    uint32_t rc = sw_guard(drive, gen, c->list);
+    uint32_t rc = sw_scan_guard(drive, gen, c->list);
     if (rc) return rc;
     if (fw_fs_dir_exists(dir) != 0) return Z52_SAFE_WIPE_ERR_IO;
     z52_mem_copy64(c->dir, dir, sw_cstr_len(dir, sizeof(c->dir)) + 1u);
@@ -242,7 +258,7 @@ static uint32_t sw_scan_dir(char drive, uint32_t gen, const char *dir, uint32_t 
     if (c->error) return c->error;
     if (!sw_enum_ok(erc)) return Z52_SAFE_WIPE_ERR_IO;
     for (uint32_t index = 0; ; index++) {
-        rc = sw_guard(drive, gen, c->list);
+        rc = sw_scan_guard(drive, gen, c->list);
         if (rc) return rc;
         c->skip_dirs = index;
         c->got_name = 0u;
@@ -269,7 +285,7 @@ static uint32_t sw_scan(uint32_t idx, uint32_t gen, uint32_t phase, sw_stats_t *
     c->list = list;
     c->phase = phase;
     uint32_t rc = sw_scan_dir(root[0], gen, root, 0u);
-    if (!rc) rc = sw_guard(root[0], gen, list);
+    if (!rc) rc = sw_scan_guard(root[0], gen, list);
     if (!rc && phase == SW_COMPARE && (c->offset != list->used || c->partial))
         rc = Z52_SAFE_WIPE_ERR_STALE;
     if (!rc && phase == SW_PREVIEW) list->used = c->offset;
@@ -286,15 +302,16 @@ static void sw_scan_one(uint32_t idx) {
     z52_mem_zero(s, sizeof(*s));
     list->used = 0;
     list->page = ram->request_page;
+    list->cid_valid = 0u;
     char drive = idx ? 'B' : 'A';
     s->mount_gen = z52_fs_mount_gen(drive);
     if (!(s->mount_gen & 1u)) {
         s->state = Z52_SAFE_WIPE_ST_UNMOUNTED;
         return;
     }
+    list->cid_valid = sw_cid(drive, list->cid) ? 1u : 0u;
     sw_stats_t stats = {0};
-    uint32_t rc = sw_cid(drive, list->cid) ?
-        sw_scan(idx, s->mount_gen, SW_PREVIEW, &stats) : Z52_SAFE_WIPE_ERR_CHANGED;
+    uint32_t rc = sw_scan(idx, s->mount_gen, SW_PREVIEW, &stats);
     s->last_err = rc;
     s->state = rc ? Z52_SAFE_WIPE_ST_ERROR : Z52_SAFE_WIPE_ST_OK;
     s->partial = rc || stats.partial;
