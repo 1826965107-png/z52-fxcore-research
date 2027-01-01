@@ -103,11 +103,9 @@ static uint32_t g_nnodes;
 static uint32_t g_gen_a;
 static uint32_t g_gen_b;
 static int g_recording;
-static int g_still_busy;
 static int change_cid, stat_trap;
 static char cid_fail_drive;
 z52_view_stack_t sw_host_stack;
-int sw_host_still(void) { return g_still_busy; }
 int sw_host_cid(char drive, uint8_t *cid) {
     if (cid_fail_drive == drive) return 0;
     memset(cid, drive + change_cid, 16);
@@ -189,7 +187,7 @@ static void fake_reset(void) {
     g_gen_a = 3u;
     g_gen_b = 0u;
     g_recording = 0;
-    g_still_busy = change_cid = stat_trap = 0;
+    change_cid = stat_trap = 0;
     cid_fail_drive = 0;
     sw_host_stack.depth = 1;
     sw_host_stack.session_gen = 12;
@@ -232,11 +230,11 @@ int32_t fw_fs_stat(const char *path, void *out) {
     if (!n || stat_trap == 1) return -1;
     if (stat_trap == 2) change_cid++;
     if (stat_trap == 3) sw_host_stack.session_gen++;
-    if (stat_trap == 4) g_still_busy = 1;
+    if (stat_trap == 4) g_recording = 1;
     if (stat_trap == 5) n->attr |= 1;
     if (stat_trap == 6) n->size++;
-    if (stat_trap == 7) g_recording = 1;
-    if (stat_trap == 8) g_disp_state = 1;
+    if (stat_trap == 7) g_gen_a += 2u;
+    if (stat_trap == 8) change_cid = -1;
     uint8_t *e = out;
     e[FW_FS_ENTRY_ATTR_OFF] = n->attr;
     memcpy(e + FW_FS_STAT_SIZE_LO_OFF, &n->size, 8);
@@ -258,7 +256,7 @@ int32_t fw_fs_unlink(const char *path) {
         fake_add("A:\\DCIM\\100NIKON\\DSC_8888.JPG", 0x20, 111, 0);
     if (g_change_after > 0 && g_unlinks == g_change_after) g_gen_a += 2u;
     if (g_record_after > 0 && g_unlinks == g_record_after) g_recording = 1;
-    if (g_leave_menu_after > 0 && g_unlinks == g_leave_menu_after) g_disp_state = 0u;
+    if (g_leave_menu_after > 0 && g_unlinks == g_leave_menu_after) ++sw_host_stack.session_gen;
     if (g_corrupt_name_after > 0 && g_unlinks == g_corrupt_name_after) {
         fake_node_t *keep = fake_find("A:\\DCIM\\100NIKON\\KEEP.TXT");
         if (keep) keep->flags |= FAKE_FLAG_BAD_LFN;
@@ -601,11 +599,11 @@ static int test_revalidation_and_cancellation(void) {
     for (int fault = 1; fault <= 5; ++fault) {
         setup_four_media();
         CHECK(z52_safe_wipe_action_scan() == 0);
-        if (fault == 1) g_disp_state = 1;
+        if (fault == 1) g_recording = 1;
         if (fault == 2) ++sw_host_stack.session_gen;
         if (fault == 3) change_cid = -1;
         if (fault == 4) change_cid = 1;
-        if (fault == 5) g_still_busy = 1;
+        if (fault == 5) g_gen_a += 2u;
         CHECK(z52_safe_wipe_action_clear_a() == Z52_COMMIT_ERR_REJECTED && !g_unlinks);
     }
     setup_four_media();

@@ -24,7 +24,7 @@
  */
 
 #define Z52_SAFE_WIPE_MAGIC          0x5A355357u /* "Z5SW" */
-#define Z52_SAFE_WIPE_VERSION        4u
+#define Z52_SAFE_WIPE_VERSION        5u
 #define Z52_SAFE_WIPE_DRIVES         2u
 #define Z52_SAFE_WIPE_MAX_DEPTH      8u
 #define Z52_SAFE_WIPE_NAME_CAP       64u

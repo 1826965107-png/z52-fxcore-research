@@ -153,15 +153,6 @@ static int sw_cid(char drive, uint8_t cid[16]) {
 #endif
 }
 
-int z52_safe_wipe_current(uint32_t idx) {
-    if (idx >= Z52_SAFE_WIPE_DRIVES || z52_safe_wipe_is_busy()) return 0;
-    const sw_list_t *list = &z52_safe_wipe_ram()->lists[idx];
-    uint8_t cid[16];
-    return list->page && z52_safe_wipe_page() == list->page &&
-           (!list->cid_valid ||
-            (sw_cid(idx ? 'B' : 'A', cid) && sw_equal(list->cid, cid, sizeof(cid))));
-}
-
 static uint32_t sw_card_guard(char drive, uint32_t gen, const sw_list_t *list) {
     uint8_t cid[16];
     if (!(gen & 1u) || z52_fs_mount_gen(drive) != gen)
@@ -172,14 +163,18 @@ static uint32_t sw_card_guard(char drive, uint32_t gen, const sw_list_t *list) {
     return Z52_SAFE_WIPE_OK;
 }
 
+int z52_safe_wipe_current(uint32_t idx) {
+    if (idx >= Z52_SAFE_WIPE_DRIVES || z52_safe_wipe_is_busy()) return 0;
+    const z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
+    const sw_list_t *list = &ram->lists[idx];
+    return list->used && list->page && z52_safe_wipe_page() == list->page &&
+           sw_card_guard(idx ? 'B' : 'A', ram->state.summary[idx].mount_gen, list) ==
+               Z52_SAFE_WIPE_OK;
+}
+
 static uint32_t sw_guard(char drive, uint32_t gen, const sw_list_t *list) {
-#ifdef Z52_SW_HOST_TEST
-    extern int sw_host_still(void);
-    if (sw_host_still()) return Z52_SAFE_WIPE_ERR_RECORDING;
-#endif
-    if (z52_cam_is_recording() || z52_cam_is_still_be_active()) return Z52_SAFE_WIPE_ERR_RECORDING;
-    if (!list->page || z52_safe_wipe_page() != list->page ||
-        !z52_cam_is_menu_or_pb() || z52_cam_is_playback_active())
+    if (z52_cam_is_recording()) return Z52_SAFE_WIPE_ERR_RECORDING;
+    if (!list->page || z52_safe_wipe_page() != list->page)
         return Z52_SAFE_WIPE_ERR_LEFT_MENU;
     return sw_card_guard(drive, gen, list);
 }
@@ -527,9 +522,7 @@ int z52_safe_wipe_can_clear(uint32_t idx) {
     if (!s || __atomic_load_n(&z52_safe_wipe_ram()->state.busy, __ATOMIC_ACQUIRE) != 0u) return 0;
     if (s->state != Z52_SAFE_WIPE_ST_OK || s->files == 0u || s->partial != 0u ||
         s->last_err != Z52_SAFE_WIPE_OK) return 0;
-    const char drive = (idx == 0u) ? 'A' : 'B';
-    const sw_list_t *list = &z52_safe_wipe_ram()->lists[idx];
-    return list->used && sw_guard(drive, s->mount_gen, list) == Z52_SAFE_WIPE_OK;
+    return z52_safe_wipe_current(idx) && !z52_cam_is_recording();
 }
 
 int z52_safe_wipe_start_clear(uint32_t idx) {
