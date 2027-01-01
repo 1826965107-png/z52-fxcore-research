@@ -12,8 +12,10 @@
  * advances on close or re-entry, including when another custom page opened.
  * Do not require a particular stack depth here: hardware can still be in the
  * native menu while its display state changes during layout transitions.
- * The token gates UI eligibility; the background mutation guard deliberately
- * does not depend on it because firmware may refresh it on the same page. */
+ * The token gates UI eligibility. The generated PanelWidget also wires
+ * z52_safe_wipe_menu_exit as its explicit teardown callback; that callback,
+ * not hardware display flags or redraw-prone session state, cancels a live
+ * delete when the user actually leaves this panel. */
 uint64_t z52_safe_wipe_page(void) {
 #ifdef Z52_SW_HOST_TEST
     extern z52_view_stack_t sw_host_stack;

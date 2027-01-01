@@ -80,6 +80,7 @@ class SafeWipeFeature(Feature):
                     ),
                     get_fn="z52_safe_wipe_menu_get",
                     get_short_label_fn="z52_safe_wipe_short_label",
+                    on_exit_fn="z52_safe_wipe_menu_exit",
                 ),
                 after_stock_row=0,
                 target="setup",

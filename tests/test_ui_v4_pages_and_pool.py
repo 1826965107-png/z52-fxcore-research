@@ -448,7 +448,7 @@ static const z52_panel_row_desc_t k_adv_rows[4] = {
     },
 };
 static const z52_widget_panel_t k_adv_panel = {
-    {"高级参数", "Advanced"}, k_adv_rows, NULL, 4u, 0u, mock_rad_get, NULL
+    {"高级参数", "Advanced"}, k_adv_rows, NULL, 4u, 0u, mock_rad_get, NULL, NULL
 };
 static const z52_page_binding_t k_adv_bind = {
     &k_z52_widget_panel_page.base, &k_adv_panel, 5u, 50u, Z52_NAV_STAY, 0u, 0u
@@ -580,7 +580,7 @@ static void test_editing_preview_cancel_retry_async_and_panel_kinds(void) {
             .on_retry_save = NULL,
         }};
         static const z52_widget_panel_t k_noretry_panel = {
-            {"测试", "Test"}, k_noretry_rows, NULL, 1u, 0u, mock_rad_get, NULL
+            {"测试", "Test"}, k_noretry_rows, NULL, 1u, 0u, mock_rad_get, NULL, NULL
         };
         static const z52_page_binding_t k_noretry_bind = {
             &k_z52_widget_panel_page.base, &k_noretry_panel, 9u, 90u, Z52_NAV_STAY, 0u, 0u

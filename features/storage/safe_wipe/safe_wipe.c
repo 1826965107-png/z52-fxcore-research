@@ -170,10 +170,11 @@ int z52_safe_wipe_current(uint32_t idx) {
 
 static uint32_t sw_guard(char drive, uint32_t gen, const sw_list_t *list) {
     if (z52_cam_is_recording()) return Z52_SAFE_WIPE_ERR_RECORDING;
-    /* Session/page state can be advanced by native menu refresh while the
-     * same setup page remains visible. For mutation safety, require that the
-     * camera is still in a native menu, not in playback or Live View. */
-    if (!z52_cam_is_menu_or_pb() || z52_cam_is_playback_active())
+    /* The hardware display/LV-mode words can report LiveView/playback while
+     * the custom setup panel is visibly active (v7 field failure). Use the
+     * panel's real teardown callback as the explicit user-cancel signal.
+     * Redraws and native confirm dialogs do not invoke it. */
+    if (__atomic_load_n(&z52_safe_wipe_ram()->state.page_exit, __ATOMIC_ACQUIRE) != 0u)
         return Z52_SAFE_WIPE_ERR_LEFT_MENU;
     return sw_card_guard(drive, gen, list);
 }
@@ -410,6 +411,11 @@ void z52_safe_wipe_init(void) {
     ram->state.magic = Z52_SAFE_WIPE_MAGIC;
 }
 
+void z52_safe_wipe_menu_exit(void) {
+    z52_safe_wipe_init();
+    __atomic_store_n(&z52_safe_wipe_ram()->state.page_exit, 1u, __ATOMIC_RELEASE);
+}
+
 static void sw_worker_entry(uintptr_t ctx) {
     (void)ctx;
     for (;;) {
@@ -474,6 +480,8 @@ static int sw_begin(uint32_t op, uint32_t idx, uint32_t gen) {
     z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
     uint64_t page = z52_safe_wipe_page();
     if (!page) return Z52_SAFE_WIPE_ERR_LEFT_MENU;
+    if (op == Z52_SAFE_WIPE_OP_CLEAR_ONE)
+        __atomic_store_n(&ram->state.page_exit, 0u, __ATOMIC_RELEASE);
     uint32_t idle = 0;
     if (!__atomic_compare_exchange_n(&ram->state.busy, &idle, 3u, 0,
                                       __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))

@@ -30,6 +30,7 @@ class TestSafeWipeContract(unittest.TestCase):
         page = pages[0]
         self.assertEqual((page.target, page.category, page.after_stock_row), ("setup", "setup", 0))
         self.assertIsInstance(page.widget, PanelWidget)
+        self.assertEqual(page.widget.on_exit_fn, "z52_safe_wipe_menu_exit")
         rows = {r.id: r for r in page.widget.rows}
         self.assertEqual(list(rows), ["card_a", "card_b", "scan", "clear_a", "clear_b", "kept"])
         for rid in ("card_a", "card_b", "kept"):
@@ -240,7 +241,7 @@ int32_t fw_fs_unlink(const char *path) {
         fake_add("A:\\DCIM\\100NIKON\\DSC_8888.JPG", 0x20, 111, 0);
     if (g_change_after > 0 && g_unlinks == g_change_after) g_gen_a += 2u;
     if (g_record_after > 0 && g_unlinks == g_record_after) g_recording = 1;
-    if (g_leave_menu_after > 0 && g_unlinks == g_leave_menu_after) g_disp_state = 0u;
+    if (g_leave_menu_after > 0 && g_unlinks == g_leave_menu_after) z52_safe_wipe_menu_exit();
     if (g_corrupt_name_after > 0 && g_unlinks == g_corrupt_name_after) {
         fake_node_t *keep = fake_find("A:\\DCIM\\100NIKON\\KEEP.TXT");
         if (keep) keep->flags |= FAKE_FLAG_BAD_LFN;
@@ -593,7 +594,7 @@ static int test_revalidation_and_cancellation(void) {
     CHECK(z52_safe_wipe_action_clear_a() == 0);
     CHECK(z52_safe_wipe_start_scan() == Z52_SAFE_WIPE_ERR_BUSY);
     CHECK(z52_safe_wipe_action_clear_a() == Z52_COMMIT_ERR_REJECTED);
-    g_disp_state = 0u;
+    z52_safe_wipe_menu_exit();
     z52_safe_wipe_service_once();
     z52_safe_wipe_service_once();
     CHECK(!g_unlinks && !z52_safe_wipe_is_busy());
@@ -635,11 +636,10 @@ static int test_directory_failure_and_capacity(void) {
 }
 
 static int test_scan_resilience(void) {
-    /* Real menu layouts can report disp state 3 while remaining in a menu.
-     * It is still a valid guarded page; only active playback/live view is
-     * outside the protected transaction. */
+    /* v7 field failure: hardware display state can claim LiveView/playback
+     * while the setup panel is visibly active. v8 must not consult it. */
     setup_four_media();
-    g_disp_state = 3;
+    g_disp_state = 0;
     CHECK(z52_safe_wipe_action_scan() == 0);
     CHECK(z52_safe_wipe_summary(0)->state == Z52_SAFE_WIPE_ST_OK);
     CHECK(z52_safe_wipe_summary(0)->files == 4u);

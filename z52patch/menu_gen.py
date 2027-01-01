@@ -435,6 +435,8 @@ def _emit_callback_declarations(page_specs: Sequence[PageSpec], allocated: Seque
                 _decl(w.get_fn, f"extern uint32_t    {w.get_fn}(void);")
                 if w.get_short_label_fn:
                     _decl(w.get_short_label_fn, f"extern const char *{w.get_short_label_fn}(uint32_t val);")
+                if w.on_exit_fn:
+                    _decl(w.on_exit_fn, f"extern void        {w.on_exit_fn}(void);")
                 for row in w.rows:
                     if row.kind == "subpage":
                         if row.sub_page_sym:
@@ -933,6 +935,7 @@ def _emit_widget_descriptors(
                 f"    .short_count     = {len(sopts)}u,",
                 f"    .get_value       = {w.get_fn},",
                 f"    .get_short_label = NULL,",
+                "    .on_exit         = NULL,",
                 "};",
             ])
             page_sym = "&k_z52_widget_panel_page.base"
@@ -975,6 +978,7 @@ def _emit_widget_descriptors(
                 f"    .short_count     = {len(w.short_options)}u,",
                 f"    .get_value       = {w.get_fn},",
                 f"    .get_short_label = {w.get_short_label_fn or 'NULL'},",
+                f"    .on_exit         = {w.on_exit_fn or 'NULL'},",
                 "};",
             ])
             page_sym = "&k_z52_widget_panel_page.base"

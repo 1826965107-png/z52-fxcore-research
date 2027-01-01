@@ -161,6 +161,9 @@ typedef struct z52_widget_panel {
     uint32_t                    short_count;
     uint32_t                  (*get_value)(void);
     const char               *(*get_short_label)(uint32_t val);
+    /* Optional explicit teardown notification for page-owned background work.
+     * Called only when this panel is actually unwound, never on redraw/pause. */
+    void                      (*on_exit)(void);
 } z52_widget_panel_t;
 
 /* ---- 3. Dynamic Scrolling List Widget ---- */

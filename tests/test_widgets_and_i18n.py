@@ -253,8 +253,15 @@ static const z52_panel_row_desc_t k_panel_rows[4] = {
         .get_value_label = mock_panel_sub_val, .sub_binding = &k_mock_sub_bind,
     },
 };
+static uint32_t g_panel_exit_calls = 0u;
+static void mock_panel_exit(void) { g_panel_exit_calls++; }
 static const z52_widget_panel_t k_panel_w = {
-    {"柔光滤镜", "Mist filter"}, k_panel_rows, NULL, 4u, 0u, mock_panel_val_get, mock_panel_short
+    .title = {"柔光滤镜", "Mist filter"},
+    .rows = k_panel_rows,
+    .row_count = 4u,
+    .get_value = mock_panel_val_get,
+    .get_short_label = mock_panel_short,
+    .on_exit = mock_panel_exit,
 };
 static const z52_page_binding_t k_panel_bind = {
     &k_z52_widget_panel_page.base, &k_panel_w, 2u, 10u, Z52_NAV_STAY, 0u, 0u
@@ -618,6 +625,10 @@ int main(void) {
         assert(send_evt(vs, Z52_FW_EVT_OK, 0) == Z52_VIEW_EVT_CONSUMED);
         assert(g_fp_picked_cnt == 1u && strcmp(g_fp_picked_name, "beta_warm_2383.cfg") == 0);
         assert(vs->depth == 1u && vs->frames[0].row == 1u);
+        /* Explicit panel teardown fires only when the owning page is unwound. */
+        assert(g_panel_exit_calls == 0u);
+        assert(z52_view_pop(vs) == Z52_VIEW_OK && vs->depth == 0u);
+        assert(g_panel_exit_calls == 1u);
     }
 
     printf("WIDGETS_I18N_ALL_OK\n");

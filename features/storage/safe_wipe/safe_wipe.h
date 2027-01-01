@@ -24,7 +24,7 @@
  */
 
 #define Z52_SAFE_WIPE_MAGIC          0x5A355357u /* "Z5SW" */
-#define Z52_SAFE_WIPE_VERSION        7u
+#define Z52_SAFE_WIPE_VERSION        8u
 #define Z52_SAFE_WIPE_DRIVES         2u
 #define Z52_SAFE_WIPE_MAX_DEPTH      8u
 #define Z52_SAFE_WIPE_NAME_CAP       64u
@@ -72,7 +72,7 @@ typedef struct z52_safe_wipe_summary {
 
 /* Serialized records: size (8 LE), attribute (1), absolute ASCII path + NUL.
  * Used length belongs to a single scan and is never extended during clear.
- * cid/cid_valid/pad are reserved legacy layout fields; clear v7 does not read
+ * cid/cid_valid/pad are reserved legacy layout fields; clear v8 does not read
  * or populate the CID and relies on the Loader mount generation instead. */
 typedef struct sw_list {
     uint64_t page;
@@ -98,6 +98,7 @@ typedef struct z52_safe_wipe_state {
     uint32_t version;
     z52_rtos_task_t worker;
     uint32_t busy;
+    uint32_t page_exit;       /* cleared on clear start; set only by real panel on_exit */
     uint32_t op;
     uint32_t target_idx;
     uint32_t target_gen;
@@ -132,6 +133,7 @@ static inline z52_safe_wipe_ram_t *z52_safe_wipe_ram(void) {
 uint64_t z52_safe_wipe_page(void);
 int z52_safe_wipe_current(uint32_t idx);
 void z52_safe_wipe_init(void);
+void z52_safe_wipe_menu_exit(void);
 void z52_safe_wipe_service_once(void);
 int z52_safe_wipe_start_scan(void);
 int z52_safe_wipe_start_clear(uint32_t idx);

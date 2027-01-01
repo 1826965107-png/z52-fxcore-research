@@ -331,6 +331,7 @@ class PanelWidget:
     get_fn: str
     short_options: tuple[Text, ...] = ()
     get_short_label_fn: str | None = None
+    on_exit_fn: str | None = None
 
     def __post_init__(self) -> None:
         require(1 <= len(self.rows) <= 64, f"PanelWidget must have 1..64 rows (got {len(self.rows)})")
@@ -345,6 +346,11 @@ class PanelWidget:
             require(
                 self.get_short_label_fn.isidentifier(),
                 f"PanelWidget invalid get_short_label_fn: {self.get_short_label_fn!r}",
+            )
+        if self.on_exit_fn is not None:
+            require(
+                self.on_exit_fn.isidentifier(),
+                f"PanelWidget invalid on_exit_fn: {self.on_exit_fn!r}",
             )
 
 

@@ -773,6 +773,14 @@ static uint32_t panel_on_refresh(
     return dirty_mask;
 }
 
+static void panel_on_exit(
+    struct z52_view_stack *vs, z52_view_frame_t *frame, const void *cfg) {
+    (void)vs;
+    (void)frame;
+    const z52_widget_panel_t *w = (const z52_widget_panel_t *)cfg;
+    if (w && w->on_exit) w->on_exit();
+}
+
 const z52_widget_page_t k_z52_widget_panel_page = {
     .base = {
         .flags            = Z52_VIEW_PAGE_F_IMMEDIATE,
@@ -780,7 +788,7 @@ const z52_widget_page_t k_z52_widget_panel_page = {
         .on_enter         = panel_on_enter,
         .on_pause         = NULL,
         .on_resume        = panel_on_resume,
-        .on_exit          = NULL,
+        .on_exit          = panel_on_exit,
         .on_refresh       = panel_on_refresh,
         .on_event         = panel_on_event,
         .on_preview       = panel_on_preview,
