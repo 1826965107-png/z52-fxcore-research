@@ -28,7 +28,7 @@ class TestSafeWipeContract(unittest.TestCase):
         pages = feat.menu_items()
         self.assertEqual([p.id for p in pages], ["safe_wipe"])
         page = pages[0]
-        self.assertEqual((page.target, page.category, page.after_stock_row), ("photo", "storage", 9))
+        self.assertEqual((page.target, page.category, page.after_stock_row), ("setup", "setup", 0))
         self.assertIsInstance(page.widget, PanelWidget)
         rows = {r.id: r for r in page.widget.rows}
         self.assertEqual(list(rows), ["card_a", "card_b", "scan", "clear_a", "clear_b", "kept"])
@@ -103,7 +103,7 @@ static uint32_t g_nnodes;
 static uint32_t g_gen_a;
 static uint32_t g_gen_b;
 static int g_recording;
-static int change_cid, stat_trap;
+static int change_cid;
 static char cid_fail_drive;
 z52_view_stack_t sw_host_stack;
 int sw_host_cid(char drive, uint8_t *cid) {
@@ -187,7 +187,7 @@ static void fake_reset(void) {
     g_gen_a = 3u;
     g_gen_b = 0u;
     g_recording = 0;
-    change_cid = stat_trap = 0;
+    change_cid = 0;
     cid_fail_drive = 0;
     sw_host_stack.depth = 1;
     sw_host_stack.session_gen = 12;
@@ -227,14 +227,7 @@ int32_t fw_fs_dir_exists(const char *path) {
 
 int32_t fw_fs_stat(const char *path, void *out) {
     fake_node_t *n = fake_find(path);
-    if (!n || stat_trap == 1) return -1;
-    if (stat_trap == 2) change_cid++;
-    if (stat_trap == 3) sw_host_stack.session_gen++;
-    if (stat_trap == 4) g_recording = 1;
-    if (stat_trap == 5) n->attr |= 1;
-    if (stat_trap == 6) n->size++;
-    if (stat_trap == 7) g_gen_a += 2u;
-    if (stat_trap == 8) change_cid = -1;
+    if (!n) return -1;
     uint8_t *e = out;
     e[FW_FS_ENTRY_ATTR_OFF] = n->attr;
     memcpy(e + FW_FS_STAT_SIZE_LO_OFF, &n->size, 8);
@@ -497,6 +490,14 @@ static int test_stale_preview_refuses_delete(void) {
     CHECK(a->last_deleted == 5u && a->last_err == Z52_SAFE_WIPE_OK);
     CHECK(fake_alive("A:\\DCIM\\100NIKON\\KEEP.TXT"));
     CHECK(fake_alive("A:\\Z52\\WL.PATCH"));
+
+    /* Metadata changed after preview is detected by the independent compare
+     * pass before any unlink is attempted. */
+    setup_four_media();
+    CHECK(z52_safe_wipe_action_scan() == 0);
+    fake_find("A:\\DCIM\\100NIKON\\DSC_0001.NEF")->attr |= 1u;
+    CHECK(z52_safe_wipe_action_clear_a() == 0);
+    CHECK(!g_unlinks && z52_safe_wipe_summary(0)->last_err == Z52_SAFE_WIPE_ERR_STALE);
     return 0;
 }
 
@@ -587,15 +588,6 @@ static int test_preview_and_protected_files(void) {
 }
 
 static int test_revalidation_and_cancellation(void) {
-    /* Force changes between stat and unlink, even without a new mount. */
-    for (int trap = 1; trap <= 8; ++trap) {
-        setup_four_media();
-        CHECK(z52_safe_wipe_action_scan() == 0);
-        stat_trap = trap;
-        CHECK(z52_safe_wipe_action_clear_a() == 0);
-        CHECK(!g_unlinks && z52_safe_wipe_summary(0)->state == Z52_SAFE_WIPE_ST_ERROR);
-        CHECK(!z52_safe_wipe_can_clear(0));
-    }
     for (int fault = 1; fault <= 5; ++fault) {
         setup_four_media();
         CHECK(z52_safe_wipe_action_scan() == 0);

@@ -81,8 +81,8 @@ class SafeWipeFeature(Feature):
                     get_fn="z52_safe_wipe_menu_get",
                     get_short_label_fn="z52_safe_wipe_short_label",
                 ),
-                after_stock_row=9,
-                target="photo",
-                category="storage",
+                after_stock_row=0,
+                target="setup",
+                category="setup",
             ),
         ]

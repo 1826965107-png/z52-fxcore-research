@@ -143,11 +143,11 @@ TCG 按键参考时长（完成条件始终以状态变化为准）：
 PYTHONDONTWRITEBYTECODE=1 python3 -m unittest tests.test_safe_wipe -v
 ```
 
-`tests/test_safe_wipe.py` 包含声明/菜单/双模式构建合约及一个宿主 C 测试。后者把真实 `safe_wipe.c`、`safe_wipe_menu.c`（测试以 host flag 读取模拟 ViewStack）与注入式 A/B 文件系统链接，只允许 `fw_fs_unlink` 命中 `A:\DCIM\` 或 `B:\DCIM\`，同时记录意外枚举路径，验证：冻结预览清单、嵌套目录、各类媒体与大小写、FAT32 短名回退、非媒体与 `Z52/IMPORT` 保留、双卡隔离、未插卡与不完整预览禁用；同大小不同名替换、删除时注入新文件、只读/隐藏/系统属性、点开头文件均不误删。另用 `fw_fs_stat` 注入验证属性/大小/CID/会话/录像状态变化、真正离页、目录或枚举故障、单项删除失败、清单溢出和并发命令保护。删除行可用性统一看有效预览、当前会话、卡身份和非录像；不再把静帧后台计数或菜单/回放辅助码作为预览门槛。只读预览离页后仍能填好计数，但 UI 显示重扫并禁用删除。硬件 CID 可用时必须逐次相等，不可用时挂载代次仍负责保护。模拟枚举结束默认返回 C1.20 实际的 `0x80000030`，扫描/删除/最终复扫须通过；改为未知错误 `0x80000031` 必须拒绝扫描。测试中的 RTOS hooks 同步调用 `z52_safe_wipe_service_once()`，不仿真真实延迟。
+`tests/test_safe_wipe.py` 包含声明/菜单/双模式构建合约（设定 target、排在原生第0行之后）及一个宿主 C 测试。后者把真实 `safe_wipe.c`、`safe_wipe_menu.c`（测试以 host flag 读取模拟 ViewStack）与注入式 A/B 文件系统链接，只允许 `fw_fs_unlink` 命中 `A:\DCIM\` 或 `B:\DCIM\`，同时记录意外枚举路径，验证：冻结预览清单、嵌套目录、各类媒体与大小写、FAT32 短名回退、非媒体与 `Z52/IMPORT` 保留、双卡隔离、未插卡与不完整预览禁用；同大小不同名替换、删除时注入新文件、只读/隐藏/系统属性、点开头文件均不误删。另验证属性/大小/CID/会话/录像状态变化、真正离页、目录或枚举故障、单项删除失败、清单溢出和并发命令保护。v6 删除循环直接按冻结清单调用一次 `fw_fs_unlink`，不再逐文件调用 `fw_fs_stat`；移除的可变前提依赖删除前独立整批复扫比较。删除行可用性仍统一看有效预览、当前会话、卡身份和非录像。硬件 CID 可用时匹配，不可用时挂载代次负责保护。模拟枚举结束默认返回 C1.20 实际 `0x80000030`，未知错误 `0x80000031` 拒绝扫描。测试中的 RTOS hooks 同步调用 `z52_safe_wipe_service_once()`，不仿真真实延迟。
 
-QEMU 只验证加载路径与 UI/worker 接线：用 release Loader 启动，经 QMP/GDB `inject_mailbox` 注入 v5 `WL.PATCH`，等待 `status=OK`；`menu`→照片页下移到第 11 行→`right`，页号由 `0x01A` 变为 `0x0BC`、6 行；`ok` 触发“扫描两张卡”。无真实 SD 时 A/B summary state 均为 `2=UNMOUNTED`；`safe_wipe` RAM 的 magic/version 为 `0x5a355357/5`，扫描请求会话令牌非零、worker 运行后 busy 0。方向键移到灰显的删除行后按 OK，不产生确认动作，摘要不变。日志和截图见 [安全清卡](plans/safe-wipe.md#6-验证记录)。QEMU 的 A/B 槽没有真实 SD 文件系统，不将宿主 `unlink` 用例冒充实卡删除。
+QEMU 只验证加载路径与 UI/worker 接线：用 release Loader 启动，经 QMP/GDB `inject_mailbox` 注入 v6 `WL.PATCH`，等待 `status=OK`；从设定菜单验证原厂格式化在第0行，安全清卡位于第1行，进入后显示设定子页 `0x2D7` 6 行；`ok` 触发“扫描两张卡”。无真实 SD 时 A/B summary state 均为 `2=UNMOUNTED`；`safe_wipe` RAM 的 magic/version 为 `0x5a355357/6`，扫描请求会话令牌非零、worker 运行后 busy 0。方向键移到灰显的删除行后按 OK，不产生确认动作，摘要不变。日志和截图见 `build/research/safe-wipe-v6/`。QEMU 的 A/B 槽没有真实 SD 文件系统，不将宿主 `unlink` 用例冒充实卡删除。
 
-受控实机验证必须先备份整卡与旧补丁，用可牺牲测试媒体，从“只扫描核对数量”开始，再执行一次清理、冷启检查回放和重新拍摄，并在电脑端核对 `Z52` 保护文件哈希及空间。完整步骤、预期失败表现和回退方式见[安全清卡·受控上机复测](plans/safe-wipe.md#7-受控上机复测)。截至本记录，v5 实机删除尚未执行。
+用户已确认 v5 实机删除成功。v6 尚需验证设定菜单位置、实际提速和同一安全结果：仍先用可牺牲测试媒体扫描核对，再比较同批素材的删除耗时并冷启检查回放、拍摄、空间和受保护文件哈希。完整步骤见[安全清卡·受控上机复测](plans/safe-wipe.md#7-受控上机复测)。
 
 ## QEMU 自动化与原始启动参数
 

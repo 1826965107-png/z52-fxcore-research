@@ -194,10 +194,10 @@ class TestMultiMenuAndLogLut(unittest.TestCase):
             self.assertEqual(report["ram_slots"]["log_lut"]["size"], 1024)
 
             targets_present = {m["target"] for m in report["menu_items"]}
-            self.assertEqual(targets_present, {"photo", "video", "camera_sounds"})
+            self.assertEqual(targets_present, {"photo", "video", "camera_sounds", "setup"})
 
             edit_offsets = {e["offset"] for e in pb.img.edits}
-            for target in ("photo", "video", "camera_sounds"):
+            for target in ("photo", "video", "camera_sounds", "setup"):
                 meta = MENU_TARGET_META[target]
                 self.assertIn(va_to_offset(meta["rows_ptr_va"]), edit_offsets)
                 self.assertIn(va_to_offset(meta["events_ptr_va"]), edit_offsets)
@@ -224,8 +224,15 @@ class TestMultiMenuAndLogLut(unittest.TestCase):
             ):
                 self.assertIn(va_to_offset(nat_va), edit_offsets)
             self.assertNotIn(va_to_offset(FW_DATA.VFT_ROWS_PTR_VA), edit_offsets)
-            # Top-level Setup menu (0x297) must remain 100% stock untouched!
-            self.assertNotIn(va_to_offset(FW_DATA.SETUP_COUNT_VA), edit_offsets)
+            # Setup gains only the safe-wipe row immediately after stock format (row 0).
+            for va in (
+                FW_DATA.SETUP_COUNT_VA,
+                FW_DATA.SETUP_ROWS_PTR_VA,
+                FW_DATA.SETUP_EVENTS_PTR_VA,
+                FW_DATA.SETUP_ENTRY_PTR_VA,
+                FW_DATA.SETUP_REFRESH_PTR_VA,
+            ):
+                self.assertIn(va_to_offset(va), edit_offsets)
 
     def test_tick_order_and_dynamic_rec709_curves(self) -> None:
         """False Color must tick before Video Log LUT; Slot 1 Rec.709 must have 3 distinct curve tables."""

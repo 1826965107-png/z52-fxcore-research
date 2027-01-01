@@ -24,7 +24,7 @@
  */
 
 #define Z52_SAFE_WIPE_MAGIC          0x5A355357u /* "Z5SW" */
-#define Z52_SAFE_WIPE_VERSION        5u
+#define Z52_SAFE_WIPE_VERSION        6u
 #define Z52_SAFE_WIPE_DRIVES         2u
 #define Z52_SAFE_WIPE_MAX_DEPTH      8u
 #define Z52_SAFE_WIPE_NAME_CAP       64u
@@ -110,7 +110,6 @@ typedef struct z52_safe_wipe_ram {
     uint64_t request_page;
     z52_safe_wipe_cb_ctx_t cb;
     sw_list_t lists[Z52_SAFE_WIPE_DRIVES];
-    _Alignas(64) uint8_t stat_buf[FW_FS_STAT_BUF_SIZE];
     _Alignas(64) uint8_t stack[Z52_SAFE_WIPE_STACK_BYTES];
 } z52_safe_wipe_ram_t;
 

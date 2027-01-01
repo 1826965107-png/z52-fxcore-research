@@ -110,6 +110,14 @@ static uint64_t sw_entry_size(const uint8_t *e) {
     return sz;
 }
 
+static uint64_t sw_record_size(const uint8_t *record) {
+    uint64_t sz = 0ULL;
+    for (uint32_t b = 0u; b < 8u; b++) {
+        sz |= ((uint64_t)record[b]) << (b * 8u);
+    }
+    return sz;
+}
+
 static int sw_enum_ok(int32_t rc) {
     /* C1.20 returns 0x80000030 when the native enumerator reaches its
      * normal end-of-directory. Our callbacks only return non-zero on an
@@ -335,7 +343,9 @@ static int sw_path_ok(char drive, const char *path, uint32_t len) {
 }
 
 /* Iterate exclusively over the immutable list. Never discover new targets
- * once the preflight pass has finished. All path operations are slot-specific. */
+ * once the preflight pass has finished. The independent preflight pass has
+ * already checked every path, size and attribute; per-item work is one
+ * guarded unlink, avoiding a second synchronous metadata RPC per file. */
 static uint32_t sw_apply(uint32_t idx, uint32_t gen, z52_safe_wipe_summary_t *s) {
     z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
     const sw_list_t *list = &ram->lists[idx];
@@ -355,21 +365,11 @@ static uint32_t sw_apply(uint32_t idx, uint32_t gen, z52_safe_wipe_summary_t *s)
         uint32_t left = list->used - off - 9u;
         uint32_t n = sw_cstr_len(path, left);
         if (n == left || !sw_path_ok(drive, path, n)) return Z52_SAFE_WIPE_ERR_STALE;
-        uint8_t *st = ram->stat_buf;
-        z52_mem_zero(st, FW_FS_STAT_BUF_SIZE);
-        st[FW_FS_ENTRY_ATTR_OFF] = 0xffu;
-        z52_fs_dcache_clean(st, FW_FS_STAT_BUF_SIZE);
-        int32_t sr = fw_fs_stat(path, st);
-        z52_fs_dcache_inv(st, FW_FS_STAT_BUF_SIZE);
-        if (sr != 0) return Z52_SAFE_WIPE_ERR_IO;
-        uint8_t attr = st[FW_FS_ENTRY_ATTR_OFF];
-        if (!sw_allowed(attr) || (attr & FW_FS_ATTR_SUBDIR) || attr != rec[8] ||
-            !sw_equal(st + FW_FS_STAT_SIZE_LO_OFF, rec, 8)) return Z52_SAFE_WIPE_ERR_STALE;
         rc = sw_guard(drive, gen, list);
         if (rc) return rc;
         if (fw_fs_unlink(path) != 0) return Z52_SAFE_WIPE_ERR_UNLINK;
         s->last_deleted++;
-        s->last_bytes += sw_entry_size(st);
+        s->last_bytes += sw_record_size(rec);
         ram->state.progress_done = s->last_deleted;
         ram->state.progress_bytes = s->last_bytes;
         off += n + 10u;
@@ -435,7 +435,7 @@ static int sw_ensure_worker(void) {
         .ctx = 0u,
         .stack = ram->stack,
         .stack_bytes = sizeof(ram->stack),
-        .prio = FW_RTOS_PRIO_BG_LOW,
+        .prio = FW_RTOS_PRIO_BG_NORMAL,
         .cpu_hint = FW_RTOS_CPU_WORKER,
     };
     return z52_rtos_task_spawn_once(&ram->state.worker, &cfg);
