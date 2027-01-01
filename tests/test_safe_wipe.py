@@ -103,14 +103,7 @@ static uint32_t g_nnodes;
 static uint32_t g_gen_a;
 static uint32_t g_gen_b;
 static int g_recording;
-static int change_cid;
-static char cid_fail_drive;
 z52_view_stack_t sw_host_stack;
-int sw_host_cid(char drive, uint8_t *cid) {
-    if (cid_fail_drive == drive) return 0;
-    memset(cid, drive + change_cid, 16);
-    return change_cid >= 0;
-}
 void z52_fs_dcache_clean(const void *p, uint32_t n) { (void)p; (void)n; }
 void z52_fs_dcache_inv(void *p, uint32_t n) { (void)p; (void)n; }
 static uint32_t g_disp_state = 2u;
@@ -187,8 +180,6 @@ static void fake_reset(void) {
     g_gen_a = 3u;
     g_gen_b = 0u;
     g_recording = 0;
-    change_cid = 0;
-    cid_fail_drive = 0;
     sw_host_stack.depth = 1;
     sw_host_stack.session_gen = 12;
     sw_host_stack.frames[0].page_gen = 37;
@@ -249,7 +240,7 @@ int32_t fw_fs_unlink(const char *path) {
         fake_add("A:\\DCIM\\100NIKON\\DSC_8888.JPG", 0x20, 111, 0);
     if (g_change_after > 0 && g_unlinks == g_change_after) g_gen_a += 2u;
     if (g_record_after > 0 && g_unlinks == g_record_after) g_recording = 1;
-    if (g_leave_menu_after > 0 && g_unlinks == g_leave_menu_after) ++sw_host_stack.session_gen;
+    if (g_leave_menu_after > 0 && g_unlinks == g_leave_menu_after) g_disp_state = 0u;
     if (g_corrupt_name_after > 0 && g_unlinks == g_corrupt_name_after) {
         fake_node_t *keep = fake_find("A:\\DCIM\\100NIKON\\KEEP.TXT");
         if (keep) keep->flags |= FAKE_FLAG_BAD_LFN;
@@ -421,8 +412,8 @@ static int test_mount_generation_abort(void) {
     CHECK(fake_alive("A:\\Z52\\WL.PATCH"));
     CHECK(g_unlink_outside_dcim == 0 && g_enum_outside_dcim == 0);
     char buf[96];
-    CHECK(strcmp(z52_safe_wipe_card_value_a(FW_LANG_ZH, buf, sizeof(buf)), "已删2项/中断") == 0);
-    CHECK(strcmp(z52_safe_wipe_card_value_a(FW_LANG_EN, buf, sizeof(buf)), "Stopped 2 done") == 0);
+    CHECK(strcmp(z52_safe_wipe_card_value_a(FW_LANG_ZH, buf, sizeof(buf)), "已删2项/卡变更") == 0);
+    CHECK(strcmp(z52_safe_wipe_card_value_a(FW_LANG_EN, buf, sizeof(buf)), "Stopped 2 done/changed") == 0);
     CHECK(z52_safe_wipe_can_clear(0u) == 0);
     return 0;
 }
@@ -461,7 +452,7 @@ static int test_partial_delete_is_not_reported_as_success(void) {
     CHECK(fake_alive("A:\\Z52\\WL.PATCH"));
     CHECK(g_unlink_outside_dcim == 0 && g_enum_outside_dcim == 0);
     char buf[96];
-    CHECK(strcmp(z52_safe_wipe_card_value_a(FW_LANG_EN, buf, sizeof(buf)), "Stopped 4 done") == 0);
+    CHECK(strcmp(z52_safe_wipe_card_value_a(FW_LANG_EN, buf, sizeof(buf)), "Stopped 4 done/partial") == 0);
     return 0;
 }
 
@@ -588,14 +579,12 @@ static int test_preview_and_protected_files(void) {
 }
 
 static int test_revalidation_and_cancellation(void) {
-    for (int fault = 1; fault <= 5; ++fault) {
+    for (int fault = 1; fault <= 3; ++fault) {
         setup_four_media();
         CHECK(z52_safe_wipe_action_scan() == 0);
         if (fault == 1) g_recording = 1;
         if (fault == 2) ++sw_host_stack.session_gen;
-        if (fault == 3) change_cid = -1;
-        if (fault == 4) change_cid = 1;
-        if (fault == 5) g_gen_a += 2u;
+        if (fault == 3) g_gen_a += 2u;
         CHECK(z52_safe_wipe_action_clear_a() == Z52_COMMIT_ERR_REJECTED && !g_unlinks);
     }
     setup_four_media();
@@ -604,7 +593,7 @@ static int test_revalidation_and_cancellation(void) {
     CHECK(z52_safe_wipe_action_clear_a() == 0);
     CHECK(z52_safe_wipe_start_scan() == Z52_SAFE_WIPE_ERR_BUSY);
     CHECK(z52_safe_wipe_action_clear_a() == Z52_COMMIT_ERR_REJECTED);
-    ++sw_host_stack.session_gen;
+    g_disp_state = 0u;
     z52_safe_wipe_service_once();
     z52_safe_wipe_service_once();
     CHECK(!g_unlinks && !z52_safe_wipe_is_busy());
@@ -645,7 +634,7 @@ static int test_directory_failure_and_capacity(void) {
     return 0;
 }
 
-static int test_scan_resilience_and_optional_cid(void) {
+static int test_scan_resilience(void) {
     /* Real menu layouts can report disp state 3 while remaining in a menu.
      * It is still a valid guarded page; only active playback/live view is
      * outside the protected transaction. */
@@ -672,19 +661,16 @@ static int test_scan_resilience_and_optional_cid(void) {
     char text[96];
     CHECK(strcmp(z52_safe_wipe_card_value_a(FW_LANG_ZH, text, sizeof(text)), "请重扫") == 0);
 
-    /* Some cards/controllers cannot expose hardware CID. Mount generation
-     * still protects the transaction when CID was unavailable from preview. */
+    /* A second card identified as B remains independent of A. */
     fake_reset();
     g_gen_a = 3u;
     g_gen_b = 5u;
-    cid_fail_drive = 'B';
     fake_add("B:\\DCIM", 0x10u, 0, 0);
     fake_add("B:\\DCIM\\100NIKON", 0x10u, 0, 0);
     add_file("B:\\DCIM\\100NIKON\\B.JPG", 123ULL, 0u);
     CHECK(z52_safe_wipe_action_scan() == 0);
     z52_safe_wipe_summary_t *b = z52_safe_wipe_summary(1u);
     CHECK(b->state == Z52_SAFE_WIPE_ST_OK && b->files == 1u && b->bytes == 123ULL);
-    CHECK(!z52_safe_wipe_ram()->lists[1].cid_valid);
     CHECK(z52_safe_wipe_can_clear(1u) == 1);
     CHECK(z52_safe_wipe_action_clear_b() == 0);
     CHECK(b->last_deleted == 1u && b->last_err == Z52_SAFE_WIPE_OK);
@@ -725,7 +711,7 @@ int main(void) {
     if (test_preview_and_protected_files() != 0) return 8;
     if (test_revalidation_and_cancellation() != 0) return 9;
     if (test_directory_failure_and_capacity() != 0) return 10;
-    if (test_scan_resilience_and_optional_cid() != 0) return 11;
+    if (test_scan_resilience() != 0) return 11;
     if (test_native_enum_end_status() != 0) return 12;
     printf("safe_wipe host tests OK\n");
     return 0;

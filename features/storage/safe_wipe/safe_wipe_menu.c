@@ -7,11 +7,13 @@
  * are allowed here; media deletion always runs on safe_wipe's own worker.
  */
 
-/* One non-zero token identifies this visit to the custom photo page. The
+/* One non-zero token identifies this visit to the custom setup page. The
  * ViewStack session generation survives the native confirmation dialog and
  * advances on close or re-entry, including when another custom page opened.
  * Do not require a particular stack depth here: hardware can still be in the
- * native menu while its display state changes during layout transitions. */
+ * native menu while its display state changes during layout transitions.
+ * The token gates UI eligibility; the background mutation guard deliberately
+ * does not depend on it because firmware may refresh it on the same page. */
 uint64_t z52_safe_wipe_page(void) {
 #ifdef Z52_SW_HOST_TEST
     extern z52_view_stack_t sw_host_stack;
@@ -110,7 +112,22 @@ static const char *sw_card_value(uint32_t idx, uint32_t lang, char *buf, uint32_
             uint32_t pos = 0u;
             sw_buf_puts(buf, cap, &pos, zh ? "已删" : "Stopped ");
             sw_buf_putu(buf, cap, &pos, s->last_deleted);
-            sw_buf_puts(buf, cap, &pos, zh ? "项/中断" : " done");
+            if (s->last_err == Z52_SAFE_WIPE_ERR_CHANGED)
+                sw_buf_puts(buf, cap, &pos, zh ? "项/卡变更" : " done/changed");
+            else if (s->last_err == Z52_SAFE_WIPE_ERR_LEFT_MENU)
+                sw_buf_puts(buf, cap, &pos, zh ? "项/已取消" : " done/cancel");
+            else if (s->last_err == Z52_SAFE_WIPE_ERR_RECORDING)
+                sw_buf_puts(buf, cap, &pos, zh ? "项/相机占用" : " done/busy");
+            else if (s->last_err == Z52_SAFE_WIPE_ERR_PARTIAL)
+                sw_buf_puts(buf, cap, &pos, zh ? "项/部分" : " done/partial");
+            else if (s->last_err == Z52_SAFE_WIPE_ERR_STALE)
+                sw_buf_puts(buf, cap, &pos, zh ? "项/请重扫" : " done/rescan");
+            else if (s->last_err == Z52_SAFE_WIPE_ERR_IO)
+                sw_buf_puts(buf, cap, &pos, zh ? "项/读取失败" : " done/io");
+            else if (s->last_err == Z52_SAFE_WIPE_ERR_LIMIT)
+                sw_buf_puts(buf, cap, &pos, zh ? "项/文件过多" : " done/limit");
+            else
+                sw_buf_puts(buf, cap, &pos, zh ? "项/操作失败" : " done/failed");
             return buf;
         }
         if (s->last_err == Z52_SAFE_WIPE_ERR_CHANGED) {

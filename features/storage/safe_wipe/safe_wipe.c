@@ -152,21 +152,9 @@ static int sw_equal(const uint8_t *a, const uint8_t *b, uint32_t n) {
     return 1;
 }
 
-static int sw_cid(char drive, uint8_t cid[16]) {
-#ifdef Z52_SW_HOST_TEST
-    extern int sw_host_cid(char, uint8_t *);
-    return sw_host_cid(drive, cid);
-#else
-    return fw_be_sd_read_cid(drive, cid);
-#endif
-}
-
 static uint32_t sw_card_guard(char drive, uint32_t gen, const sw_list_t *list) {
-    uint8_t cid[16];
+    (void)list;
     if (!(gen & 1u) || z52_fs_mount_gen(drive) != gen)
-        return Z52_SAFE_WIPE_ERR_CHANGED;
-    if (list->cid_valid &&
-        (!sw_cid(drive, cid) || !sw_equal(cid, list->cid, sizeof(cid))))
         return Z52_SAFE_WIPE_ERR_CHANGED;
     return Z52_SAFE_WIPE_OK;
 }
@@ -182,14 +170,17 @@ int z52_safe_wipe_current(uint32_t idx) {
 
 static uint32_t sw_guard(char drive, uint32_t gen, const sw_list_t *list) {
     if (z52_cam_is_recording()) return Z52_SAFE_WIPE_ERR_RECORDING;
-    if (!list->page || z52_safe_wipe_page() != list->page)
+    /* Session/page state can be advanced by native menu refresh while the
+     * same setup page remains visible. For mutation safety, require that the
+     * camera is still in a native menu, not in playback or Live View. */
+    if (!z52_cam_is_menu_or_pb() || z52_cam_is_playback_active())
         return Z52_SAFE_WIPE_ERR_LEFT_MENU;
     return sw_card_guard(drive, gen, list);
 }
 
 /* Read-only preview may finish after the operator leaves the page. During
- * compare/verify, every directory read also observes the full transaction
- * guard and aborts if the page visit, CID, mount or camera state changes. */
+ * compare/verify, every directory read also observes the transaction guard
+ * and aborts if the menu, playback, recording or mount state changes. */
 static uint32_t sw_scan_guard(char drive, uint32_t gen, const sw_list_t *list) {
     const z52_safe_wipe_cb_ctx_t *c = &z52_safe_wipe_ram()->cb;
     return (c->phase == SW_PREVIEW) ?
@@ -316,7 +307,6 @@ static void sw_scan_one(uint32_t idx) {
         s->state = Z52_SAFE_WIPE_ST_UNMOUNTED;
         return;
     }
-    list->cid_valid = sw_cid(drive, list->cid) ? 1u : 0u;
     sw_stats_t stats = {0};
     uint32_t rc = sw_scan(idx, s->mount_gen, SW_PREVIEW, &stats);
     s->last_err = rc;

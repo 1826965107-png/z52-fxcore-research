@@ -24,7 +24,7 @@
  */
 
 #define Z52_SAFE_WIPE_MAGIC          0x5A355357u /* "Z5SW" */
-#define Z52_SAFE_WIPE_VERSION        6u
+#define Z52_SAFE_WIPE_VERSION        7u
 #define Z52_SAFE_WIPE_DRIVES         2u
 #define Z52_SAFE_WIPE_MAX_DEPTH      8u
 #define Z52_SAFE_WIPE_NAME_CAP       64u
@@ -71,7 +71,9 @@ typedef struct z52_safe_wipe_summary {
 } z52_safe_wipe_summary_t;
 
 /* Serialized records: size (8 LE), attribute (1), absolute ASCII path + NUL.
- * Used length belongs to a single scan and is never extended during clear. */
+ * Used length belongs to a single scan and is never extended during clear.
+ * cid/cid_valid/pad are reserved legacy layout fields; clear v7 does not read
+ * or populate the CID and relies on the Loader mount generation instead. */
 typedef struct sw_list {
     uint64_t page;
     uint32_t used;
