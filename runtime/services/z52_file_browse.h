@@ -226,6 +226,18 @@ int      z52_browse_read_cid(
     char                   drive,
     uint8_t                out_cid[16]);
 
+/*
+ * Target-native hardware CID policy for fallback callers without injected I/O.
+ * Slot A's cached CID is stable. Slot B's cached dev-indexed CID readback is
+ * not stable across ordinary asset transactions on Z5 II C1.20 (observed as
+ * false "card changed" on delete/select), so native B-slot identity is the
+ * Loader mount generation alone. Explicit host/QSD I/O callbacks remain
+ * authoritative and are never altered by this policy.
+ */
+static inline int z52_browse_native_cid_available(char drive) {
+    return (drive == 'B' || drive == 'b') ? 0 : 1;
+}
+
 int32_t  z52_file_browse_list(
     const z52_browse_req_t *req,
     const z52_browse_io_t  *io,

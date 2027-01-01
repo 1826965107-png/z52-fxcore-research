@@ -13,7 +13,14 @@
 | 动态补丁 (`debug full` / `release full`) | `debug full`（14 模块，含 `ptp_debug`, `observer`）：`759,912 B`（`code = 759,848 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0x63c686d8`，`primary = 23,552 / 44,800 B, ext = 103,424 / 114,688 B, patch_ext = 359,808 / 1,572,864 B` + 2,048 KiB 共享暂存池）；`release full`（12 动态模块）：`685,624 B`（`code = 685,560 / 2,621,440 B, data = 0 B, bss = 0 B`，`crc32 = 0xd6f36fc4`，`primary = 23,552 / 44,800 B, ext = 0 B`）。 |
 | 验证 | **宿主**：`selftest.py` 278 项全量通过（36 模块，含照片/视频 LUT 去断层、S-Log3/Log3G10 回放偏移、离线 HTML 还原器与 `check_docs` 0 问题）；双档 `.fxpatch` 经 `z52_patcher.py` 逐字节还原校验通过。**QEMU**：无头 QEMU 中英文验证 FXCore UI v4、`h265_bitrate` 5 格指示条、`pcnnp_af` 闭门读写回滚与 `debug` 档 USB/IP 调试。**实机**：`release`/`debug` 核心功能全链已实机确认，全程 `Blackbox = 0`。 |
 
-### 2027-01-01 安全清卡 v8：改由面板真实退出回调取消，不再读取硬件菜单/回放状态（待实机复测）
+### 2027-01-01 v9：B槽资产身份改用挂载代次，修复LUT槽位删除报“存储卡已变更”（待实机复测）
+
+- **实机反馈**：写入v8并清除旧照片LUT恢复记录后，相机删除旧LUT槽位仍显示“存储卡已变更”，对应`Z52_ASSET_ERR_STALE_MOUNT`。卡内`CFG`证据显示相机在B槽新选择曾把`0a000000000000000000000000000000`写为硬件CID；v6安全清卡在B槽删第一项后误停及本次资产操作失败都指向同一事实：Z5 II C1.20的真实B槽缓存CID不能作为稳定的跨操作身份。
+- **修正范围**：`z52_file_browse.c`的native回退CID读取和`z52_asset_svc.c`的native回退CID读取统一调用`z52_browse_native_cid_available()`。真实固件无注入I/O时，A槽继续读取并逐次核对硬件CID；B槽返回“无CID”，由Loader `mount_gen`防止热拔插/槽内换卡，并用完整文件CRC/大小/恢复记录一致性复核内容。QEMU/host测试显式注入的`read_cid`回调保持原样，因此原A/B双卡与CID交换对抗测试继续有效。
+- **影响与边界**：此修正覆盖照片LUT、视频监看LUT、快门声和PCNNP共用的资产浏览/导入/删除/恢复路径。B槽此前由v8写入`HAS_CID`的恢复记录会因native live CID改为不可用而进入`RESELECT`，需重新选择；无CID的现有快门声恢复记录可继续用drive+完整CRC验证。B槽跨冷启不能靠硬件CID区分两张内容完全相同且槽号相同的卡，这是规避不稳定CID的明确代价；A槽身份保护不降级。安全清卡自身仍保持v8真实面板退出修复，仅版本号升为9用于产物识别。
+- **产物/验证**：`full + desqueeze + safe_wipe` v9为712,492B，SHA-256 `a52b94a490983acf0fc3de3fd5c53e8ba34cabf1cb5fecd9d0581e4a80014ec1`，清单SHA-256 `41c2b2293f3a0be152996f385324c0f5bebeaea0ab721fe119856880838a40c5`，CRC32 `0x445b77c4`，code/data/bss `712,428 / 0 / 0B`，14模块、154 hooks、12 ticks、14 menus、34个runtime数据补丁。定向45项通过（2项因缺原厂素材跳过），全仓285项中271通过、14跳过；独立解包与QEMU成功。
+
+### 2027-01-01 安全清卡 v8：改由面板真实退出回调取消，不再读取硬件菜单/回放状态（资产删除仍受B槽不稳定CID影响，由v9接替）
 
 - **v7 实机反馈**：B卡（256GB V30）扫描后点击删除仍立即显示“已取消”，未达到连续删除目标。v7 的 `sw_guard` 新增了 `z52_cam_is_menu_or_pb()` 与 `z52_cam_is_playback_active()` 两个硬件状态门槛；v4/v5 已见过空闲菜单里显示/回放辅助标志误报，这次是把同类不可靠状态重新放回删除路径，导致安全清卡页明明可见，后台却按“离开菜单”中止。
 - **v8 修复**：删除循环不再读取硬件显示状态或回放辅助标志。给声明式 `PanelWidget` 增加可选 `on_exit_fn`，生成配置写入 `.on_exit`，由通用面板页在 ViewStack 真正弹出/替换/正常重置时调用；安全清卡绑定 `z52_safe_wipe_menu_exit`。清零 `page_exit` 后开始删除，只有真实面板退出才置位并让下一项前中止；原生 `0x021` 确认框按既有逻辑保持 ViewStack，不会触发退出回调。录像中/相机忙中止、Loader `mount_gen` 换卡中止、冻结清单、删除前整批复扫、逐项路径校验与最终复扫全部保留。

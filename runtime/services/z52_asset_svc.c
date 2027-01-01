@@ -166,6 +166,7 @@ static int aio_read_cid(const z52_asset_io_t *io, char drive, uint8_t out_cid[16
     as_zero(out_cid, 16u);
     if (io && io->read_cid) return io->read_cid(io->user, drive, out_cid);
 #ifndef Z52_ASSET_SVC_HOST_STANDALONE
+    if (!z52_browse_native_cid_available(drive)) return 0;
     return fw_be_sd_read_cid(drive, out_cid);
 #else
     (void)drive;

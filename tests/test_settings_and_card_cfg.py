@@ -304,6 +304,32 @@ int main(void) {
                     exe_name="card_acc",
                 )
 
+    def test_native_asset_cid_policy_disables_unstable_b_slot_fallback(self) -> None:
+        """A keeps hardware CID identity; native B uses mount generation only.
+
+        Explicit I/O callbacks used by QEMU/host tests remain untouched, so the
+        guard is applied only at the two production fallback call sites.
+        """
+        compile_and_run_host_c(
+            self,
+            r"""
+#include <stdio.h>
+#include "z52_file_browse.h"
+int main(void) {
+    if (z52_browse_native_cid_available('A') != 1) return 1;
+    if (z52_browse_native_cid_available('a') != 1) return 2;
+    if (z52_browse_native_cid_available('Q') != 1) return 3;
+    if (z52_browse_native_cid_available('B') != 0) return 4;
+    if (z52_browse_native_cid_available('b') != 0) return 5;
+    puts("NATIVE_CID_POLICY_OK");
+    return 0;
+}
+""",
+        )
+        guard = "if (!z52_browse_native_cid_available(drive)) return 0;"
+        for rel in ("runtime/services/z52_file_browse.c", "runtime/services/z52_asset_svc.c"):
+            self.assertEqual((ROOT / rel).read_text(encoding="utf-8").count(guard), 1, rel)
+
 
 class TestTypedSettingsAndCardCfgHostC(unittest.TestCase):
     """Compile and execute real runtime/services/z52_settings.c and z52_card_cfg.c on host."""
