@@ -111,8 +111,12 @@ static uint64_t sw_entry_size(const uint8_t *e) {
 }
 
 static int sw_enum_ok(int32_t rc) {
-    /* Only accept a complete enumeration. No intentional early exit. */
-    return rc == 0;
+    /* C1.20 returns 0x80000030 when the native enumerator reaches its
+     * normal end-of-directory. Our callbacks only return non-zero on an
+     * explicit error, so do not truncate a scan while accepting that normal
+     * completion status (the same contract used by runtime/services/z52_fs.c
+     * and z52_file_browse.c). */
+    return rc == 0 || (uint32_t)rc == 0x80000030u;
 }
 
 static int sw_path_join(char *out, uint32_t cap, const char *parent, const char *name) {

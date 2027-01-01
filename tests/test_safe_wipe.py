@@ -126,6 +126,7 @@ static int g_record_after;
 static int g_leave_menu_after;
 static int g_corrupt_name_after;
 static uint64_t g_ticks;
+static uint32_t g_native_enum_eof = 0x80000030u;
 
 uint32_t z52_ui_effective_lang(void) { return FW_LANG_ZH; }
 
@@ -204,6 +205,7 @@ static void fake_reset(void) {
     g_leave_menu_after = 0;
     g_corrupt_name_after = 0;
     g_ticks = 0ULL;
+    g_native_enum_eof = 0x80000030u;
     memset(z52_safe_wipe_ram(), 0, sizeof(*z52_safe_wipe_ram()));
     z52_safe_wipe_init();
 }
@@ -300,7 +302,7 @@ int32_t fw_fs_enum_dir(const char *dir, uint8_t attr_mask, int32_t (*cb)(const v
         }
         if (cb(e) != 0) break;
     }
-    return 0;
+    return (int32_t)g_native_enum_eof;
 }
 
 static void add_file(const char *path, uint64_t size, uint32_t flags) {
@@ -699,6 +701,29 @@ static int test_scan_resilience_and_optional_cid(void) {
     return 0;
 }
 
+static int test_native_enum_end_status(void) {
+    /* Physical firmware ends a complete fw_fs_enum_dir at 0x80000030.
+     * Scanning must treat it as complete and count the entire directory,
+     * while a different negative status still fails closed. */
+    setup_four_media();
+    g_native_enum_eof = 0x80000030u;
+    CHECK(z52_safe_wipe_action_scan() == 0);
+    CHECK(z52_safe_wipe_summary(0)->state == Z52_SAFE_WIPE_ST_OK);
+    CHECK(z52_safe_wipe_summary(0)->files == 4u);
+    CHECK(z52_safe_wipe_can_clear(0u) == 1);
+    CHECK(z52_safe_wipe_action_clear_a() == 0);
+    CHECK(z52_safe_wipe_summary(0)->last_deleted == 4u);
+    CHECK(z52_safe_wipe_summary(0)->last_err == Z52_SAFE_WIPE_OK);
+
+    setup_four_media();
+    g_native_enum_eof = 0x80000031u;
+    CHECK(z52_safe_wipe_action_scan() == 0);
+    CHECK(z52_safe_wipe_summary(0)->state == Z52_SAFE_WIPE_ST_ERROR);
+    CHECK(z52_safe_wipe_summary(0)->last_err == Z52_SAFE_WIPE_ERR_IO);
+    CHECK(!z52_safe_wipe_can_clear(0u));
+    return 0;
+}
+
 int main(void) {
     if (test_basic_boundary_and_clear() != 0) return 1;
     if (test_mount_generation_abort() != 0) return 2;
@@ -711,6 +736,7 @@ int main(void) {
     if (test_revalidation_and_cancellation() != 0) return 9;
     if (test_directory_failure_and_capacity() != 0) return 10;
     if (test_scan_resilience_and_optional_cid() != 0) return 11;
+    if (test_native_enum_end_status() != 0) return 12;
     printf("safe_wipe host tests OK\n");
     return 0;
 }
