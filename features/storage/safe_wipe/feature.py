@@ -24,7 +24,7 @@ class SafeWipeFeature(Feature):
     )
     include_dirs = (HERE,)
     patch_init_fn = "z52_safe_wipe_init"
-    ram_bytes = 12288
+    ram_bytes = (12 + 2 * 384) * 1024  # worker + two bounded in-memory previews
     ram_align = 64
     ram_arena = "patch_ext"
 
@@ -56,25 +56,25 @@ class SafeWipeFeature(Feature):
                         ),
                         PanelRowSpec(
                             id="clear_a",
-                            label=Text("清空A卡影像", "Clear A media"),
+                            label=Text("删除A卡预览项", "Delete A preview"),
                             kind="action",
                             action_fn="z52_safe_wipe_action_clear_a",
                             is_disabled_fn="z52_safe_wipe_clear_a_disabled",
                             is_busy_fn="z52_safe_wipe_is_busy",
-                            confirm_prompt=Text("仅清A卡照片视频?", "Clear A DCIM media only?"),
+                            confirm_prompt=Text("删除A卡已扫描影像?", "Delete A scanned files?"),
                         ),
                         PanelRowSpec(
                             id="clear_b",
-                            label=Text("清空B卡影像", "Clear B media"),
+                            label=Text("删除B卡预览项", "Delete B preview"),
                             kind="action",
                             action_fn="z52_safe_wipe_action_clear_b",
                             is_disabled_fn="z52_safe_wipe_clear_b_disabled",
                             is_busy_fn="z52_safe_wipe_is_busy",
-                            confirm_prompt=Text("仅清B卡照片视频?", "Clear B DCIM media only?"),
+                            confirm_prompt=Text("删除B卡已扫描影像?", "Delete B scanned files?"),
                         ),
                         PanelRowSpec(
                             id="kept",
-                            label=Text("保留Z52其他内容", "Keep Z52 & other data"),
+                            label=Text("保留Z52和IMPORT", "Keep Z52 and IMPORT"),
                             kind="info",
                         ),
                     ),

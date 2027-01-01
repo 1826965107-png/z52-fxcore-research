@@ -22,7 +22,7 @@ class TestSafeWipeContract(unittest.TestCase):
         self.assertEqual(feat.patch_init_fn, "z52_safe_wipe_init")
         self.assertIsNone(feat.tick_fn)
         self.assertEqual(feat.required_capabilities, ("native_menu",))
-        self.assertGreaterEqual(feat.ram_bytes, 12288)
+        self.assertEqual(feat.ram_bytes, 798720)
         self.assertEqual(feat.ram_arena, "patch_ext")
 
         pages = feat.menu_items()
@@ -51,7 +51,7 @@ class TestSafeWipeContract(unittest.TestCase):
             plan = plan_build(resolve_features(list(PRESETS["full"])), mode=mode, profile="release")
             self.assertTrue(any(m.spec.id == "safe_wipe" for m in plan.menus))
             slot = next(x for x in plan.ram_layout if x.owner == "safe_wipe")
-            self.assertGreaterEqual(slot.size, 12288)
+            self.assertEqual(slot.size, SafeWipeFeature.ram_bytes)
             self.assertEqual(slot.align, 64)
             names = {p.path.name for p in plan.sources if getattr(p, "status", "") == "linked"}
             self.assertIn("safe_wipe.c", names)
@@ -69,7 +69,7 @@ class TestSafeWipeHost(unittest.TestCase):
 #include <stdio.h>
 #include <string.h>
 
-uint8_t g_safe_wipe_ram_buf[12288] __attribute__((aligned(64)));
+uint8_t g_safe_wipe_ram_buf[798720] __attribute__((aligned(64)));
 
 #include "safe_wipe.h"
 #include "z52_i18n.h"
@@ -104,8 +104,18 @@ static uint32_t g_gen_a;
 static uint32_t g_gen_b;
 static int g_recording;
 static int g_still_busy;
+static int change_cid, stat_trap;
+z52_view_stack_t sw_host_stack;
+int sw_host_still(void) { return g_still_busy; }
+int sw_host_cid(char drive, uint8_t *cid) {
+    memset(cid, drive + change_cid, 16);
+    return change_cid >= 0;
+}
+void z52_fs_dcache_clean(const void *p, uint32_t n) { (void)p; (void)n; }
+void z52_fs_dcache_inv(void *p, uint32_t n) { (void)p; (void)n; }
 static uint32_t g_disp_state = 2u;
 static int g_auto_worker = 1;
+static int inject_photo, dir_fault, protected_attempts, unlink_fault, enum_fault;
 static int g_unlinks;
 static int g_unlink_outside_dcim;
 static int g_enum_outside_dcim;
@@ -176,9 +186,13 @@ static void fake_reset(void) {
     g_gen_a = 3u;
     g_gen_b = 0u;
     g_recording = 0;
-    g_still_busy = 0;
+    g_still_busy = change_cid = stat_trap = 0;
+    sw_host_stack.depth = 1;
+    sw_host_stack.session_gen = 12;
+    sw_host_stack.frames[0].page_gen = 37;
     g_disp_state = 2u;
     g_auto_worker = 1;
+    inject_photo = dir_fault = protected_attempts = unlink_fault = enum_fault = 0;
     g_unlinks = 0;
     g_unlink_outside_dcim = 0;
     g_enum_outside_dcim = 0;
@@ -203,8 +217,25 @@ static int fake_alive(const char *path) {
 }
 
 int32_t fw_fs_dir_exists(const char *path) {
+    if (dir_fault && !--dir_fault) return -1;
     fake_node_t *n = fake_find(path);
     return (n && (n->attr & 0x10u)) ? 0 : -1;
+}
+
+int32_t fw_fs_stat(const char *path, void *out) {
+    fake_node_t *n = fake_find(path);
+    if (!n || stat_trap == 1) return -1;
+    if (stat_trap == 2) change_cid++;
+    if (stat_trap == 3) sw_host_stack.frames[0].page_gen++;
+    if (stat_trap == 4) g_still_busy = 1;
+    if (stat_trap == 5) n->attr |= 1;
+    if (stat_trap == 6) n->size++;
+    if (stat_trap == 7) sw_host_stack.depth = 0;
+    if (stat_trap == 8) g_disp_state = 3;
+    uint8_t *e = out;
+    e[FW_FS_ENTRY_ATTR_OFF] = n->attr;
+    memcpy(e + FW_FS_STAT_SIZE_LO_OFF, &n->size, 8);
+    return 0;
 }
 
 int32_t fw_fs_unlink(const char *path) {
@@ -214,8 +245,12 @@ int32_t fw_fs_unlink(const char *path) {
     }
     fake_node_t *n = fake_find(path);
     if (!n || (n->attr & 0x10u)) return -1;
+    if (n->attr & 7u) protected_attempts++;
+    if (unlink_fault && !--unlink_fault) return -1;
     n->alive = 0;
     g_unlinks++;
+    if (inject_photo && g_unlinks == 1)
+        fake_add("A:\\DCIM\\100NIKON\\DSC_8888.JPG", 0x20, 111, 0);
     if (g_change_after > 0 && g_unlinks == g_change_after) g_gen_a += 2u;
     if (g_record_after > 0 && g_unlinks == g_record_after) g_recording = 1;
     if (g_leave_menu_after > 0 && g_unlinks == g_leave_menu_after) g_disp_state = 0u;
@@ -231,6 +266,7 @@ int32_t fw_fs_enum_dir(const char *dir, uint8_t attr_mask, int32_t (*cb)(const v
         g_enum_outside_dcim = 1;
     }
     if (!fake_find(dir) || !(fake_find(dir)->attr & 0x10u)) return (int32_t)0x80000030u;
+    if (enum_fault && !--enum_fault) return -1;
     const size_t dlen = strlen(dir);
     for (uint32_t i = 0u; i < g_nnodes; i++) {
         const fake_node_t *n = &g_nodes[i];
@@ -514,6 +550,106 @@ static int test_empty_unmounted_and_partial(void) {
     return 0;
 }
 
+static int test_preview_and_protected_files(void) {
+    const char *orig = "A:\\DCIM\\100NIKON\\DSC_0001.NEF";
+    const char *fresh = "A:\\DCIM\\100NIKON\\DSC_8888.JPG";
+    setup_four_media();
+    CHECK(z52_safe_wipe_action_scan() == 0);
+    fake_find(orig)->alive = 0;
+    add_file(fresh, 100, 0);
+    CHECK(z52_safe_wipe_action_clear_a() == 0);
+    CHECK(!g_unlinks && fake_alive(fresh));
+    CHECK(z52_safe_wipe_summary(0)->last_err == Z52_SAFE_WIPE_ERR_STALE);
+
+    setup_four_media();
+    CHECK(z52_safe_wipe_action_scan() == 0);
+    inject_photo = 1;
+    CHECK(z52_safe_wipe_action_clear_a() == 0);
+    CHECK(g_unlinks == 4 && fake_alive(fresh));
+    CHECK(z52_safe_wipe_summary(0)->last_err == Z52_SAFE_WIPE_ERR_PARTIAL);
+    CHECK(!z52_safe_wipe_can_clear(0));
+    for (unsigned attr = 1; attr <= 4; attr *= 2) {
+        setup_four_media();
+        fake_find(orig)->attr |= attr;
+        fake_add("A:\\DCIM\\HOLD", 0x10 | attr, 0, 0);
+        add_file("A:\\DCIM\\HOLD\\KEEP.JPG", 200, 0);
+        add_file("A:\\DCIM\\._DSC.JPG", 100, 0);
+        CHECK(z52_safe_wipe_action_scan() == 0);
+        CHECK(z52_safe_wipe_summary(0)->files == 3);
+        CHECK(z52_safe_wipe_action_clear_a() == 0);
+        CHECK(g_unlinks == 3 && !protected_attempts && fake_alive(orig));
+        CHECK(fake_alive("A:\\DCIM\\HOLD\\KEEP.JPG") && fake_alive("A:\\DCIM\\._DSC.JPG"));
+    }
+    return 0;
+}
+
+static int test_revalidation_and_cancellation(void) {
+    /* Force changes between stat and unlink, even without a new mount. */
+    for (int trap = 1; trap <= 8; ++trap) {
+        setup_four_media();
+        CHECK(z52_safe_wipe_action_scan() == 0);
+        stat_trap = trap;
+        CHECK(z52_safe_wipe_action_clear_a() == 0);
+        CHECK(!g_unlinks && z52_safe_wipe_summary(0)->state == Z52_SAFE_WIPE_ST_ERROR);
+        CHECK(!z52_safe_wipe_can_clear(0));
+    }
+    for (int fault = 1; fault <= 5; ++fault) {
+        setup_four_media();
+        CHECK(z52_safe_wipe_action_scan() == 0);
+        if (fault == 1) g_disp_state = 3;
+        if (fault == 2) ++sw_host_stack.session_gen;
+        if (fault == 3) change_cid = -1;
+        if (fault == 4) change_cid = 1;
+        if (fault == 5) g_still_busy = 1;
+        CHECK(z52_safe_wipe_action_clear_a() == Z52_COMMIT_ERR_REJECTED && !g_unlinks);
+    }
+    setup_four_media();
+    CHECK(z52_safe_wipe_action_scan() == 0);
+    g_auto_worker = 0;
+    CHECK(z52_safe_wipe_action_clear_a() == 0);
+    CHECK(z52_safe_wipe_start_scan() == Z52_SAFE_WIPE_ERR_BUSY);
+    CHECK(z52_safe_wipe_action_clear_a() == Z52_COMMIT_ERR_REJECTED);
+    sw_host_stack.frames[0].page_gen++;
+    z52_safe_wipe_service_once();
+    z52_safe_wipe_service_once();
+    CHECK(!g_unlinks && !z52_safe_wipe_is_busy());
+    CHECK(z52_safe_wipe_summary(0)->last_err == Z52_SAFE_WIPE_ERR_LEFT_MENU);
+    return 0;
+}
+
+static int test_directory_failure_and_capacity(void) {
+    for (int fault = 0; fault < 4; ++fault) {
+        setup_four_media();
+        CHECK(z52_safe_wipe_action_scan() == 0);
+        if (fault == 0) dir_fault = 3; /* root at start of apply */
+        if (fault == 1) enum_fault = 1;
+        if (fault == 2) dir_fault = 4; /* final rescan */
+        if (fault == 3) unlink_fault = 2;
+        CHECK(z52_safe_wipe_action_clear_a() == 0);
+        CHECK(g_unlinks == (fault == 2 ? 4 : fault == 3 ? 1 : 0));
+        CHECK(z52_safe_wipe_summary(0)->state == Z52_SAFE_WIPE_ST_ERROR);
+        CHECK(!z52_safe_wipe_can_clear(0));
+    }
+    setup_four_media();
+    add_file("A:\\DCIM\\BIG.NEV", 9ULL << 30, 0);
+    CHECK(z52_safe_wipe_action_scan() == 0);
+    CHECK(z52_safe_wipe_summary(0)->bytes == (9ULL << 30) + 1000);
+    CHECK(z52_safe_wipe_action_clear_a() == 0);
+    CHECK(z52_safe_wipe_summary(0)->last_bytes == (9ULL << 30) + 1000);
+    CHECK(!sw_path_ok('A', "B:\\DCIM\\a.JPG", 13));
+    CHECK(!sw_path_ok('A', "A:\\DCIM\\..\\a.JPG", 16));
+    CHECK(!sw_path_ok('A', "A:\\DCIM\\a.TXT", 13));
+    setup_four_media();
+    z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
+    ram->cb.list = &ram->lists[0];
+    strcpy(ram->cb.dir, "A:\\DCIM");
+    ram->cb.offset = Z52_SAFE_WIPE_LIST_BYTES - 1;
+    uint8_t raw[0x220] = {0};
+    CHECK(sw_record(&ram->cb, "ABC.JPG", raw) == Z52_SAFE_WIPE_ERR_LIMIT);
+    CHECK(!ram->lists[0].used && !g_unlinks);
+    return 0;
+}
+
 int main(void) {
     if (test_basic_boundary_and_clear() != 0) return 1;
     if (test_mount_generation_abort() != 0) return 2;
@@ -522,6 +658,9 @@ int main(void) {
     if (test_stale_preview_refuses_delete() != 0) return 5;
     if (test_leaving_menu_aborts_next_unlink() != 0) return 6;
     if (test_empty_unmounted_and_partial() != 0) return 7;
+    if (test_preview_and_protected_files() != 0) return 8;
+    if (test_revalidation_and_cancellation() != 0) return 9;
+    if (test_directory_failure_and_capacity() != 0) return 10;
     printf("safe_wipe host tests OK\n");
     return 0;
 }
@@ -529,13 +668,13 @@ int main(void) {
             include_dirs=(FEAT_DIR,),
             ram_slots=r"""
 #include <stdint.h>
-extern uint8_t g_safe_wipe_ram_buf[12288];
+extern uint8_t g_safe_wipe_ram_buf[798720];
 #define Z52_RAM_SAFE_WIPE_VA ((uint64_t)(uintptr_t)g_safe_wipe_ram_buf)
-#define Z52_RAM_SAFE_WIPE_SIZE 12288u
+#define Z52_RAM_SAFE_WIPE_SIZE 798720u
 """,
             extra_flags=(
                 "-Wall", "-Wextra", "-Werror",
-                "-DZ52_RTOS_HOST_HOOKS",
+                "-DZ52_SW_HOST_TEST", "-DZ52_RTOS_HOST_HOOKS",
                 "-DZ52_CAM_STATE_HOST_HOOKS",
                 "-DZ52_MEM_HOST_TIMER_HOOKS",
                 "-DZ52_I18N_HOST_TEST",

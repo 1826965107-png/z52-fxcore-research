@@ -5,15 +5,10 @@
  * no libc. A non-zero callback return stops the stock enumerator early.
  */
 
-enum {
-    SW_CB_COUNT_MEDIA = 1u,
-    SW_CB_COLLECT_MEDIA = 2u,
-    SW_CB_NTH_SUBDIR = 3u,
-};
+enum { SW_PREVIEW, SW_COMPARE, SW_VERIFY };
 
 typedef struct sw_stats {
     uint32_t files;
-    uint32_t deleted;
     uint32_t partial;
     uint64_t bytes;
 } sw_stats_t;
@@ -94,17 +89,16 @@ static int sw_entry_name(const uint8_t *e, char *out, uint32_t cap) {
         }
         if (!term) return 0;
     } else {
-        while (n + 1u < cap && n < 15u && e[n] != 0u) {
+        while (n + 1u < cap && n < FW_FS_ENTRY_LFN_OFF && e[n] != 0u) {
             const uint8_t ch = e[n];
             if (!sw_name_char_ok(ch)) return 0;
             out[n] = (char)ch;
             n++;
         }
+        if (n >= FW_FS_ENTRY_LFN_OFF || e[n] != 0u) return 0;
     }
     out[n] = '\0';
-    if (n == 0u || out[0] == ' ' || out[n - 1u] == ' ') return 0;
-    if ((n == 1u && out[0] == '.') ||
-        (n == 2u && out[0] == '.' && out[1] == '.')) return 0;
+    if (n == 0u || out[0] == ' ' || out[n - 1u] == ' ' || out[n - 1u] == '.') return 0;
     return 1;
 }
 
@@ -117,81 +111,8 @@ static uint64_t sw_entry_size(const uint8_t *e) {
 }
 
 static int sw_enum_ok(int32_t rc) {
-    return rc == 0 || (uint32_t)rc == 0x80000030u;
-}
-
-static int32_t sw_count_cb(const void *entry) {
-    if (!entry) return 0;
-    z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
-    const uint8_t *e = (const uint8_t *)entry;
-    const uint8_t attr = e[FW_FS_ENTRY_ATTR_OFF];
-    if ((attr & (FW_FS_ATTR_SUBDIR | 0x08u)) != 0u) return 0;
-
-    char name[Z52_SAFE_WIPE_NAME_CAP];
-    if (!sw_entry_name(e, name, (uint32_t)sizeof(name))) {
-        ram->cb.partial = 1u;
-        return 0;
-    }
-    if (!sw_is_media_name(name)) return 0;
-
-    const uint64_t sz = sw_entry_size(e);
-    ram->cb.total_files++;
-    if (UINT64_MAX - ram->cb.total_bytes < sz) {
-        ram->cb.total_bytes = UINT64_MAX;
-    } else {
-        ram->cb.total_bytes += sz;
-    }
-    return 0;
-}
-
-static int32_t sw_collect_cb(const void *entry) {
-    if (!entry) return 0;
-    z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
-    const uint8_t *e = (const uint8_t *)entry;
-    const uint8_t attr = e[FW_FS_ENTRY_ATTR_OFF];
-    if ((attr & (FW_FS_ATTR_SUBDIR | 0x08u)) != 0u) return 0;
-
-    char name[Z52_SAFE_WIPE_NAME_CAP];
-    if (!sw_entry_name(e, name, (uint32_t)sizeof(name))) {
-        ram->cb.partial = 1u;
-        return 0;
-    }
-    if (!sw_is_media_name(name)) return 0;
-    if (ram->cb.count >= Z52_SAFE_WIPE_BATCH) return 1;
-
-    const uint32_t i = ram->cb.count++;
-    for (uint32_t k = 0u; k < Z52_SAFE_WIPE_NAME_CAP; k++) {
-        ram->cb.names[i][k] = name[k];
-        if (name[k] == '\0') break;
-    }
-    ram->cb.sizes[i] = sw_entry_size(e);
-    return (ram->cb.count >= Z52_SAFE_WIPE_BATCH) ? 1 : 0;
-}
-
-static int32_t sw_subdir_cb(const void *entry) {
-    if (!entry) return 0;
-    z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
-    const uint8_t *e = (const uint8_t *)entry;
-    const uint8_t attr = e[FW_FS_ENTRY_ATTR_OFF];
-    if ((attr & FW_FS_ATTR_SUBDIR) == 0u || (attr & 0x08u) != 0u) return 0;
-
-    char name[Z52_SAFE_WIPE_NAME_CAP];
-    const int valid = sw_entry_name(e, name, (uint32_t)sizeof(name));
-    if (ram->cb.skip_dirs > 0u) {
-        ram->cb.skip_dirs--;
-        return 0;
-    }
-    ram->cb.got_name = 1u;
-    if (!valid) {
-        ram->cb.partial = 1u;
-        ram->cb.names[0][0] = '\0';
-        return 1;
-    }
-    for (uint32_t k = 0u; k < Z52_SAFE_WIPE_NAME_CAP; k++) {
-        ram->cb.names[0][k] = name[k];
-        if (name[k] == '\0') break;
-    }
-    return 1;
+    /* Only accept a complete enumeration. No intentional early exit. */
+    return rc == 0;
 }
 
 static int sw_path_join(char *out, uint32_t cap, const char *parent, const char *name) {
@@ -207,243 +128,273 @@ static int sw_path_join(char *out, uint32_t cap, const char *parent, const char 
     return 1;
 }
 
-static uint32_t sw_abort_reason(char drive, uint32_t expected_gen, int require_menu) {
-    if (z52_cam_is_recording() || z52_cam_is_still_be_active()) {
-        return Z52_SAFE_WIPE_ERR_RECORDING;
-    }
-    /* Mutating cleanup may only continue while our menu is still on screen.
-     * Leaving the menu is the operator's cancel gesture and gets the camera
-     * back to a live shooting state before the next unlink. */
-    if (require_menu && !z52_cam_is_menu_or_pb()) {
+
+/* Include only unprotected regular files and directories. Reject all other
+ * attribute bits, including read-only, hidden, system and volume labels. */
+static int sw_allowed(uint8_t attr) {
+    return (attr & ~(FW_FS_ATTR_ARCHIVE | FW_FS_ATTR_SUBDIR)) == 0u;
+}
+
+static int sw_equal(const uint8_t *a, const uint8_t *b, uint32_t n) {
+    for (uint32_t i = 0; i < n; ++i) if (a[i] != b[i]) return 0;
+    return 1;
+}
+
+static int sw_cid(char drive, uint8_t cid[16]) {
+#ifdef Z52_SW_HOST_TEST
+    extern int sw_host_cid(char, uint8_t *);
+    return sw_host_cid(drive, cid);
+#else
+    return fw_be_sd_read_cid(drive, cid);
+#endif
+}
+
+int z52_safe_wipe_current(uint32_t idx) {
+    if (idx >= Z52_SAFE_WIPE_DRIVES || z52_safe_wipe_is_busy()) return 0;
+    const sw_list_t *list = &z52_safe_wipe_ram()->lists[idx];
+    uint8_t cid[16];
+    return list->page && z52_safe_wipe_page() == list->page &&
+           sw_cid(idx ? 'B' : 'A', cid) && sw_equal(list->cid, cid, sizeof(cid));
+}
+
+static uint32_t sw_guard(char drive, uint32_t gen, const sw_list_t *list) {
+#ifdef Z52_SW_HOST_TEST
+    extern int sw_host_still(void);
+    if (sw_host_still()) return Z52_SAFE_WIPE_ERR_RECORDING;
+#endif
+    if (z52_cam_is_recording() || z52_cam_is_still_be_active()) return Z52_SAFE_WIPE_ERR_RECORDING;
+    if (!list->page || z52_safe_wipe_page() != list->page ||
+        z52_cam_disp_state() != 2u || z52_cam_is_playback_active())
         return Z52_SAFE_WIPE_ERR_LEFT_MENU;
-    }
-    if ((expected_gen & 1u) == 0u || z52_fs_mount_gen(drive) != expected_gen) {
+    uint8_t cid[16];
+    if (!(gen & 1u) || z52_fs_mount_gen(drive) != gen ||
+        !sw_cid(drive, cid) || !sw_equal(cid, list->cid, sizeof(cid)))
         return Z52_SAFE_WIPE_ERR_CHANGED;
+    return Z52_SAFE_WIPE_OK;
+}
+
+static uint32_t sw_record(z52_safe_wipe_cb_ctx_t *c, const char *name, const uint8_t *entry) {
+    char path[Z52_SAFE_WIPE_PATH_CAP];
+    if (!sw_path_join(path, sizeof(path), c->dir, name)) return Z52_SAFE_WIPE_ERR_PARTIAL;
+    uint32_t len = sw_cstr_len(path, sizeof(path)) + 1u;
+    uint64_t size = sw_entry_size(entry);
+    if (UINT64_MAX - c->total_bytes < size) return Z52_SAFE_WIPE_ERR_LIMIT;
+    if (c->phase != SW_VERIFY) {
+        sw_list_t *list = c->list;
+        uint32_t n = 9u + len;
+        if (c->offset > sizeof(list->records) - n) return Z52_SAFE_WIPE_ERR_LIMIT;
+        uint8_t *dst = list->records + c->offset;
+        const uint8_t *size_le = entry + FW_FS_STAT_SIZE_LO_OFF;
+        if (c->phase == SW_PREVIEW) {
+            z52_mem_copy64(dst, size_le, 8u);
+            dst[8] = entry[FW_FS_ENTRY_ATTR_OFF];
+            z52_mem_copy64(dst + 9, path, len);
+        } else if (c->offset + n > list->used || !sw_equal(dst, size_le, 8u) ||
+                   dst[8] != entry[FW_FS_ENTRY_ATTR_OFF] ||
+                   !sw_equal(dst + 9, (const uint8_t *)path, len)) {
+            return Z52_SAFE_WIPE_ERR_STALE;
+        }
+        c->offset += n;
+    }
+    c->total_files++;
+    c->total_bytes += size;
+    return Z52_SAFE_WIPE_OK;
+}
+
+static int32_t sw_count_cb(const void *entry) {
+    z52_safe_wipe_cb_ctx_t *c = &z52_safe_wipe_ram()->cb;
+    if (c->error) return 1;
+    if (!entry) { c->error = Z52_SAFE_WIPE_ERR_IO; return 1; }
+    const uint8_t *e = entry;
+    uint8_t attr = e[FW_FS_ENTRY_ATTR_OFF];
+    if (!sw_allowed(attr) || (attr & FW_FS_ATTR_SUBDIR)) return 0;
+    char name[Z52_SAFE_WIPE_NAME_CAP];
+    if (!sw_entry_name(e, name, sizeof(name))) { c->partial = 1u; return 0; }
+    if (name[0] != '.' && sw_is_media_name(name)) c->error = sw_record(c, name, e);
+    return c->error != 0u;
+}
+
+static int32_t sw_subdir_cb(const void *entry) {
+    z52_safe_wipe_cb_ctx_t *c = &z52_safe_wipe_ram()->cb;
+    if (c->error) return 1;
+    if (!entry) { c->error = Z52_SAFE_WIPE_ERR_IO; return 1; }
+    const uint8_t *e = entry;
+    uint8_t attr = e[FW_FS_ENTRY_ATTR_OFF];
+    if (!sw_allowed(attr) || !(attr & FW_FS_ATTR_SUBDIR) || c->got_name) return 0;
+    if (c->skip_dirs) { --c->skip_dirs; return 0; }
+    c->got_name = 1u;
+    if (!sw_entry_name(e, c->child, sizeof(c->child))) {
+        c->partial = 1u;
+        c->child[0] = '\0';
+    }
+    return 0;
+}
+
+/* Never make nested filesystem calls from inside a native enum callback. */
+static uint32_t sw_scan_dir(char drive, uint32_t gen, const char *dir, uint32_t depth) {
+    z52_safe_wipe_cb_ctx_t *c = &z52_safe_wipe_ram()->cb;
+    if (depth > Z52_SAFE_WIPE_MAX_DEPTH) return Z52_SAFE_WIPE_ERR_PARTIAL;
+    uint32_t rc = sw_guard(drive, gen, c->list);
+    if (rc) return rc;
+    if (fw_fs_dir_exists(dir) != 0) return Z52_SAFE_WIPE_ERR_IO;
+    z52_mem_copy64(c->dir, dir, sw_cstr_len(dir, sizeof(c->dir)) + 1u);
+    int32_t erc = fw_fs_enum_dir(dir, FW_FS_DIR_ATTR_ALL, sw_count_cb);
+    if (c->error) return c->error;
+    if (!sw_enum_ok(erc)) return Z52_SAFE_WIPE_ERR_IO;
+    for (uint32_t index = 0; ; index++) {
+        rc = sw_guard(drive, gen, c->list);
+        if (rc) return rc;
+        c->skip_dirs = index;
+        c->got_name = 0u;
+        erc = fw_fs_enum_dir(dir, FW_FS_DIR_ATTR_ALL, sw_subdir_cb);
+        if (c->error) return c->error;
+        if (!sw_enum_ok(erc)) return Z52_SAFE_WIPE_ERR_IO;
+        if (!c->got_name) break;
+        if (!c->child[0] || c->child[0] == '.') continue;
+        char child[Z52_SAFE_WIPE_PATH_CAP];
+        if (!sw_path_join(child, sizeof(child), dir, c->child)) return Z52_SAFE_WIPE_ERR_PARTIAL;
+        rc = sw_scan_dir(drive, gen, child, depth + 1u);
+        if (rc) return rc;
     }
     return Z52_SAFE_WIPE_OK;
 }
 
-/* Scan one directory recursively; never modifies the card. */
-static uint32_t sw_scan_dir(
-    char drive, uint32_t gen, const char *dir, uint32_t depth,
-    sw_stats_t *stats) {
-    uint32_t rc = sw_abort_reason(drive, gen, 0);
-    if (rc != Z52_SAFE_WIPE_OK) return rc;
-    if (depth > Z52_SAFE_WIPE_MAX_DEPTH) {
-        stats->partial = 1u;
-        return Z52_SAFE_WIPE_OK;
-    }
-    if (fw_fs_dir_exists(dir) != 0) return Z52_SAFE_WIPE_OK;
-
+static uint32_t sw_scan(uint32_t idx, uint32_t gen, uint32_t phase, sw_stats_t *stats) {
     z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
-    ram->cb.partial = 0u;
-    ram->cb.total_files = 0u;
-    ram->cb.total_bytes = 0ULL;
-    const int32_t erc = fw_fs_enum_dir(dir, FW_FS_DIR_ATTR_ALL, sw_count_cb);
-    if (!sw_enum_ok(erc)) return Z52_SAFE_WIPE_ERR_IO;
-    if (ram->cb.partial != 0u) stats->partial = 1u;
-    if (UINT32_MAX - stats->files < ram->cb.total_files) {
-        stats->files = UINT32_MAX;
-    } else {
-        stats->files += ram->cb.total_files;
-    }
-    if (UINT64_MAX - stats->bytes < ram->cb.total_bytes) {
-        stats->bytes = UINT64_MAX;
-    } else {
-        stats->bytes += ram->cb.total_bytes;
-    }
-
-    for (uint32_t index = 0u; ; index++) {
-        rc = sw_abort_reason(drive, gen, 0);
-        if (rc != Z52_SAFE_WIPE_OK) return rc;
-        ram->cb.skip_dirs = index;
-        ram->cb.got_name = 0u;
-        ram->cb.partial = 0u;
-        ram->cb.names[0][0] = '\0';
-        const int32_t drc = fw_fs_enum_dir(dir, FW_FS_DIR_ATTR_ALL, sw_subdir_cb);
-        if (!sw_enum_ok(drc)) return Z52_SAFE_WIPE_ERR_IO;
-        if (ram->cb.partial != 0u) stats->partial = 1u;
-        if (ram->cb.got_name == 0u) break;
-        if (ram->cb.names[0][0] == '\0') continue;
-
-        char child[Z52_SAFE_WIPE_PATH_CAP];
-        if (!sw_path_join(child, (uint32_t)sizeof(child), dir, ram->cb.names[0])) {
-            stats->partial = 1u;
-            continue;
-        }
-        rc = sw_scan_dir(drive, gen, child, depth + 1u, stats);
-        if (rc != Z52_SAFE_WIPE_OK) return rc;
-    }
-    return Z52_SAFE_WIPE_OK;
+    sw_list_t *list = &ram->lists[idx];
+    z52_safe_wipe_cb_ctx_t *c = &ram->cb;
+    char root[] = "A:\\DCIM";
+    if (idx) root[0] = 'B';
+    z52_mem_zero(c, sizeof(*c));
+    c->list = list;
+    c->phase = phase;
+    uint32_t rc = sw_scan_dir(root[0], gen, root, 0u);
+    if (!rc) rc = sw_guard(root[0], gen, list);
+    if (!rc && phase == SW_COMPARE && (c->offset != list->used || c->partial))
+        rc = Z52_SAFE_WIPE_ERR_STALE;
+    if (!rc && phase == SW_PREVIEW) list->used = c->offset;
+    stats->files = c->total_files;
+    stats->bytes = c->total_bytes;
+    stats->partial = c->partial;
+    return rc;
 }
 
 static void sw_scan_one(uint32_t idx) {
     z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
     z52_safe_wipe_summary_t *s = &ram->state.summary[idx];
-    for (uint32_t i = 0u; i < sizeof(*s); i++) ((uint8_t *)s)[i] = 0u;
-    const char drive = (idx == 0u) ? 'A' : 'B';
-    const uint32_t gen = z52_fs_mount_gen(drive);
-    s->mount_gen = gen;
-    if ((gen & 1u) == 0u) {
+    sw_list_t *list = &ram->lists[idx];
+    z52_mem_zero(s, sizeof(*s));
+    list->used = 0;
+    list->page = ram->request_page;
+    char drive = idx ? 'B' : 'A';
+    s->mount_gen = z52_fs_mount_gen(drive);
+    if (!(s->mount_gen & 1u)) {
         s->state = Z52_SAFE_WIPE_ST_UNMOUNTED;
         return;
     }
-
-    uint32_t rc = sw_abort_reason(drive, gen, 0);
-    if (rc != Z52_SAFE_WIPE_OK) {
-        s->state = Z52_SAFE_WIPE_ST_ERROR;
-        s->last_err = rc;
-        return;
-    }
-
-    char root[Z52_SAFE_WIPE_PATH_CAP];
-    root[0] = drive; root[1] = ':'; root[2] = '\\';
-    root[3] = 'D'; root[4] = 'C'; root[5] = 'I'; root[6] = 'M'; root[7] = '\0';
-    sw_stats_t stats = {0u, 0u, 0u, 0ULL};
-    rc = sw_scan_dir(drive, gen, root, 0u, &stats);
-    if (rc == Z52_SAFE_WIPE_OK) rc = sw_abort_reason(drive, gen, 0);
-    if (rc == Z52_SAFE_WIPE_OK) {
-        s->state = Z52_SAFE_WIPE_ST_OK;
-        s->files = stats.files;
-        s->bytes = stats.bytes;
-        s->partial = stats.partial ? 1u : 0u;
-        s->last_err = Z52_SAFE_WIPE_OK;
-    } else {
-        s->state = Z52_SAFE_WIPE_ST_ERROR;
-        s->last_err = rc;
-        s->partial = 1u;
-    }
+    sw_stats_t stats = {0};
+    uint32_t rc = sw_cid(drive, list->cid) ?
+        sw_scan(idx, s->mount_gen, SW_PREVIEW, &stats) : Z52_SAFE_WIPE_ERR_CHANGED;
+    s->last_err = rc;
+    s->state = rc ? Z52_SAFE_WIPE_ST_ERROR : Z52_SAFE_WIPE_ST_OK;
+    s->partial = rc || stats.partial;
+    s->files = stats.files;
+    s->bytes = stats.bytes;
 }
 
-/*
- * Delete media files directly in one directory, then recurse through its
- * subdirectories by ordinal. Directories themselves are preserved. Unknown
- * files stay in place, so index-based subdirectory traversal stays stable.
- */
-static uint32_t sw_delete_dir(
-    char drive, uint32_t gen, const char *dir, uint32_t depth, sw_stats_t *stats) {
-    uint32_t rc = sw_abort_reason(drive, gen, 1);
-    if (rc != Z52_SAFE_WIPE_OK) return rc;
-    if (depth > Z52_SAFE_WIPE_MAX_DEPTH) {
-        stats->partial = 1u;
-        return Z52_SAFE_WIPE_OK;
+/* Revalidate every component independently of the original directory walk. */
+static int sw_path_ok(char drive, const char *path, uint32_t len) {
+    if (len <= 8u || len > FW_FS_REL_PATH_MAX + 3u || path[0] != drive ||
+        !sw_equal((const uint8_t *)path + 1, (const uint8_t *)":\\DCIM\\", 7u)) return 0;
+    uint32_t start = 8u;
+    for (uint32_t i = start; i <= len; ++i) {
+        if (i == len || path[i] == '\\') {
+            if (i == start || i - start >= Z52_SAFE_WIPE_NAME_CAP ||
+                path[start] == '.' || path[start] == ' ' || path[i-1] == '.' || path[i-1] == ' ') return 0;
+            if (i == len) return sw_is_media_name(path + start);
+            start = i + 1u;
+        } else if (!sw_name_char_ok((uint8_t)path[i])) return 0;
     }
-    if (fw_fs_dir_exists(dir) != 0) return Z52_SAFE_WIPE_OK;
+    return 0;
+}
 
+/* Iterate exclusively over the immutable list. Never discover new targets
+ * once the preflight pass has finished. All path operations are slot-specific. */
+static uint32_t sw_apply(uint32_t idx, uint32_t gen, z52_safe_wipe_summary_t *s) {
     z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
-    for (;;) {
-        rc = sw_abort_reason(drive, gen, 1);
-        if (rc != Z52_SAFE_WIPE_OK) return rc;
-        ram->cb.count = 0u;
-        ram->cb.partial = 0u;
-        const int32_t erc = fw_fs_enum_dir(dir, FW_FS_DIR_ATTR_ALL, sw_collect_cb);
-        if (!sw_enum_ok(erc)) return Z52_SAFE_WIPE_ERR_IO;
-        if (ram->cb.partial != 0u) stats->partial = 1u;
-        const uint32_t n = ram->cb.count;
-        if (n == 0u) break;
-
-        uint32_t removed = 0u;
-        for (uint32_t i = 0u; i < n; i++) {
-            rc = sw_abort_reason(drive, gen, 1);
-            if (rc != Z52_SAFE_WIPE_OK) return rc;
-            char path[Z52_SAFE_WIPE_PATH_CAP];
-            if (!sw_path_join(path, (uint32_t)sizeof(path), dir, ram->cb.names[i])) {
-                stats->partial = 1u;
-                continue;
-            }
-            if (fw_fs_unlink(path) != 0) return Z52_SAFE_WIPE_ERR_UNLINK;
-            removed++;
-            stats->deleted++;
-            if (UINT64_MAX - stats->bytes < ram->cb.sizes[i]) {
-                stats->bytes = UINT64_MAX;
-            } else {
-                stats->bytes += ram->cb.sizes[i];
-            }
-            ram->state.progress_done++;
-            ram->state.progress_bytes = stats->bytes;
-        }
-        /* An overlong path cannot be opened and remains in the next scan.
-         * Never spin on such entries; report the wipe as incomplete. */
-        if (removed == 0u) break;
+    const sw_list_t *list = &ram->lists[idx];
+    const char drive = idx ? 'B' : 'A';
+    if (list->used > sizeof(list->records)) return Z52_SAFE_WIPE_ERR_STALE;
+    /* Fail before touching the first item if DCIM became inaccessible
+     * between preflight and the start of the delete transaction. */
+    char root[] = "A:\\DCIM";
+    root[0] = drive;
+    if (fw_fs_dir_exists(root) != 0) return Z52_SAFE_WIPE_ERR_IO;
+    for (uint32_t off = 0; off < list->used;) {
+        uint32_t rc = sw_guard(drive, gen, list);
+        if (rc) return rc;
+        if (list->used - off < 10u || s->last_deleted >= s->files) return Z52_SAFE_WIPE_ERR_STALE;
+        const uint8_t *rec = list->records + off;
+        const char *path = (const char *)rec + 9;
+        uint32_t left = list->used - off - 9u;
+        uint32_t n = sw_cstr_len(path, left);
+        if (n == left || !sw_path_ok(drive, path, n)) return Z52_SAFE_WIPE_ERR_STALE;
+        uint8_t *st = ram->stat_buf;
+        z52_mem_zero(st, FW_FS_STAT_BUF_SIZE);
+        st[FW_FS_ENTRY_ATTR_OFF] = 0xffu;
+        z52_fs_dcache_clean(st, FW_FS_STAT_BUF_SIZE);
+        int32_t sr = fw_fs_stat(path, st);
+        z52_fs_dcache_inv(st, FW_FS_STAT_BUF_SIZE);
+        if (sr != 0) return Z52_SAFE_WIPE_ERR_IO;
+        uint8_t attr = st[FW_FS_ENTRY_ATTR_OFF];
+        if (!sw_allowed(attr) || (attr & FW_FS_ATTR_SUBDIR) || attr != rec[8] ||
+            !sw_equal(st + FW_FS_STAT_SIZE_LO_OFF, rec, 8)) return Z52_SAFE_WIPE_ERR_STALE;
+        rc = sw_guard(drive, gen, list);
+        if (rc) return rc;
+        if (fw_fs_unlink(path) != 0) return Z52_SAFE_WIPE_ERR_UNLINK;
+        s->last_deleted++;
+        s->last_bytes += sw_entry_size(st);
+        ram->state.progress_done = s->last_deleted;
+        ram->state.progress_bytes = s->last_bytes;
+        off += n + 10u;
     }
-
-    for (uint32_t index = 0u; ; index++) {
-        rc = sw_abort_reason(drive, gen, 1);
-        if (rc != Z52_SAFE_WIPE_OK) return rc;
-        ram->cb.skip_dirs = index;
-        ram->cb.got_name = 0u;
-        ram->cb.partial = 0u;
-        ram->cb.names[0][0] = '\0';
-        const int32_t drc = fw_fs_enum_dir(dir, FW_FS_DIR_ATTR_ALL, sw_subdir_cb);
-        if (!sw_enum_ok(drc)) return Z52_SAFE_WIPE_ERR_IO;
-        if (ram->cb.partial != 0u) stats->partial = 1u;
-        if (ram->cb.got_name == 0u) break;
-        if (ram->cb.names[0][0] == '\0') continue;
-
-        char child[Z52_SAFE_WIPE_PATH_CAP];
-        if (!sw_path_join(child, (uint32_t)sizeof(child), dir, ram->cb.names[0])) {
-            stats->partial = 1u;
-            continue;
-        }
-        rc = sw_delete_dir(drive, gen, child, depth + 1u, stats);
-        if (rc != Z52_SAFE_WIPE_OK) return rc;
-    }
-    return Z52_SAFE_WIPE_OK;
+    if (s->last_deleted != s->files || s->last_bytes != s->bytes) return Z52_SAFE_WIPE_ERR_PARTIAL;
+    return sw_guard(drive, gen, list);
 }
 
-static void sw_clear_one(uint32_t idx, uint32_t expected_gen) {
+static void sw_clear_one(uint32_t idx, uint32_t gen) {
     z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
     z52_safe_wipe_summary_t *s = &ram->state.summary[idx];
-    const char drive = (idx == 0u) ? 'A' : 'B';
-    sw_stats_t stats = {0u, 0u, 0u, 0ULL};
-    uint32_t rc = sw_abort_reason(drive, expected_gen, 1);
-    char root[Z52_SAFE_WIPE_PATH_CAP];
-    root[0] = drive; root[1] = ':'; root[2] = '\\';
-    root[3] = 'D'; root[4] = 'C'; root[5] = 'I'; root[6] = 'M'; root[7] = '\0';
-    if (rc == Z52_SAFE_WIPE_OK) {
-        /*
-         * The preview may have been taken before leaving the menu, shooting
-         * more frames and returning. Re-count immediately before mutating and
-         * refuse deletion if either count or total bytes changed. This makes
-         * the confirmation describe the same media set that will be removed.
-         */
-        sw_stats_t now = {0u, 0u, 0u, 0ULL};
-        rc = sw_scan_dir(drive, expected_gen, root, 0u, &now);
-        if (rc == Z52_SAFE_WIPE_OK &&
-            (now.partial != 0u || now.files != s->files || now.bytes != s->bytes)) {
-            rc = Z52_SAFE_WIPE_ERR_STALE;
-        }
+    sw_stats_t stats = {0};
+    uint32_t rc = sw_scan(idx, gen, SW_COMPARE, &stats);
+    if (!rc && (stats.files != s->files || stats.bytes != s->bytes)) rc = Z52_SAFE_WIPE_ERR_STALE;
+    if (!rc) rc = sw_apply(idx, gen, s);
+    if (!rc) {
+        rc = sw_scan(idx, gen, SW_VERIFY, &stats);
+        if (!rc && (stats.files || stats.partial)) rc = Z52_SAFE_WIPE_ERR_PARTIAL;
     }
-    if (rc == Z52_SAFE_WIPE_OK) {
-        rc = sw_delete_dir(drive, expected_gen, root, 0u, &stats);
+    s->last_err = rc;
+    s->partial = rc != 0;
+    s->state = rc ? Z52_SAFE_WIPE_ST_ERROR : Z52_SAFE_WIPE_ST_OK;
+    if (!rc) {
+        s->files = 0;
+        s->bytes = 0;
     }
-    if (rc == Z52_SAFE_WIPE_OK) rc = sw_abort_reason(drive, expected_gen, 1);
-    if (rc == Z52_SAFE_WIPE_OK && stats.partial != 0u) rc = Z52_SAFE_WIPE_ERR_PARTIAL;
-
-    s->last_deleted = stats.deleted;
-    s->last_bytes = stats.bytes;
-    if (rc == Z52_SAFE_WIPE_OK) {
-        s->state = Z52_SAFE_WIPE_ST_OK;
-        s->mount_gen = expected_gen;
-        s->files = 0u;
-        s->bytes = 0ULL;
-        s->partial = stats.partial ? 1u : 0u;
-        s->last_err = Z52_SAFE_WIPE_OK;
-    } else {
-        s->state = Z52_SAFE_WIPE_ST_ERROR;
-        s->files = 0u;
-        s->bytes = 0ULL;
-        s->partial = 1u;
-        s->last_err = rc;
-    }
+    ram->lists[idx].used = 0;
 }
 
 void z52_safe_wipe_init(void) {
     z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
     if (ram->state.magic == Z52_SAFE_WIPE_MAGIC &&
         ram->state.version == Z52_SAFE_WIPE_VERSION) return;
-    uint8_t *p = (uint8_t *)ram;
-    for (uint32_t i = 0u; i < (uint32_t)sizeof(*ram); i++) p[i] = 0u;
+    /* BuildPlan already clears the arena. Only the valid lengths and
+     * ownership fields have to be reset here, never the running stack. */
+    z52_mem_zero(&ram->state, sizeof(ram->state));
+    ram->request_page = 0;
+    for (uint32_t i = 0; i < Z52_SAFE_WIPE_DRIVES; ++i) {
+        ram->lists[i].used = 0;
+        ram->lists[i].page = 0;
+    }
     ram->state.version = Z52_SAFE_WIPE_VERSION;
 #if defined(__aarch64__)
     __asm__ volatile("dmb ishst" ::: "memory");
@@ -482,8 +433,9 @@ static void sw_wake_worker(void) {
 
 void z52_safe_wipe_service_once(void) {
     z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
-    if (ram->state.magic != Z52_SAFE_WIPE_MAGIC) z52_safe_wipe_init();
-    if (__atomic_load_n(&ram->state.busy, __ATOMIC_ACQUIRE) == 0u) return;
+    uint32_t queued = 1u;
+    if (!__atomic_compare_exchange_n(&ram->state.busy, &queued, 2u, 0,
+                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE)) return;
 
     const uint32_t op = ram->state.op;
     if (op == Z52_SAFE_WIPE_OP_SCAN_BOTH) {
@@ -514,9 +466,13 @@ z52_safe_wipe_summary_t *z52_safe_wipe_summary(uint32_t idx) {
 static int sw_begin(uint32_t op, uint32_t idx, uint32_t gen) {
     z52_safe_wipe_init();
     z52_safe_wipe_ram_t *ram = z52_safe_wipe_ram();
-    if (__atomic_load_n(&ram->state.busy, __ATOMIC_ACQUIRE) != 0u) {
+    uint64_t page = z52_safe_wipe_page();
+    if (!page) return Z52_SAFE_WIPE_ERR_LEFT_MENU;
+    uint32_t idle = 0;
+    if (!__atomic_compare_exchange_n(&ram->state.busy, &idle, 3u, 0,
+                                      __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return Z52_SAFE_WIPE_ERR_BUSY;
-    }
+    ram->request_page = page;
     ram->state.op = op;
     ram->state.target_idx = idx;
     ram->state.target_gen = gen;
@@ -526,16 +482,16 @@ static int sw_begin(uint32_t op, uint32_t idx, uint32_t gen) {
     if (op == Z52_SAFE_WIPE_OP_CLEAR_ONE && idx < Z52_SAFE_WIPE_DRIVES) {
         ram->state.progress_total = ram->state.summary[idx].files;
     }
-    __atomic_store_n(&ram->state.busy, 1u, __ATOMIC_RELEASE);
     if (sw_ensure_worker() != 0) {
-        __atomic_store_n(&ram->state.busy, 0u, __ATOMIC_RELEASE);
         ram->state.op = Z52_SAFE_WIPE_OP_NONE;
         for (uint32_t i = 0u; i < Z52_SAFE_WIPE_DRIVES; i++) {
             ram->state.summary[i].state = Z52_SAFE_WIPE_ST_ERROR;
             ram->state.summary[i].last_err = Z52_SAFE_WIPE_ERR_TASK;
         }
+        __atomic_store_n(&ram->state.busy, 0u, __ATOMIC_RELEASE);
         return Z52_SAFE_WIPE_ERR_TASK;
     }
+    __atomic_store_n(&ram->state.busy, 1u, __ATOMIC_RELEASE);
     sw_wake_worker();
     return Z52_SAFE_WIPE_OK;
 }
@@ -551,8 +507,8 @@ int z52_safe_wipe_can_clear(uint32_t idx) {
     if (s->state != Z52_SAFE_WIPE_ST_OK || s->files == 0u || s->partial != 0u ||
         s->last_err != Z52_SAFE_WIPE_OK) return 0;
     const char drive = (idx == 0u) ? 'A' : 'B';
-    if ((s->mount_gen & 1u) == 0u || z52_fs_mount_gen(drive) != s->mount_gen) return 0;
-    return sw_abort_reason(drive, s->mount_gen, 1) == Z52_SAFE_WIPE_OK;
+    const sw_list_t *list = &z52_safe_wipe_ram()->lists[idx];
+    return list->used && sw_guard(drive, s->mount_gen, list) == Z52_SAFE_WIPE_OK;
 }
 
 int z52_safe_wipe_start_clear(uint32_t idx) {

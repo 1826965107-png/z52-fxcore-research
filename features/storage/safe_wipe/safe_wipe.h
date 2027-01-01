@@ -24,15 +24,15 @@
  */
 
 #define Z52_SAFE_WIPE_MAGIC          0x5A355357u /* "Z5SW" */
-#define Z52_SAFE_WIPE_VERSION        1u
+#define Z52_SAFE_WIPE_VERSION        2u
 #define Z52_SAFE_WIPE_DRIVES         2u
 #define Z52_SAFE_WIPE_MAX_DEPTH      8u
 #define Z52_SAFE_WIPE_NAME_CAP       64u
 #define Z52_SAFE_WIPE_PATH_CAP       136u
-#define Z52_SAFE_WIPE_BATCH          32u
+#define Z52_SAFE_WIPE_LIST_BYTES     (384u * 1024u)
 #define Z52_SAFE_WIPE_STACK_BYTES    8192u
 #define Z52_SAFE_WIPE_UI_SCAN_MS     2500u
-#define Z52_SAFE_WIPE_UI_CLEAR_MS    250u
+#define Z52_SAFE_WIPE_UI_CLEAR_MS    500u
 
 /* Per-volume scan summary states. */
 #define Z52_SAFE_WIPE_ST_UNSCANNED   0u
@@ -53,6 +53,8 @@
 #define Z52_SAFE_WIPE_ERR_LEFT_MENU  9u
 #define Z52_SAFE_WIPE_ERR_STALE      10u
 
+#define Z52_SAFE_WIPE_ERR_LIMIT      11u
+
 #define Z52_SAFE_WIPE_OP_NONE        0u
 #define Z52_SAFE_WIPE_OP_SCAN_BOTH   1u
 #define Z52_SAFE_WIPE_OP_CLEAR_ONE   2u
@@ -68,16 +70,22 @@ typedef struct z52_safe_wipe_summary {
     uint64_t last_bytes;
 } z52_safe_wipe_summary_t;
 
+/* Serialized records: size (8 LE), attribute (1), absolute ASCII path + NUL.
+ * Used length belongs to a single scan and is never extended during clear. */
+typedef struct sw_list {
+    uint64_t page;
+    uint32_t used;
+    uint8_t cid[16];
+    uint8_t records[Z52_SAFE_WIPE_LIST_BYTES];
+} sw_list_t;
+
 typedef struct z52_safe_wipe_cb_ctx {
-    uint32_t mode;
-    uint32_t partial;
-    uint32_t skip_dirs;
-    uint32_t got_name;
-    uint32_t count;
-    uint32_t total_files;
+    uint32_t partial, skip_dirs, got_name, error;
+    uint32_t total_files, offset, phase;
     uint64_t total_bytes;
-    char names[Z52_SAFE_WIPE_BATCH][Z52_SAFE_WIPE_NAME_CAP];
-    uint64_t sizes[Z52_SAFE_WIPE_BATCH];
+    sw_list_t *list;
+    char dir[Z52_SAFE_WIPE_PATH_CAP];
+    char child[Z52_SAFE_WIPE_NAME_CAP];
 } z52_safe_wipe_cb_ctx_t;
 
 /* Diagnostic/progress state is private just like pcnnp_af's RAM slot. */
@@ -97,7 +105,10 @@ typedef struct z52_safe_wipe_state {
 
 typedef struct z52_safe_wipe_ram {
     z52_safe_wipe_state_t state;
+    uint64_t request_page;
     z52_safe_wipe_cb_ctx_t cb;
+    sw_list_t lists[Z52_SAFE_WIPE_DRIVES];
+    _Alignas(64) uint8_t stat_buf[FW_FS_STAT_BUF_SIZE];
     _Alignas(64) uint8_t stack[Z52_SAFE_WIPE_STACK_BYTES];
 } z52_safe_wipe_ram_t;
 
@@ -115,6 +126,8 @@ static inline z52_safe_wipe_ram_t *z52_safe_wipe_ram(void) {
 }
 
 /* Feature lifecycle / core worker interface. */
+uint64_t z52_safe_wipe_page(void);
+int z52_safe_wipe_current(uint32_t idx);
 void z52_safe_wipe_init(void);
 void z52_safe_wipe_service_once(void);
 int z52_safe_wipe_start_scan(void);
