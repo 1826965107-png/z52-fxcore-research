@@ -149,7 +149,7 @@ v9的资产身份兼容由`tests.test_settings_and_card_cfg.test_native_asset_ci
 
 QEMU 只验证加载路径与 UI/worker 接线：用release Loader启动，经QMP/GDB `inject_mailbox`注入v9 `WL.PATCH`，等待`status=OK`；从设定菜单验证原厂格式化在第0行，安全清卡位于第1行，进入后显示设定子页`0x2D7` 6行；`ok`触发“扫描两张卡”。无真实SD时A/B summary state均为`2=UNMOUNTED`；`safe_wipe` RAM的magic/version为`0x5a355357/9`，扫描请求会话令牌非零、worker运行后busy 0。方向键移到灰显的删除行后按OK，不产生确认动作，摘要不变。日志和截图见`build/research/safe-wipe-v9/`（脚本`qemu_check.py`、`qemu.log`）。QEMU的A/B槽没有真实SD文件系统，不将宿主`unlink`用例冒充实卡删除。
 
-用户已确认v5实机删除成功；v6在B卡（256GB V30）只删第一项后误停；v7实机上点击删除仍立即显示“已取消”；v8改为真实面板退出回调，但随后在B卡删除LUT槽位时暴露资产服务仍比对不稳定B槽CID并报“存储卡已变更”。v9将真实固件native B槽资产身份改为`mount_gen`+文件CRC/大小，A槽继续核对CID；定向45项（2跳过）、全仓285项（271通过、14跳过）、独立解包和QEMU均通过。仍先用可牺牲测试媒体扫描核对，再验证B卡LUT删除、多文件安全清卡、冷启恢复、耗时与受保护文件哈希。完整步骤见[安全清卡·受控上机复测](plans/safe-wipe.md#7-受控上机复测)。
+用户已确认v5实机删除成功；v6在B卡（256GB V30）只删第一项后误停；v7实机上点击删除仍立即显示“已取消”；v8改为真实面板退出回调并实际完成B卡36张JPG清理，但随后在B卡删除LUT槽位时暴露资产服务仍比对不稳定B槽CID并报“存储卡已变更”。v9将真实固件native B槽资产身份改为`mount_gen`+文件CRC/大小，A槽继续核对CID；定向45项（2跳过）、全仓285项（271通过、14跳过）、独立解包和QEMU均通过，用户写入v9后确认“现在一切正常”。长期DCF重建、重复热插拔与不同容量卡组合仍按回归清单观察。完整步骤见[安全清卡·受控上机复测](plans/safe-wipe.md#7-受控上机复测)。
 
 ## QEMU 自动化与原始启动参数
 

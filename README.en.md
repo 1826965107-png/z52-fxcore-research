@@ -41,7 +41,7 @@ This project draws inspiration from the following open-source projects in its ar
 
 ## Features
 
-The `full` preset includes all fourteen modules below. See [feature status](docs/FEATURE_STATUS.md) for verification results and hardware limits.
+The `full` preset includes all fifteen built-in modules below, including Safe card wipe. `desqueeze` remains opt-in. See [feature status](docs/FEATURE_STATUS.md) for verification results and hardware limits.
 
 | Area | Feature | What it does |
 | --- | --- | --- |
@@ -59,11 +59,14 @@ The `full` preset includes all fourteen modules below. See [feature status](docs
 | Bursts | **RAW pre-release capture (`raw_precapture`)** | Unlocks HE `RAW+NORMAL` / `RAW` pre-release capture in `C15`/`C30` without recompression, using native image quality and `d3` timing settings. |
 | Exposure | **Live View false color (`false_color`)** | Real-time 60 fps `ARRI IRE` and `SmallHD IRE` exposure overlay (automatically pauses the video monitoring LUT while active). |
 | Audio | **16 custom shutter sound slots (`shutter_sound`)** | Built-in `Leica M`, `Mech DSLR`, and `Film Click` physically modeled presets (`01–03`) plus slots `04–16` imported directly on-camera from `SD:/IMPORT/SOUND/*.wav` up to **1.0 s** (with anti-clipping DSP v2, rear-curtain fix, 3-level SD volume, and mechanical shutter sound toggle). Automatically disabled in silent mode and during Live Photo audio capture. |
+| Storage | **Safe card wipe (`safe_wipe`)** | Adds a dedicated six-row panel directly below Setup → `Format memory card`: scan both cards, freeze a read-only preview, confirm, then delete only whitelisted photos/videos under `DCIM`. Preserves `Z52/` (patch, configs, LUTs, shutter sounds and models) and `IMPORT/`. v9 is field-verified on the Z5 II C1.20 for B-card cleanup and LUT-slot deletion; see [safe-wipe research and validation](docs/plans/safe-wipe.md). |
 | Interface | **Chinese UI and Live View HUD (`ui_zh` / HUD)** | Static builds support Simplified Chinese and English font fixes; Live View HUD displays `6K`/`4K` OpenGate icons, `S·LOG3`/`LOG3G10` labels, `(FC)`/`(LUT)` badges, and `[PC] LUT`. |
 | Debugging | **USB/PTP debug & observer (`--profile debug`)** | Debug-profile only (zero bytes in `release`): gated by `Z52/WL.DBG`, providing the `z52_ptp.py` interactive shell, menu screenshots, live patch push, GDB stub, and crash/log diagnostics. See [debug tooling](docs/DEBUG_TOOLING.md). |
 
 > [!NOTE]
 > **Known limits.** MP4 proxy correction changes only the SAR in the H.264 SPS. Encoded resolution stays at `1920×1080`. RAW pre-release capture requires HE compression. Long C30 RAW+JPEG bursts can outpace SD writes. Photo mist/film grain pause Live View preview and badges in HSFC+ C15/C30 (JPEG is bypassed as well) and resume in other release modes. FX 6K60 and 4K60 are unsupported. See [feature status](docs/FEATURE_STATUS.md) for hardware limits and planned work.
+>
+> **Research-branch additions.** `full` now contains 15 modules (adding `safe_wipe`). Anamorphic `desqueeze` remains opt-in through `--features desqueeze` and is not included in `full` by default. The field-tested full-feature candidate is `full + desqueeze + safe_wipe`.
 
 ---
 
@@ -82,7 +85,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/selftest.py
 | `base` | `gate` | Startup controls, persistence, version page and Live View frame handling |
 | `log` | `base` + `log` | Multi-Log recording with N-Log, S-Log3 and Log3G10 |
 | `default` | `log` + `ui_zh` | Adds Simplified Chinese and font fixes in static builds only |
-| `full` | All fourteen modules | `gate`, `log`, `false_color`, `log_lut`, `ui_zh`, `shutter_sound`, `photo_lut`, `photo_fx`, `nraw_opengate`, `h265_opengate`, `h265_bitrate`, `raw_precapture`, `live_photo`, `pcnnp_af` |
+| `full` | All 15 built-in modules | `gate`, `log`, `false_color`, `log_lut`, `ui_zh`, `shutter_sound`, `photo_lut`, `photo_fx`, `nraw_opengate`, `h265_opengate`, `h265_bitrate`, `raw_precapture`, `live_photo`, `pcnnp_af`, `safe_wipe`; optionally add `desqueeze` |
 
 To check one module, run `python3 patch.py --features log_lut --dry-run`. The resolver adds `gate` and `log` and checks RAM allocations and image edit ranges.
 
@@ -141,6 +144,7 @@ Z52/
 ├── WL.PATCH                Dynamic Pure-RO patch matching the installed resident Loader (ABI v3) loader_id
 ├── WL.SKIP                 Optional. Bypass the patch while keeping the Loader installed
 ├── WL.DBG                  Optional (`--profile debug` only). Enables the FXP2 USB/PTP debug channel
+├── CFG0.BIN / CFG1.BIN     Dual-copy on-card settings (shutter volume/mechanical switch, H.265 bitrate, LUT recovery records)
 └── LIB/                    Converted library files managed by the camera's Import/Delete menus
     ├── PHOTO/S01..S16.ZPL  Photo 3D LUTs (3,264 B; 4-strength MIPU 2A hardware grades)
     ├── VIDEO/S02..S16.ZVL  Video monitoring LUTs (20,036 B; .ZVL v3 17³ tetrahedral 3D LUT)
@@ -150,6 +154,18 @@ Z52/
 
 > [!TIP]
 > **Where to get AI AF models:** This repository does not bundle third-party or stock NPU model weights. Download compatible EXPEED 7 `.bin` / `.pcn` / Z8M1 models from **[YCX81/expeed7-models](https://github.com/YCX81/expeed7-models)** (multi-subject model collection) or **[FurryKON](https://github.com/ye602a/FurryKON)**, copy them into `SD:/IMPORT/PCNNP/` (subdirectories supported), and load them on-camera via **Photo shooting → `AI Subject AF` → `Load SD Model`**.
+
+### Safe card wipe (`safe_wipe`, research branch)
+
+Safe card wipe is a **media cleanup tool for patched cards**. It is neither stock formatting nor data recovery. Open **Setup → the row directly below `Format memory card` → `Safe card wipe`**:
+
+- The panel contains `Card A media`, `Card B media`, `Scan both cards`, `Delete A preview`, `Delete B preview`, and `Keep Z52 and IMPORT`.
+- Scanning performs a read-only walk of `A:\DCIM\` / `B:\DCIM\` and freezes the removable list. It matches only whitelisted photo/video extensions: NEF, NRW, JPG/JPEG, HIF/HEIF, TIF/TIFF, DNG, MOV, MP4, NEV, MTS/M2TS and AVI, case-insensitively. Directories, dot-prefixed files, read-only/hidden/system items, non-media files and other trees are never deleted.
+- Before deleting, an independent rescan compares every path, size and attribute. Execution follows only the frozen list and ends with a final verification pass. New or changed files are not swept in, and partial failures are never reported as full success.
+- Wait for `Cleared N; reboot`, make sure the card LED is idle, then **fully power-cycle** the camera so stock DCF indexes are rebuilt. An interruption reports a specific reason such as card changed, cancelled, camera busy, partial, rescan, read failure, list full or operation failed. Deleted files cannot be rolled back.
+- Protected assets are `Z52\WL.PATCH`, `CFG*.BIN`, LUTs/shutter sounds/models under `LIB\`, and source files under `IMPORT\`. Stock formatting remains available, but it still erases the patch and all card assets.
+- **Identity policy:** the delete loop does not depend on hardware CID or transient menu/playback flags. Slot A assets retain hardware-CID + mount-generation checks. Because the real B-slot cached CID is unstable, native B-slot asset operations use Loader mount generation plus complete file CRC/size and recovery-record consistency. Hot removal still aborts; across a cold boot, B-slot identity cannot distinguish two physically different cards carrying identical content.
+- v9 has been field-confirmed on a Nikon Z5 II C1.20 for multi-file B-card wipe and photo/video LUT slot delete/recovery. See the [safe-wipe research document](docs/plans/safe-wipe.md) for implementation boundaries, historical failure samples and controlled retest steps.
 
 ### Disable or roll back a patch
 
@@ -178,6 +194,7 @@ Z52/
 | Video file type → `N-RAW` → Frame size/frame rate | FX `6K`/`4K`, `3:2` or `16:9`, at `30p`/`25p`/`24p` |
 | Video recording → `Video quality (N-RAW)` | `Normal`, `Basic`, `Low`, `Fine`. See [estimated write rates](docs/reference/SENSOR_VIDEO.md#n-raw-四档写入量估算). |
 | Setup → Camera sounds → `Shutter sound` | 4-row panel: `Current Sound` selects `OFF`, built-in `01–03` (`Leica M`/`Mech DSLR`/`Film Click`), or imported slots `04–16`; `Volume` (`Low`/`Med`/`High`, SD-persisted); `Mech. Shutter Sound` (`OFF`/`ON`, default OFF, SD-persisted; always disabled in silent mode); `Manage Sound` imports `.wav` files (up to 1.0 s) from `SD:/IMPORT/SOUND/` or deletes slots. |
+| Setup → `Safe card wipe` (directly below Format memory card) | `Card A media` / `Card B media` / `Scan both cards` / `Delete A preview` / `Delete B preview` / `Keep Z52 and IMPORT`; removes only whitelisted `DCIM` media, preserves the patch and all assets, and requires a reboot after completion. |
 | Setup → Firmware version | Fourth line from the bottom shows `WL` (dynamic patch status) or `CF` (static build). |
 
 ---
@@ -232,8 +249,9 @@ Z52_CUSTOM_FIRMWARE/
 │   ├── core/                       gate, ui_zh
 │   ├── video/                      log, log_lut, nraw_opengate (core / nraw_menu / nraw_hooks), h265_opengate, h265_bitrate
 │   ├── photo/                      photo_lut, photo_fx (core / photo_fx_kernel), raw_precapture, live_photo, pcnnp_af
-│   ├── display/                    false_color
+│   ├── display/                    false_color, desqueeze
 │   ├── audio/                      shutter_sound
+│   ├── storage/                    safe_wipe (Setup entry, frozen list, background delete, explicit panel-exit cancel)
 │   └── debug/                      ptp_debug (core/mem/usb), observer (trace/sample/hotprobe; debug profile only)
 ├── tests/                          Host unit tests (tests/helpers.py), Unicorn code slices and C fault injection tests
 ├── tools/                          selftest, check_docs, z52_patcher (CLI + offline HTML), z52_ptp + tools/ptp/*, qemu_harness + z52_ctl

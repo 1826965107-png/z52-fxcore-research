@@ -59,11 +59,14 @@
 | **静照连拍** | **RAW 预拍 (`raw_precapture`)** | 在 `C15`/`C30` 高速画面捕捉中解锁无重压缩的高效率 `RAW+NORMAL` / `RAW` 预拍，直接沿用原厂画质与 `d3` 预拍时长设置 |
 | **取景辅助** | **实时取景伪色 (`false_color`)** | 支持 `ARRI IRE` 与 `SmallHD IRE` 两套标准，60 FPS 实时曝光映射（开启时自动暂停视频监看 LUT） |
 | **音频定制** | **16 槽自定义快门音 (`shutter_sound`)** | 内置 `Leica M`、`Mech DSLR`、`Film Click` 3 组物理建模音效，槽 `04–16` 支持直接在机内从 `SD:/IMPORT/SOUND/` 导入最长 **1.0 s** `.wav` 音频（内建防炸定点 DSP 与慢门后帘防截断），提供 3 档 SD 音量与机械快门发声开关；静音模式与实况录音自动停用 |
+| **存储工具** | **安全清卡 (`safe_wipe`)** | 在设定菜单“格式化存储卡”正下方提供独立六行面板：分别扫描 A/B 卡、冻结预览清单、二次确认后只删除 `DCIM` 白名单照片和视频；完整保留 `Z52/`（补丁、配置、LUT、快门声、模型）与 `IMPORT/`。v9 已实机验证 B 卡清卡与 LUT 槽位删除，详见[安全清卡研究与验证](docs/plans/safe-wipe.md) |
 | **界面增强** | **中文界面与取景图标 (`ui_zh` / HUD)** | 静态构建支持简体中文界面与英文字库修正；取景画面同步显示 `6K`/`4K` OpenGate 图标、`S·LOG3`/`LOG3G10` 曲线名、`(FC)`/`(LUT)` 徽标与 `[PC] LUT` 标识 |
 | **开发调试** | **USB/PTP 调试与观测 (`--profile debug`)** | 仅开发调试档启用（正式版零代码）：需 `Z52/WL.DBG` 授权，提供 `z52_ptp.py` 交互终端、菜单截图、补丁直推、GDB 联调与日志/异常排查，详见[调试工具链](docs/DEBUG_TOOLING.md) |
 
 > [!NOTE]
 > **已知限制**：MP4 代理仅修正 H.264 SPS 的 SAR（编码分辨率仍为 `1920×1080`）；RAW 预拍仅支持 HE 压缩，长时间 C30 RAW+JPEG 连拍可能受 SD 写速限制而积压；照片柔光/颗粒在 HSFC+ C15/C30 下暂停取景预览与徽标（JPEG 同样旁路），切回其他释放模式自动恢复。硬件限制（如 FX 6K60/4K60 不支持）与待开发路线见[功能清单](docs/FEATURE_STATUS.md)。
+>
+> **研究分支附加功能**：`full` 现包含 15 个模块（新增 `safe_wipe`）；`desqueeze` 变形镜头反挤压显示仍需显式 `--features desqueeze` 启用，不默认加入 `full`。本次实机使用的全功能候选为 `full + desqueeze + safe_wipe`。
 
 ---
 
@@ -82,7 +85,7 @@ PYTHONDONTWRITEBYTECODE=1 python3 tools/selftest.py
 | `base` | `gate` | 核心门控、持久化、版本页与取景帧基础设施 |
 | `log` | `base` + `log` | Multi-Log 录制曲线（N-Log / S-Log3 / Log3G10） |
 | `default` | `log` + `ui_zh` | 加简体中文界面与字库修正（仅静态构建生效） |
-| `full` | 全部 14 个已实现模块 | 含 `gate`、`log`、`false_color`、`log_lut`、`ui_zh`、`shutter_sound`、`photo_lut`、`photo_fx`、`nraw_opengate`、`h265_opengate`、`h265_bitrate`、`raw_precapture`、`live_photo`、`pcnnp_af` |
+| `full` | 全部 15 个内置模块 | 含 `gate`、`log`、`false_color`、`log_lut`、`ui_zh`、`shutter_sound`、`photo_lut`、`photo_fx`、`nraw_opengate`、`h265_opengate`、`h265_bitrate`、`raw_precapture`、`live_photo`、`pcnnp_af`、`safe_wipe`；另可按需追加 `desqueeze` |
 
 单模块验证可用 `python3 patch.py --features log_lut --dry-run`，依赖解析器会自动补齐 `gate`、`log` 并校验 RAM 与镜像编辑范围。
 
@@ -144,6 +147,7 @@ Z52/
 ├── WL.PATCH                动态补丁（Pure-RO，与机身常驻加载器 ABI v3 的 loader_id 严格配对）
 ├── WL.SKIP                 可选：存在时跳过补丁并透传原厂（常驻加载器仍保留）
 ├── WL.DBG                  可选（仅 --profile debug）：存在时开启 FXP2 USB/PTP 调试通道
+├── CFG0.BIN / CFG1.BIN     双副本卡内配置（快门音量、机械声开关、H.265 码率、LUT 恢复记录等）
 └── LIB/                    机内导入后自动生成的库文件（删除槽位仅删此目录对应文件）
     ├── PHOTO/S01..S16.ZPL  照片 3D LUT（3,264 B，含 4 档 MIPU 2A 硬件参数）
     ├── VIDEO/S02..S16.ZVL  视频监看 LUT（20,036 B，.ZVL v3 17³ 四面体 3D LUT）
@@ -153,6 +157,18 @@ Z52/
 
 > [!TIP]
 > **AI 识别模型获取**：本仓库不包含任何第三方或原厂 NPU 模型权重；兼容的 EXPEED 7 识别模型（`.bin` / `.pcn` / Z8M1）可前往 **[YCX81/expeed7-models](https://github.com/YCX81/expeed7-models)**（多类别模型合集）或 **[FurryKON](https://github.com/ye602a/FurryKON)** 下载，放入 `SD:/IMPORT/PCNNP/`（支持子目录）后即可在机内「照片拍摄 → `AI识别增强` → `加载SD模型`」校验并热加载。
+
+### 安全清卡（`safe_wipe`，研究分支）
+
+安全清卡是给装了动态补丁的卡使用的**媒体清理工具**，不是原厂格式化，也不是数据恢复工具。入口在 **设定 → 格式化存储卡正下方一行 → 安全清卡**：
+
+- 面板提供 `A卡影像`、`B卡影像`、`扫描两张卡`、`删除A卡预览项`、`删除B卡预览项` 与 `保留Z52和IMPORT` 六行。
+- 扫描只读遍历 `A:\DCIM\` / `B:\DCIM\` 并冻结当前可删清单；只匹配白名单照片/视频（NEF、NRW、JPG/JPEG、HIF/HEIF、TIF/TIFF、DNG、MOV、MP4、NEV、MTS/M2TS、AVI，大小写不敏感）。不删目录、点开头文件、只读/隐藏/系统项、非媒体文件或其他目录。
+- 删除前独立复扫并逐项比对路径、大小和属性；执行阶段按冻结清单删除并最终复扫。新出现或发生变化的文件不会被顺手删掉，部分失败不会伪装成成功。
+- 删除确认后等待 `已清 N 项 请重启`，等写卡灯熄灭再**完全关机重启**，让原厂重建 DCF 索引。中断时摘要会区分卡变更、已取消、相机占用、部分、请重扫、读取失败、文件过多或操作失败；已经删除的文件无法回滚。
+- 清卡过程不会触碰 `Z52\WL.PATCH`、`CFG*.BIN`、`LIB\` 内的 LUT/快门声/模型或 `IMPORT\` 源文件。普通整理仍可使用原厂格式化，但格式化会清空卡内动态补丁与资产。
+- **身份校验策略**：删除循环不依赖硬件 CID 或瞬时菜单/回放状态；A 槽资产继续使用硬件 CID + 挂载代次，B 槽因实机缓存 CID 不稳定，native 资产操作改用加载器挂载代次 + 文件完整 CRC/大小 + 恢复记录一致性。热拔插仍会中止，B 槽跨冷启不能靠 CID 区分内容完全相同的两张卡。
+- v9 的 B 卡多文件清理、照片/视频 LUT 删除与恢复已在 Z5 II C1.20 实机反馈正常；实现边界、历代失败样本和受控复测步骤见[安全清卡专题](docs/plans/safe-wipe.md)。
 
 ### 回退与停用
 
@@ -181,6 +197,7 @@ Z52/
 | 视频文件类型 → `N-RAW` → 画面尺寸/帧频 | FX `6K`/`4K` 的 `3:2` 与 `16:9`（`30p`/`25p`/`24p`） |
 | 视频拍摄 → `视频品质 (N-RAW)` | `正常`、`基本`、`低`、`精细`，写入量参考[N-RAW 估算](docs/reference/SENSOR_VIDEO.md#n-raw-四档写入量估算) |
 | 设定 → 照相机声音 → `自定义快门音` | 4 行面板：`当前音效` 选择 `关闭`、内置 `01–03`（`Leica M`/`Mech DSLR`/`Film Click`）或已导入槽 `04–16`；`音量`（`低`/`中`/`高`，存 SD 卡）；`机械快门发声`（`关闭`/`开启`，默认关闭，存 SD 卡；静音模式始终停用）；`管理音效` 从 `SD:/IMPORT/SOUND/` 导入 `.wav`（最长 1.0 s）或删除槽位 |
+| 设定 → `安全清卡`（格式化存储卡正下方） | `A卡影像` / `B卡影像` / `扫描两张卡` / `删除A卡预览项` / `删除B卡预览项` / `保留Z52和IMPORT`；只清 `DCIM` 白名单媒体，保留动态补丁与全部资源，完成后需重启 |
 | 设定 → 固件版本 | 底部第 4 行显示 `WL`（动态补丁运行状态）或 `CF`（静态构建） |
 
 ---
@@ -235,8 +252,9 @@ Z52_CUSTOM_FIRMWARE/
 │   ├── core/                      gate、ui_zh
 │   ├── video/                     log、log_lut、nraw_opengate（核心 / nraw_menu / nraw_hooks）、h265_opengate、h265_bitrate
 │   ├── photo/                     photo_lut、photo_fx（主体 / photo_fx_kernel）、raw_precapture、live_photo、pcnnp_af
-│   ├── display/                   false_color
+│   ├── display/                   false_color、desqueeze
 │   ├── audio/                     shutter_sound
+│   ├── storage/                   safe_wipe（设定菜单入口、冻结清单、后台删除与显式面板退出取消）
 │   └── debug/                     ptp_debug（任务/访存/USB）、observer（EventTrace/采样/热探针；仅 debug 档）
 ├── tests/                         宿主单测（tests/helpers.py 统一底座）、Unicorn 切片与 C 故障注入回归
 ├── tools/                         selftest、check_docs、z52_patcher（CLI + 离线 HTML）、z52_ptp + tools/ptp/*、qemu_harness + z52_ctl
